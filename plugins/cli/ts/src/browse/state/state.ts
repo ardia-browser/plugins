@@ -419,6 +419,11 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   readonly onForget: ((targetId: string, page: Page | undefined) => void)[] = [];
+  readonly onNavigated = new Set<(targetId: string, url: string) => void>();
+
+  noteNavigated(targetId: string, url: string): void {
+    for (const listener of [...this.onNavigated]) listener(targetId, url);
+  }
 
   forgetTarget(targetId: string): void {
     this.usedAt.delete(targetId);

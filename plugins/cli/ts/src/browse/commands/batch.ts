@@ -617,6 +617,14 @@ function extras(ctx: Ctx): BatchExtras {
   return found;
 }
 
+async function lineSource(ctx: Ctx, args: string[]): Promise<string> {
+  const { SCRIPT_ALIASES, SCRIPT_FLAGS } = await import("../script/script.ts");
+  const [options, positionals] = parse(args, SCRIPT_FLAGS, SCRIPT_ALIASES);
+  const given = options["eval"] !== undefined || options["file"] !== undefined || positionals.some((word) => word !== "-");
+  if (!given) return "";
+  return (await import("../local.ts")).scriptSource(args, ctx.cwd, (file: string) => ctx.path(file));
+}
+
 export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<string, unknown> = {}): Promise<[Result | null, BrowseError | null]> {
   if (argv.length === 0) return [null, new BrowseError("No command given")];
   const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
@@ -624,7 +632,7 @@ export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<
   const name = repl ? "script" : given;
   const rest = repl ? ["--repl", ...argv.slice(1)] : argv.slice(1);
   try {
-    const stdin = repl ? (await import("../local.ts")).scriptSource(argv.slice(1), ctx.cwd, (file: string) => ctx.path(file)) : ctx.stdin;
+    const stdin = name === "script" ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
     const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
     return [await dispatch(sub, name, rest), null];
   } catch (error) {

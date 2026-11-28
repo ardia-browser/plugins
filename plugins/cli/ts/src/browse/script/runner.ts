@@ -23,7 +23,8 @@ export const SPILL_CHARS = 8192;
 export const SPILL_PREVIEW_CHARS = 2000;
 export type ReplyMessage = { type: "reply"; id: number; answer: string };
 export type ClosedMessage = { type: "closed"; targets: string[] };
-export type RunnerInbound = StartMessage | ReplyMessage | ClosedMessage;
+export type NavigatedMessage = { type: "navigated"; targetId: string; url: string };
+export type RunnerInbound = StartMessage | ReplyMessage | ClosedMessage | NavigatedMessage;
 export type RunnerOutbound =
   | { type: "ready"; confined: number }
   | { type: "request"; request: string }
@@ -183,6 +184,14 @@ export function startRunner(link: RunnerLink): void {
       if (inbound !== null && Array.isArray(message.targets)) {
         try {
           inbound("closed", JSON.stringify(message.targets));
+        } catch {}
+      }
+      return;
+    }
+    if (message.type === "navigated") {
+      if (inbound !== null && typeof message.targetId === "string" && typeof message.url === "string") {
+        try {
+          inbound("navigated", message.targetId, message.url);
         } catch {}
       }
       return;

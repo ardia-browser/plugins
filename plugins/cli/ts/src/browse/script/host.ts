@@ -289,6 +289,11 @@ export function notifyReplClosed(owner: object, targets: string[]): void {
   }
 }
 
+export function notifyReplNavigated(owner: object, targetId: string, url: string): void {
+  const slot = repls.get(owner);
+  if (slot !== undefined && slot.runner.alive) slot.runner.send({ type: "navigated", targetId, url });
+}
+
 export async function whenReady(runner: Runner, timeoutMs = READY_TIMEOUT_MS): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

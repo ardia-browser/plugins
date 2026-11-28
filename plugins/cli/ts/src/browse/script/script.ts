@@ -24,7 +24,7 @@ import { closeTab } from "../commands/tabs.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
-import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
+import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, notifyReplNavigated, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
 import { ArgumentsTooDeep, evaluateExpression, frameFunction, framesAnswer, selectorExpression, validEvaluate } from "./page-calls.ts";
 import { renderJson } from "./render.ts";
 import { overBytes, SPILL_CHARS } from "./runner.ts";
@@ -341,8 +341,11 @@ export class RunSemaphore {
 
   constructor(private readonly limit = MAX_RUN_CONCURRENCY) {}
 
+  dropped = 0;
+
   close(): void {
     this.closed = true;
+    this.dropped += this.queue.length;
     while (this.queue.length > 0) this.queue.shift()?.reject(new Dropped());
   }
 
@@ -353,6 +356,7 @@ export class RunSemaphore {
     } else {
       await new Promise<void>((resolve, reject) => this.queue.push({ resolve, reject }));
       if (this.closed) {
+        this.dropped += 1;
         this.release();
         throw new Dropped();
       }
@@ -373,7 +377,9 @@ export class RunSemaphore {
   }
 }
 
-class ScriptRun {
+export const MOVED: unique symbol = Symbol("moved");
+
+export class ScriptRun {
   readonly gate = new Gate();
   readonly targetGates = new Map<string, Gate>();
   readonly runLimit = new RunSemaphore();
@@ -428,15 +434,21 @@ class ScriptRun {
     return gate;
   }
 
-  runGated<T>(target: string | null, exclusive: boolean, work: (resolved: string | null) => Promise<T>): Promise<T> {
+  runGated<T>(target: string | null, exclusive: boolean, work: (resolved: string | null) => Promise<T | typeof MOVED>): Promise<T> {
     if (target !== null) {
-      return this.gateFor(target).run(exclusive, () => work(target));
+      return this.gateFor(target).run(exclusive, () => work(target)) as Promise<T>;
     }
-    return this.gate.run(exclusive, () => {
-      const resolved = this.ctx.state.current;
-      if (resolved === null) return work(null);
-      return this.gateFor(resolved).run(exclusive, () => work(resolved));
+    return this.gate.run(exclusive, async () => {
+      for (;;) {
+        const resolved = this.ctx.state.current;
+        const out = resolved === null ? await work(null) : await this.gateFor(resolved).run(exclusive, () => work(resolved));
+        if (out !== MOVED) return out;
+      }
     });
+  }
+
+  moved(target: string | null, resolved: string | null): boolean {
+    return target === null && this.ctx.state.current !== resolved;
   }
 
   peakConcurrent(): number {
@@ -446,7 +458,7 @@ class ScriptRun {
   }
 
   totalDropped(): number {
-    let dropped = this.gate.dropped;
+    let dropped = this.gate.dropped + this.runLimit.dropped;
     for (const gate of this.targetGates.values()) dropped += gate.dropped;
     return dropped;
   }
@@ -584,7 +596,7 @@ function parseRequest(text: unknown): Request | null {
 
 async function withTargetHold(run: ScriptRun, target: string | null, index: number, work: () => Promise<Answer>): Promise<Answer> {
   const state = run.ctx.state;
-  if (target === null || target === state.current) return work();
+  if (target === null) return work();
   let started = false;
   try {
     return await state.registry.holding(state.instance, target, () => {
@@ -679,9 +691,10 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
   const resolved = await targetIdForClose(run, which);
   return run.runGated(resolved, true, (activeResolved) =>
     run.runLimit.run(() =>
-      run.admitted(async (): Promise<Answer> => {
+      run.admitted(async (): Promise<Answer | typeof MOVED> => {
         try {
           await state.connect();
+          if (run.moved(resolved, activeResolved)) return MOVED;
           const known = which === undefined ? undefined : confirmedClosed(state).get(resolved ?? which);
           if (known !== undefined) {
             return { ok: true, text: `✓ Tab [${known.tabId}] already closed`, data: { closed: known.tabId, targetId: known.targetId, alreadyClosed: true } };
@@ -769,6 +782,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           run.started.add(request.id);
           if (exclusive) run.mutating.add(request.id);
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
+          if (run.moved(target, resolved)) return MOVED;
           return withTargetHold(run, target, index, async () => {
             let out = await answerCall(run.ctx, words, index, light, full, target);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
@@ -805,10 +819,11 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
   try {
     const answer = await run.runGated(target, false, (resolved) =>
       run.runLimit.run(() =>
-        run.admitted(async (): Promise<Answer> => {
+        run.admitted(async (): Promise<Answer | typeof MOVED> => {
           run.started.add(request.id);
           if (op !== "frames") run.mutating.add(request.id);
           await run.settle("eval", [], resolved);
+          if (run.moved(target, resolved)) return MOVED;
           const invalid = op === "frames" ? null : validEvaluate(request);
           if (invalid !== null) return { ok: false, error: invalid, code: "usage", call: index };
           return withTargetHold(run, target, index, async () => {
@@ -1184,6 +1199,7 @@ function replTaken(state: State, repl: boolean): { runner: Runner; warm: boolean
   if (!forgetWired.has(state)) {
     forgetWired.add(state);
     state.onForget.push((targetId) => notifyReplClosed(state, [targetId]));
+    state.onNavigated.add((targetId, url) => notifyReplNavigated(state, targetId, url));
   }
   const taken = takeRepl(state);
   if (taken.busy) throw new BrowseError("A --repl script is already running in this session; wait for it to finish, or run this one without --repl", null, "script_failed");
@@ -1205,6 +1221,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
   let keep = false;
   let failedAutoClose: string[] = [];
   let trackCreated: ((targetId: string) => void) | null = null;
+  let trackNavigated: ((targetId: string, url: string) => void) | null = null;
   try {
     const confined = await whenReady(runner);
     if (confined < 0) throw new BrowseError("The script didn't run: its runner couldn't sandbox itself", null, "script_failed");
@@ -1217,6 +1234,12 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
       started.openedInRun.add(targetId);
     };
     state.onTabCreated.add(trackCreated);
+    if (!repl) {
+      trackNavigated = (targetId: string, url: string) => {
+        started.runner.send({ type: "navigated", targetId, url });
+      };
+      state.onNavigated.add(trackNavigated);
+    }
     activeScriptRuns.add(started);
     let outcome: { value: Message } | { timedOut: true };
     try {
@@ -1239,6 +1262,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
     keep = repl;
   } finally {
     if (trackCreated !== null) state.onTabCreated.delete(trackCreated);
+    if (trackNavigated !== null) state.onNavigated.delete(trackNavigated);
     if (script !== null) activeScriptRuns.delete(script);
     if (!keep) runner.kill();
     if (script !== null) {

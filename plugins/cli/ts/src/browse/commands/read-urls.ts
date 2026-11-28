@@ -334,6 +334,7 @@ export async function cmdReadUrls(ctx: Ctx, argv: string[]): Promise<Result> {
   let notice: string | null = null;
   const target = activeTarget(state);
   const scoped = targetScope.getStore() ?? null;
+  if (scoped !== null && !state.targetInfos.has(scoped)) await state.refreshTargets();
   if (scoped !== null && !state.targetInfos.has(scoped)) throw new BrowseError("That tab was closed", { targetId: scoped }, "tab_gone");
   if (target === null || !state.targetInfos.has(target)) {
     await cmdTab(ctx, ["active"]);

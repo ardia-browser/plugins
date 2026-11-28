@@ -26,7 +26,8 @@ import { hasPendingReaction, settleReaction, watchReaction } from "../src/browse
 import { pageForSelector } from "../src/browse/changes/dialogs.ts";
 import { COUNTS as DAEMON_COUNTS, FLAGS as DAEMON_FLAGS } from "../src/browse/metrics.ts";
 import { isMetricCount, isMetricFlag } from "../src/command-metrics.ts";
-import { cmdScript, RunSemaphore } from "../src/browse/script/script.ts";
+import { cmdScript, MOVED, RunSemaphore, ScriptRun } from "../src/browse/script/script.ts";
+import { Page } from "../src/browse/state/page.ts";
 import { activeTarget, State, withTarget } from "../src/browse/state/state.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 
@@ -340,7 +341,7 @@ describe("review fixes: borrowed-tab guards, receipts, relative goto, snapshots 
   test("a handle bound to a user tab the session didn't open can't navigate, reload, step history or run vitals on it", async () => {
     const { state } = serverTestState();
     const ctx = (command: string) => new Ctx(state, {}, process.cwd(), {}, null, command);
-    await expect(withTarget("T_USER_BG", () => cmdOpen(ctx("open"), ["--here", "https://evil.test/"]))).rejects.toThrow("not this handle's tab");
+    await expect(withTarget("T_USER_BG", () => cmdOpen(ctx("open"), ["--here", "https://evil.test/"]))).rejects.toThrow("only runs outside a tab handle");
     await expect(withTarget("T_USER_BG", () => cmdReload(ctx("reload"), []))).rejects.toThrow("using your tab");
     await expect(withTarget("T_USER_BG", () => cmdHistory(ctx("back"), []))).rejects.toThrow("using your tab");
     await expect(withTarget("T_USER_BG", () => cmdVitals(ctx("vitals"), ["https://evil.test/"]))).rejects.toThrow("using your tab");
@@ -529,7 +530,12 @@ describe("second review round: borrowed goto, bound newTab click, late creates, 
       },
     });
     const ctx = new Ctx(state, { timeout_ms: 300 }, process.cwd(), {}, null, "click");
-    await withTarget("T_OWN", () => dispatch(ctx, "click", [`@${refId}`, "--new-tab"])).catch(() => undefined);
+    const lookup = state.page;
+    state.page = async (target: string | null = null) => Object.assign(await lookup(target), { state, waitLoaded: async () => true });
+    const clicked = await withTarget("T_OWN", () => dispatch(ctx, "click", [`@${refId}`, "--new-tab"]));
+    const opened = (clicked.data as Record<string, unknown>)["newTab"];
+    expect(typeof opened).toBe("string");
+    expect([...state.tabIds.entries()].find(([, tab]) => tab === opened)?.[0]).toMatch(/^T_NEW_/);
     expect(seen.filter((value) => value !== "T_SHADOW")).toEqual([]);
     expect(state.current).toBe("T_SHADOW");
   });
@@ -617,7 +623,8 @@ describe("second review round: borrowed goto, bound newTab click, late creates, 
       const argv = (request["argv"] as string[]) ?? [];
       if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/", owned: true } };
       if (argv[0] === "click") return { ok: true, text: "✓ clicked\nchanges\n  Saved", data: { changes: { text: { lines: ["Saved"] } } }, ranOn: "T1" };
-      return { ok: true, text: "ok", data: { title: "T" }, url: "https://b.test/next", ranOn: "T1" };
+      if (argv[0] === "fill") return { ok: true, text: "ok", data: {}, url: "https://b.test/next", ranOn: "T1" };
+      return { ok: true, text: "ok", data: { title: "T" }, url: "https://a.test/", ranOn: "T1" };
     };
     const result = await runOrdered(
       `
@@ -713,6 +720,122 @@ describe("third review round: late create on bound new-tab click, concurrent rep
       dropRepl(state);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("fourth review round (CodeRabbit)", () => {
+  test("batch script and repl lines run their own -e source and never the batch's stdin", async () => {
+    const { state } = serverTestState();
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ardia-batch-src-"));
+    try {
+      const ctx = new Ctx(state, {}, dir, {}, "return 99", "batch");
+      await dispatch(ctx, "batch", [JSON.stringify(["script", "-e", "return 5", "--out", "five.json"]), JSON.stringify(["repl", "--out", "none.json"])]);
+      expect(readFileSync(path.join(dir, "five.json"), "utf8").trim()).toBe("5");
+      expect(() => readFileSync(path.join(dir, "none.json"), "utf8")).toThrow();
+    } finally {
+      dropRepl(state);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a bound open --here is refused even on the tab picked with tab active", async () => {
+    const { state } = serverTestState();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "open");
+    await expect(withTarget("T_USER", () => cmdOpen(ctx, ["--here", "https://evil.test/"]))).rejects.toThrow("only runs outside a tab handle");
+  });
+
+  test("read-urls refreshes targets before calling a bound tab closed", async () => {
+    const { state } = serverTestState();
+    const info = state.targetInfos.get("T_SHADOW");
+    state.targetInfos.delete("T_SHADOW");
+    state.refreshTargets = async () => {
+      state.targetInfos.set("T_SHADOW", info as never);
+      return [...state.targetInfos.values()];
+    };
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "read-urls");
+    await expect(withTarget("T_SHADOW", () => cmdReadUrls(ctx, ["https://a.test/"]))).rejects.toThrow("no answer");
+  });
+
+  test("a closed handle's receipt is cleared, so assertText reads the page", async () => {
+    const { result } = await runMock(
+      `
+        const p = await openTab('https://a.test');
+        await p.act.click('#save');
+        await closeTab(p);
+        return await p.assertText('Saved').then(() => 'from stale receipt', () => 'read the page');
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/", owned: true } };
+        if (argv[0] === "click") return { ok: true, text: "✓ clicked\nchanges\n  Saved", data: { changes: { text: { lines: ["Saved"] } } } };
+        if (argv[0] === "tab" && argv[1] === "close") return { ok: true, text: "", data: { closed: "t1", targetId: "T1" } };
+        if (argv[0] === "get" && argv[1] === "text") return { ok: true, text: "nothing", data: { text: "nothing" } };
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result["value"]).toBe("read the page");
+  });
+
+  test("an unbound call whose current tab changed while it waited re-resolves under the new tab's gate", async () => {
+    const { state } = serverTestState();
+    const run = new ScriptRun(new Ctx(state, {}, process.cwd(), {}, null, "script"), null as never);
+    state.current = "T_OWN";
+    const seen: (string | null)[] = [];
+    const out = await run.runGated(null, false, async (resolved) => {
+      seen.push(resolved);
+      if (seen.length === 1) state.current = "T_SHADOW";
+      return run.moved(null, resolved) ? MOVED : resolved;
+    });
+    expect(out).toBe("T_SHADOW");
+    expect(seen).toEqual(["T_OWN", "T_SHADOW"]);
+  });
+
+  test("a bound call on the current tab still holds that tab in the registry", async () => {
+    const { state } = serverTestState();
+    const held: string[] = [];
+    const holding = state.registry.holding.bind(state.registry);
+    state.registry.holding = (async (instance: never, target: string, work: () => Promise<unknown>) => {
+      held.push(target);
+      return holding(instance, target, work as never);
+    }) as never;
+    try {
+      const ctx = new Ctx(state, {}, process.cwd(), {}, "const p = await getTabByTargetId('T_OWN'); await page.title(); return await p.title();", "script");
+      const res = await cmdScript(ctx, ["--repl"]);
+      expect((res.data as { value: unknown }).value).toBe("Title-T_OWN");
+      expect(held).toEqual(["T_OWN"]);
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("a page-initiated navigation reaches a bound handle's url() with no command in between", async () => {
+    const { state } = serverTestState();
+    const own = state.pages.get("T_OWN") as unknown as Record<string, unknown>;
+    Object.assign(own, { state, worlds: new Map(), framesChanged: () => undefined, runtimeContextEvent: () => undefined, session: null });
+    try {
+      const first = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "const p = await getTabByTargetId('T_OWN'); return String(p.url());", "script"), ["--repl"]);
+      expect((first.data as { value: unknown }).value).toBe("https://own.test/");
+      Page.prototype.onEvent.call(own as never, "Page.frameNavigated", { frame: { id: "F-T_OWN", url: "https://own.test/redirected", securityOrigin: "https://own.test", loaderId: "L2" } } as never);
+      Page.prototype.onEvent.call(own as never, "Page.navigatedWithinDocument", { frameId: "F-T_OWN", url: "https://own.test/redirected#done" } as never);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const second = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "return String(p.url());", "script"), ["--repl"]);
+      expect((second.data as { value: unknown }).value).toBe("https://own.test/redirected#done");
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("calls dropped while waiting for a run slot are counted", async () => {
+    const sem = new RunSemaphore(1);
+    let release: () => void = () => undefined;
+    const running = sem.run(() => new Promise<void>((resolve) => (release = resolve)));
+    const waiting = sem.run(async () => undefined).catch((error) => error);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    sem.close();
+    release();
+    await running;
+    expect(await waiting).toBeInstanceOf(Error);
+    expect(sem.dropped).toBe(1);
   });
 });
 

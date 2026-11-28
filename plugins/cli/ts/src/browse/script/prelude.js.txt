@@ -1192,6 +1192,11 @@
       if ((targetId && (key === targetId || handle.targetId === targetId)) || (tabId && (key === tabId || handle.tabId === tabId))) {
         managedTabs.delete(key);
         const id = handle.targetId || key;
+        const slot = pageReceipts.get(id);
+        if (slot) {
+          slot.epoch += 1;
+          slot.receipt = null;
+        }
         pageReceipts.delete(id);
         for (const baseKey of [...snapshotBaselines.keys()]) {
           if (baseKey.startsWith(`${id}|`)) snapshotBaselines.delete(baseKey);
@@ -1942,6 +1947,10 @@
         const list = JSON.parse(first);
         if (Array.isArray(list)) for (const id of list) dropManaged(id);
       } catch (e) {}
+    } else if (kind === "navigated") {
+      const bound = managedTabs.get(String(first));
+      const tracker = bound ? pageTrackers.get(bound) : undefined;
+      if (tracker && typeof second === "string" && second) tracker.url = second;
     } else if (kind === "timer") fire(first);
     else if (kind === "run") run(first, second);
   };
