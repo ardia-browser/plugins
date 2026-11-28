@@ -619,10 +619,14 @@ function extras(ctx: Ctx): BatchExtras {
 
 export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<string, unknown> = {}): Promise<[Result | null, BrowseError | null]> {
   if (argv.length === 0) return [null, new BrowseError("No command given")];
-  const name = ALIASES[argv[0] as string] ?? (argv[0] as string);
-  const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, ctx.stdin, name);
+  const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
+  const repl = given === "repl";
+  const name = repl ? "script" : given;
+  const rest = repl ? ["--repl", ...argv.slice(1)] : argv.slice(1);
   try {
-    return [await dispatch(sub, name, argv.slice(1)), null];
+    const stdin = repl ? (await import("../local.ts")).scriptSource(argv.slice(1), ctx.cwd, (file: string) => ctx.path(file)) : ctx.stdin;
+    const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
+    return [await dispatch(sub, name, rest), null];
   } catch (error) {
     if (error instanceof BrowseError) return [null, error];
     throw error;

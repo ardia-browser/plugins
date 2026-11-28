@@ -597,12 +597,13 @@ async function withTargetHold(run: ScriptRun, target: string | null, index: numb
   }
 }
 
-const closedTabs = new WeakMap<State, Set<string>>();
+type ClosedTab = { targetId: string; tabId: string };
+const closedTabs = new WeakMap<State, Map<string, ClosedTab>>();
 
-function confirmedClosed(state: State): Set<string> {
+function confirmedClosed(state: State): Map<string, ClosedTab> {
   let closed = closedTabs.get(state);
   if (closed === undefined) {
-    closed = new Set();
+    closed = new Map();
     closedTabs.set(state, closed);
   }
   return closed;
@@ -681,8 +682,9 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
       run.admitted(async (): Promise<Answer> => {
         try {
           await state.connect();
-          if (which !== undefined && resolved === null && confirmedClosed(state).has(which)) {
-            return { ok: true, text: `✓ Tab [${which}] already closed`, data: { closed: which, targetId: which, alreadyClosed: true } };
+          const known = which === undefined ? undefined : confirmedClosed(state).get(resolved ?? which);
+          if (known !== undefined) {
+            return { ok: true, text: `✓ Tab [${known.tabId}] already closed`, data: { closed: known.tabId, targetId: known.targetId, alreadyClosed: true } };
           }
           const id = resolved ?? activeResolved;
           if (id !== null && !state.targetInfos.has(id) && (state.created.has(id) || run.openedInRun.has(id))) {
@@ -697,7 +699,12 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
           const targetId = done.data && typeof done.data === "object" ? (done.data as Record<string, unknown>)["targetId"] : null;
           if (typeof targetId === "string") {
             run.openedInRun.delete(targetId);
-            confirmedClosed(state).add(targetId);
+            const tab = (done.data as Record<string, unknown>)["closed"];
+            if (typeof tab === "string") {
+              const entry = { targetId, tabId: tab };
+              confirmedClosed(state).set(targetId, entry);
+              confirmedClosed(state).set(tab, entry);
+            }
           }
           return { ok: true, text: done.text, data: jsonCopy(done.data) };
         } catch (error) {

@@ -19,6 +19,7 @@ import { takeOut } from "../src/browse/outfile.ts";
 import { cmdReadUrls } from "../src/browse/commands/read-urls.ts";
 import { dispatch } from "../src/browse/commands/index.ts";
 import { withSignal } from "../src/browse/cdp/cancel.ts";
+import { readFileSync } from "node:fs";
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { refuseOnBorrowed } from "../src/browse/commands/borrowed.ts";
 import { hasPendingReaction, settleReaction, watchReaction } from "../src/browse/changes/observe.ts";
@@ -545,8 +546,9 @@ describe("second review round: borrowed goto, bound newTab click, late creates, 
     const opening = withSignal(stop.signal, () => cmdOpen(ctx, ["https://late.test/"]));
     await new Promise((resolve) => setTimeout(resolve, 10));
     stop.abort();
-    await expect(opening).rejects.toThrow();
+    const outcome = await Promise.race([opening.then(() => "resolved", () => "rejected"), new Promise((resolve) => setTimeout(() => resolve("pending"), 1000))]);
     finish({ targetId: "T_LATE" });
+    expect(outcome).toBe("rejected");
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(state.mustClose.has("T_LATE") || closedTargets.includes("T_LATE")).toBe(true);
     state.mustCloseTask?.stop.abort();
@@ -638,6 +640,79 @@ describe("second review round: borrowed goto, bound newTab click, late creates, 
     const value = result["value"] as Record<string, unknown>;
     expect(value["kept"]).toBe(true);
     expect(value["url"]).toBe("https://b.test/next");
+  });
+});
+
+describe("third review round: late create on bound new-tab click, concurrent repeat close, batch repl", () => {
+  test("a bound click --new-tab whose create reply lands after cancellation queues the late tab for closing", async () => {
+    const { state, pages, closedTargets } = serverTestState();
+    const own = pages.get("T_OWN")!;
+    Object.assign(own, { state });
+    const refId = state.addRef(own as never, { backendId: 5, frame: own.mainFrame, objectId: "obj-5" } as never, "link", "Next");
+    const plain = own.call;
+    own.call = async (fn: string) => (fn.includes("a[href]") ? "https://next.test/" : plain(fn));
+    let finish: (value: Record<string, unknown>) => void = () => undefined;
+    const browser = state.browser as unknown as { send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    const send = browser.send;
+    browser.send = (method, params) => (method === "Target.createTarget" ? new Promise((resolve) => (finish = resolve)) : send(method, params));
+    const stop = new AbortController();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "click");
+    const clicking = withSignal(stop.signal, () => withTarget("T_OWN", () => dispatch(ctx, "click", [`@${refId}`, "--new-tab"])));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stop.abort();
+    const outcome = await Promise.race([clicking.then(() => "resolved", () => "rejected"), new Promise((resolve) => setTimeout(() => resolve("pending"), 1000))]);
+    finish({ targetId: "T_LATE_CLICK" });
+    expect(outcome).toBe("rejected");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(state.mustClose.has("T_LATE_CLICK") || closedTargets.includes("T_LATE_CLICK")).toBe(true);
+    state.mustCloseTask?.stop.abort();
+  });
+
+  test("two overlapping closes of one handle and two closes by tab id both succeed with the original tab id", async () => {
+    const { state } = serverTestState();
+    const browser = state.browser as unknown as { send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    const send = browser.send;
+    browser.send = async (method, params) => {
+      if (method === "Target.closeTarget") await new Promise((resolve) => setTimeout(resolve, 20));
+      return send(method, params);
+    };
+    try {
+      const ctx = new Ctx(
+        state,
+        {},
+        process.cwd(),
+        {},
+        `
+          const p = await openTab();
+          const both = await Promise.allSettled([p.close(), p.close()]);
+          const q = await openTab();
+          const first = await closeTab(q.tabId);
+          const again = await closeTab(q.tabId);
+          return { both: both.map((r) => r.status), first: first.closed, again: again.closed, tabId: q.tabId };
+        `,
+        "script",
+      );
+      const res = await cmdScript(ctx, ["--repl"]);
+      const value = (res.data as { value: Record<string, unknown> }).value;
+      expect(value["both"]).toEqual(["fulfilled", "fulfilled"]);
+      expect(value["first"]).toBe(value["tabId"]);
+      expect(value["again"]).toBe(value["tabId"]);
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("a batch repl line runs as script --repl and --out saves its value", async () => {
+    const { state } = serverTestState();
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ardia-batch-repl-"));
+    try {
+      const ctx = new Ctx(state, {}, dir, {}, null, "batch");
+      await dispatch(ctx, "batch", [JSON.stringify(["repl", "-e", "return 42", "--out", "result.json"])]);
+      expect(readFileSync(path.join(dir, "result.json"), "utf8").trim()).toBe("42");
+    } finally {
+      dropRepl(state);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
