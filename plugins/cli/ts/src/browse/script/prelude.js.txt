@@ -1381,6 +1381,15 @@
     }
     return out.length > 0 ? out.join("\n") : nextText;
   };
+  class SnapshotResult {
+    constructor(tree, diff, text) {
+      this.tree = tree;
+      this.diff = diff;
+      this.text = text;
+    }
+    toJSON() { return this.text; }
+    toString() { return this.text; }
+  }
   const snapshot = async (targetOrOpts, maybeOpts) => {
     let targetPage = page;
     let opts = targetOrOpts;
@@ -1408,10 +1417,7 @@
       if (computed === "(no changes)" || computed.length < tree.length * 0.85) diff = computed;
     }
     const body = diff !== null ? diff : tree;
-    const out = { tree, diff, text: body };
-    Object.defineProperty(out, "toJSON", { value: () => body, enumerable: false });
-    Object.defineProperty(out, "toString", { value: () => body, enumerable: false });
-    return out;
+    return new SnapshotResult(tree, diff, body);
   };
   const annotatedScreenshot = async (targetOrOpts, maybeOpts) => {
     let targetPage = page;

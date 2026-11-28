@@ -28,7 +28,7 @@ export function withTarget<T>(targetId: string | null | undefined, fn: () => Pro
   return targetId ? targetScope.run(targetId, fn) : fn();
 }
 export function activeTarget(state: State): string | null {
-  return targetScope.getStore() ?? state.current;
+  return targetScope.getStore() ?? state?.current ?? null;
 }
 export const ACTIVE_TIMEOUT = 3.0;
 export const APPEAR_POLL = 0.15;
