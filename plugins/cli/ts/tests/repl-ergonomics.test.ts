@@ -925,6 +925,7 @@ describe("fifth review round", () => {
     const { state, pages } = serverTestState();
     let active = 0;
     let peak = 0;
+    let reached = 0;
     let replacement: string | null = null;
     for (const page of pages.values()) Object.assign(page, { sessionId: "S", browser: state.browser, needsEnable: false, state });
     const created = state.noteTabCreated.bind(state);
@@ -941,6 +942,7 @@ describe("fifth review round", () => {
         send: async (method: string, ...rest: unknown[]) => {
           if (method !== "Runtime.evaluate" && method !== "Runtime.callFunctionOn") return plainSend(method, ...rest);
           active += 1;
+          reached += 1;
           peak = Math.max(peak, active);
           await new Promise((resolve) => setTimeout(resolve, 40));
           active -= 1;
@@ -964,15 +966,16 @@ describe("fifth review round", () => {
           const p = await openTab(undefined, { background: true });
           const waiting = p.waitForFunction('true');
           const evaluating = page.evaluate('1 + 1');
-          await Promise.allSettled([waiting, evaluating]);
-          return p.targetId;
+          const [, evaluated] = await Promise.all([waiting, evaluating]);
+          return { id: p.targetId, evaluated };
         `,
         "script",
       );
       state.current = null;
       state.lostTab = { target: "T_LOST", tab: "t99", app: "A1", borrowed: false, opened: true } as never;
       const res = await cmdScript(ctx, ["--repl"]);
-      expect((res.data as { value: unknown }).value).toBe(replacement);
+      expect((res.data as { value: unknown }).value).toEqual({ id: replacement, evaluated: true });
+      expect(reached).toBeGreaterThanOrEqual(2);
       expect(peak).toBe(1);
     } finally {
       dropRepl(state);
