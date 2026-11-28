@@ -839,6 +839,103 @@ describe("fourth review round (CodeRabbit)", () => {
   });
 });
 
+describe("fifth review round", () => {
+  test("a handle on a tab with no page session follows its URL from target info changes", async () => {
+    const { state } = serverTestState();
+    state.targetInfos.set("T_UNATT", { targetId: "T_UNATT", type: "page", url: "https://far.test/start", title: "Far" });
+    state.tabId("T_UNATT");
+    try {
+      const first = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "const q = await getTabByTargetId('T_UNATT'); return String(q.url());", "script"), ["--repl"]);
+      expect((first.data as { value: unknown }).value).toBe("https://far.test/start");
+      state.onEvent("Target.targetInfoChanged", { targetInfo: { targetId: "T_UNATT", type: "page", url: "https://far.test/moved", title: "Far" } }, undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const second = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "return String(q.url());", "script"), ["--repl"]);
+      expect((second.data as { value: unknown }).value).toBe("https://far.test/moved");
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("batch script and repl lines asking for --help get the help text", async () => {
+    const { state } = serverTestState();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "batch");
+    const result = await dispatch(ctx, "batch", [JSON.stringify(["script", "--help"]), JSON.stringify(["repl", "--help"])]);
+    expect(result.text).not.toContain("Unknown flag");
+    expect(result.text).toContain("ardia");
+  });
+
+  test("an unbound call that adopts the active tab waits for a bound exclusive call already on that tab", async () => {
+    const { state, pages } = serverTestState();
+    let active = 0;
+    let peak = 0;
+    let adopted: string | null = null;
+    state.current = null;
+    state.hadTab = false;
+    const lookup = state.page;
+    state.page = async (target: string | null = null) => {
+      if (target === null && activeTarget(state) === null) throw new BrowseError("no tab", null, "no_session_tab");
+      const page = (await lookup(target)) as unknown as Record<string, unknown>;
+      if (page["slowed"] !== true) {
+        const plain = page["call"] as (fn: string, ...rest: unknown[]) => Promise<unknown>;
+        const plainSend = page["send"] as (method: string, ...rest: unknown[]) => Promise<unknown>;
+        Object.assign(page, {
+          slowed: true,
+          state,
+          send: async (method: string, ...rest: unknown[]) => {
+            if (method !== "Runtime.evaluate" && method !== "Runtime.callFunctionOn") return plainSend(method, ...rest);
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            active -= 1;
+            return { result: { type: "boolean", value: true } };
+          },
+          call: async (fn: string, ...rest: unknown[]) => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            active -= 1;
+            return fn.includes("wait") || fn.includes("=>") ? true : plain(fn, ...rest);
+          },
+        });
+      }
+      return page as never;
+    };
+    state.takeActive = async () => {
+      state.current = adopted;
+      state.hadTab = true;
+      return adopted as string;
+    };
+    try {
+      const ctx = new Ctx(
+        state,
+        { timeout_ms: 2000 },
+        process.cwd(),
+        {},
+        `
+          const p = await openTab(undefined, { background: true });
+          globalThis.adoptedId = p.targetId;
+          const waiting = p.waitForFunction('true');
+          const evaluating = page.evaluate('1 + 1');
+          await Promise.allSettled([waiting, evaluating]);
+          return p.targetId;
+        `,
+        "script",
+      );
+      const created = state.noteTabCreated.bind(state);
+      state.noteTabCreated = (id: string) => {
+        adopted = id;
+        created(id);
+      };
+      const res = await cmdScript(ctx, ["--repl"]);
+      expect((res.data as { value: unknown }).value).toBe(adopted);
+      expect(pages.has(String(adopted))).toBe(true);
+      expect(peak).toBe(1);
+    } finally {
+      dropRepl(state);
+    }
+  });
+});
+
 function serverTestState() {
   const state = new State({ session: "srv-test", key: "", browseFd: null, noAutoDialog: false, pinTab: false }, () => Promise.reject(new Error("unused")));
   const closedTargets: string[] = [];

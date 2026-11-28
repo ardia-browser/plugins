@@ -630,9 +630,10 @@ export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<
   const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
   const repl = given === "repl";
   const name = repl ? "script" : given;
-  const rest = repl ? ["--repl", ...argv.slice(1)] : argv.slice(1);
+  const asksHelp = argv.slice(1).some((word) => word === "--help" || word === "-h");
+  const rest = repl && !asksHelp ? ["--repl", ...argv.slice(1)] : argv.slice(1);
   try {
-    const stdin = name === "script" ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
+    const stdin = name === "script" && !asksHelp ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
     const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
     return [await dispatch(sub, name, rest), null];
   } catch (error) {

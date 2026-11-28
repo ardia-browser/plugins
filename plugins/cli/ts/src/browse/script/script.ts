@@ -378,6 +378,9 @@ export class RunSemaphore {
 }
 
 export const MOVED: unique symbol = Symbol("moved");
+const MAX_REGATES = 8;
+
+class Regate extends Error {}
 
 export class ScriptRun {
   readonly gate = new Gate();
@@ -434,21 +437,26 @@ export class ScriptRun {
     return gate;
   }
 
-  runGated<T>(target: string | null, exclusive: boolean, work: (resolved: string | null) => Promise<T | typeof MOVED>): Promise<T> {
+  runGated<T>(target: string | null, exclusive: boolean, work: (resolved: string | null, final: boolean) => Promise<T | typeof MOVED>): Promise<T> {
     if (target !== null) {
-      return this.gateFor(target).run(exclusive, () => work(target)) as Promise<T>;
+      return this.gateFor(target).run(exclusive, () => work(target, true)) as Promise<T>;
     }
     return this.gate.run(exclusive, async () => {
-      for (;;) {
+      for (let attempt = 1; ; attempt += 1) {
         const resolved = this.ctx.state.current;
-        const out = resolved === null ? await work(null) : await this.gateFor(resolved).run(exclusive, () => work(resolved));
-        if (out !== MOVED) return out;
+        const final = attempt >= MAX_REGATES;
+        const out = resolved === null ? await work(null, final) : await this.gateFor(resolved).run(exclusive, () => work(resolved, final));
+        if (out !== MOVED) return out as T;
       }
     });
   }
 
-  moved(target: string | null, resolved: string | null): boolean {
-    return target === null && this.ctx.state.current !== resolved;
+  moved(target: string | null, resolved: string | null, final = false): boolean {
+    return !final && target === null && this.ctx.state.current !== resolved;
+  }
+
+  async adoptedElsewhere(target: string | null, resolved: string | null, final: boolean): Promise<boolean> {
+    return !final && target === null && resolved === null && (await this.adoptActiveTab()) && this.moved(target, resolved);
   }
 
   peakConcurrent(): number {
@@ -594,7 +602,7 @@ function parseRequest(text: unknown): Request | null {
   return request as Request;
 }
 
-async function withTargetHold(run: ScriptRun, target: string | null, index: number, work: () => Promise<Answer>): Promise<Answer> {
+async function withTargetHold<T extends Answer | typeof MOVED>(run: ScriptRun, target: string | null, index: number, work: () => Promise<T>): Promise<T | Answer> {
   const state = run.ctx.state;
   if (target === null) return work();
   let started = false;
@@ -689,12 +697,12 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
   const state = run.ctx.state;
   const which = words[2];
   const resolved = await targetIdForClose(run, which);
-  return run.runGated(resolved, true, (activeResolved) =>
+  return run.runGated(resolved, true, (activeResolved, final) =>
     run.runLimit.run(() =>
       run.admitted(async (): Promise<Answer | typeof MOVED> => {
         try {
           await state.connect();
-          if (run.moved(resolved, activeResolved)) return MOVED;
+          if (run.moved(resolved, activeResolved, final)) return MOVED;
           const known = which === undefined ? undefined : confirmedClosed(state).get(resolved ?? which);
           if (known !== undefined) {
             return { ok: true, text: `✓ Tab [${known.tabId}] already closed`, data: { closed: known.tabId, targetId: known.targetId, alreadyClosed: true } };
@@ -776,17 +784,18 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
   const full = extra !== null && typeof extra === "object" && !Array.isArray(extra) && (extra as Record<string, unknown>)["full"] === true;
   let ok = false;
   try {
-    const answer = await run.runGated(target, exclusive, (resolved) =>
+    const answer = await run.runGated(target, exclusive, (resolved, final) =>
       run.runLimit.run(() =>
         run.admitted(async () => {
           run.started.add(request.id);
           if (exclusive) run.mutating.add(request.id);
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
-          if (run.moved(target, resolved)) return MOVED;
-          return withTargetHold(run, target, index, async () => {
+          if (run.moved(target, resolved, final)) return MOVED;
+          return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
             let out = await answerCall(run.ctx, words, index, light, full, target);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
+                if (await run.adoptedElsewhere(target, resolved, final)) return MOVED;
                 if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null);
               } catch (error) {
                 out = pageFailure(error, index);
@@ -817,23 +826,24 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
   const target = typeof request["target"] === "string" && request["target"] ? request["target"] : null;
   let ok = false;
   try {
-    const answer = await run.runGated(target, false, (resolved) =>
+    const answer = await run.runGated(target, false, (resolved, final) =>
       run.runLimit.run(() =>
         run.admitted(async (): Promise<Answer | typeof MOVED> => {
           run.started.add(request.id);
           if (op !== "frames") run.mutating.add(request.id);
           await run.settle("eval", [], resolved);
-          if (run.moved(target, resolved)) return MOVED;
+          if (run.moved(target, resolved, final)) return MOVED;
           const invalid = op === "frames" ? null : validEvaluate(request);
           if (invalid !== null) return { ok: false, error: invalid, code: "usage", call: index };
-          return withTargetHold(run, target, index, async () => {
+          return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
             try {
               const pageForCall = async () => {
                 try {
                   return await run.ctx.state.page(target);
                 } catch (error) {
-                  if (target === null && error instanceof BrowseError && error.code === "no_session_tab" && (await run.adoptActiveTab())) {
-                    return await run.ctx.state.page();
+                  if (target === null && error instanceof BrowseError && error.code === "no_session_tab") {
+                    if (await run.adoptedElsewhere(target, resolved, final)) throw new Regate();
+                    if (await run.adoptActiveTab()) return await run.ctx.state.page();
                   }
                   throw error;
                 }
@@ -850,11 +860,13 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
               }
               const expression = op === "evaluate" ? evaluateExpression(request) : selectorExpression(request);
               let answer = await answerCall(run.ctx, ["eval", expression], index, false, false, target);
+              if (!answer.ok && answer.code === "no_session_tab" && (await run.adoptedElsewhere(target, resolved, final))) return MOVED;
               if (!answer.ok && answer.code === "no_session_tab" && target === null && (await run.adoptActiveTab())) {
                 answer = await answerCall(run.ctx, ["eval", expression], index, false, false, null);
               }
               return answer.ok ? answer : { ...answer, call: index };
             } catch (error) {
+              if (error instanceof Regate) return MOVED;
               if (error instanceof ArgumentsTooDeep) return { ok: false, error: error.message, code: "usage", call: index };
               return pageFailure(error, index);
             }
