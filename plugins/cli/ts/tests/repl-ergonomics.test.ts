@@ -840,6 +840,29 @@ describe("fourth review round (CodeRabbit)", () => {
 });
 
 describe("fifth review round", () => {
+  test("an unbound call whose current tab changes on every attempt fails with tab_moved and never runs", async () => {
+    const { state, pages } = serverTestState();
+    let evaluated = 0;
+    for (const page of pages.values()) {
+      const plain = page.send;
+      page.send = async (method: string, ...rest: unknown[]) => {
+        if (method === "Runtime.evaluate" || method === "Runtime.callFunctionOn") evaluated += 1;
+        return (plain as (m: string, ...r: unknown[]) => Promise<unknown>)(method, ...rest) as never;
+      };
+    }
+    const cycle = ["T_OWN", "T_SHADOW"];
+    let reads = 0;
+    try {
+      const ctx = new Ctx(state, {}, process.cwd(), {}, "try { await page.evaluate('1 + 1'); return 'ran'; } catch (e) { return e.code; }", "script");
+      Object.defineProperty(state, "current", { configurable: true, get: () => cycle[reads++ % 2], set: () => undefined });
+      const res = await cmdScript(ctx, []);
+      expect((res.data as { value: unknown }).value).toBe("tab_moved");
+      expect(evaluated).toBe(0);
+    } finally {
+      Object.defineProperty(state, "current", { configurable: true, writable: true, value: "T_OWN" });
+    }
+  });
+
   test("a handle on a tab with no page session follows its URL from target info changes", async () => {
     const { state } = serverTestState();
     state.targetInfos.set("T_UNATT", { targetId: "T_UNATT", type: "page", url: "https://far.test/start", title: "Far" });
@@ -856,10 +879,44 @@ describe("fifth review round", () => {
     }
   });
 
+  test("a cached page whose session detached still follows its URL from target info changes", async () => {
+    const { state } = serverTestState();
+    const own = state.pages.get("T_OWN") as unknown as Record<string, unknown>;
+    own["sessionId"] = null;
+    try {
+      const first = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "const d = await getTabByTargetId('T_OWN'); return String(d.url());", "script"), ["--repl"]);
+      expect((first.data as { value: unknown }).value).toBe("https://own.test/");
+      state.onEvent("Target.targetInfoChanged", { targetInfo: { targetId: "T_OWN", type: "page", url: "https://own.test/elsewhere", title: "Own" } }, undefined);
+      state.onEvent("Target.targetInfoChanged", { targetInfo: { targetId: "T_NEVER_SEEN", type: "page", url: "https://unknown.test/", title: "?" } }, undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const second = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "return String(d.url());", "script"), ["--repl"]);
+      expect((second.data as { value: unknown }).value).toBe("https://own.test/elsewhere");
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("a batch repl line whose code is --help runs it instead of showing help", async () => {
+    const { state } = serverTestState();
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ardia-batch-help-"));
+    try {
+      const ctx = new Ctx(state, {}, dir, {}, null, "batch");
+      await dispatch(ctx, "batch", [
+        JSON.stringify(["repl", "-e", "globalThis.help = 5"]),
+        JSON.stringify(["repl", "-e", "--help"]),
+        JSON.stringify(["repl", "-e", "return help", "--out", "help.json"]),
+      ]);
+      expect(readFileSync(path.join(dir, "help.json"), "utf8").trim()).toBe("4");
+    } finally {
+      dropRepl(state);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("batch script and repl lines asking for --help get the help text", async () => {
     const { state } = serverTestState();
     const ctx = new Ctx(state, {}, process.cwd(), {}, null, "batch");
-    const result = await dispatch(ctx, "batch", [JSON.stringify(["script", "--help"]), JSON.stringify(["repl", "--help"])]);
+    const result = await dispatch(ctx, "batch", [JSON.stringify(["script", "--help"]), JSON.stringify(["repl", "-h"])]);
     expect(result.text).not.toContain("Unknown flag");
     expect(result.text).toContain("ardia");
   });

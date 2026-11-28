@@ -15,7 +15,7 @@ import { AS_TEXT, content, savedBodyLine, TAKES_OUT } from "../outfile.ts";
 import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
 import { Ctx } from "./ctx.ts";
-import { ALIASES, dispatch, hooks, register } from "./index.ts";
+import { ALIASES, asksHelp, dispatch, hooks, register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { inferredCode, remedyFor, remedyLine, tagged } from "../remedies.ts";
 import { commitShown } from "../snapshot/since.ts";
@@ -630,10 +630,10 @@ export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<
   const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
   const repl = given === "repl";
   const name = repl ? "script" : given;
-  const asksHelp = argv.slice(1).some((word) => word === "--help" || word === "-h");
-  const rest = repl && !asksHelp ? ["--repl", ...argv.slice(1)] : argv.slice(1);
+  const helping = asksHelp(name, argv.slice(1));
+  const rest = repl && !helping ? ["--repl", ...argv.slice(1)] : argv.slice(1);
   try {
-    const stdin = name === "script" && !asksHelp ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
+    const stdin = name === "script" && !helping ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
     const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
     return [await dispatch(sub, name, rest), null];
   } catch (error) {

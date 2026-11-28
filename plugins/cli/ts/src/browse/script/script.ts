@@ -379,6 +379,7 @@ export class RunSemaphore {
 
 export const MOVED: unique symbol = Symbol("moved");
 const MAX_REGATES = 8;
+const TAB_MOVED = "The session's current tab kept changing while this call waited for it, so it didn't run; retry the call";
 
 class Regate extends Error {}
 
@@ -451,12 +452,16 @@ export class ScriptRun {
     });
   }
 
-  moved(target: string | null, resolved: string | null, final = false): boolean {
-    return !final && target === null && this.ctx.state.current !== resolved;
+  moved(target: string | null, resolved: string | null): boolean {
+    return target === null && this.ctx.state.current !== resolved;
   }
 
-  async adoptedElsewhere(target: string | null, resolved: string | null, final: boolean): Promise<boolean> {
-    return !final && target === null && resolved === null && (await this.adoptActiveTab()) && this.moved(target, resolved);
+  async adoptedElsewhere(target: string | null, resolved: string | null): Promise<boolean> {
+    return target === null && resolved === null && (await this.adoptActiveTab()) && this.moved(target, resolved);
+  }
+
+  regate(final: boolean, index: number): Answer | typeof MOVED {
+    return final ? { ok: false, error: TAB_MOVED, code: "tab_moved", call: index } : MOVED;
   }
 
   peakConcurrent(): number {
@@ -702,7 +707,7 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
       run.admitted(async (): Promise<Answer | typeof MOVED> => {
         try {
           await state.connect();
-          if (run.moved(resolved, activeResolved, final)) return MOVED;
+          if (run.moved(resolved, activeResolved)) return run.regate(final, index);
           const known = which === undefined ? undefined : confirmedClosed(state).get(resolved ?? which);
           if (known !== undefined) {
             return { ok: true, text: `✓ Tab [${known.tabId}] already closed`, data: { closed: known.tabId, targetId: known.targetId, alreadyClosed: true } };
@@ -790,12 +795,12 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           run.started.add(request.id);
           if (exclusive) run.mutating.add(request.id);
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
-          if (run.moved(target, resolved, final)) return MOVED;
+          if (run.moved(target, resolved)) return run.regate(final, index);
           return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
             let out = await answerCall(run.ctx, words, index, light, full, target);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
-                if (await run.adoptedElsewhere(target, resolved, final)) return MOVED;
+                if (await run.adoptedElsewhere(target, resolved)) return run.regate(final, index);
                 if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null);
               } catch (error) {
                 out = pageFailure(error, index);
@@ -832,7 +837,7 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
           run.started.add(request.id);
           if (op !== "frames") run.mutating.add(request.id);
           await run.settle("eval", [], resolved);
-          if (run.moved(target, resolved, final)) return MOVED;
+          if (run.moved(target, resolved)) return run.regate(final, index);
           const invalid = op === "frames" ? null : validEvaluate(request);
           if (invalid !== null) return { ok: false, error: invalid, code: "usage", call: index };
           return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
@@ -842,7 +847,7 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
                   return await run.ctx.state.page(target);
                 } catch (error) {
                   if (target === null && error instanceof BrowseError && error.code === "no_session_tab") {
-                    if (await run.adoptedElsewhere(target, resolved, final)) throw new Regate();
+                    if (await run.adoptedElsewhere(target, resolved)) throw new Regate();
                     if (await run.adoptActiveTab()) return await run.ctx.state.page();
                   }
                   throw error;
@@ -860,13 +865,13 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
               }
               const expression = op === "evaluate" ? evaluateExpression(request) : selectorExpression(request);
               let answer = await answerCall(run.ctx, ["eval", expression], index, false, false, target);
-              if (!answer.ok && answer.code === "no_session_tab" && (await run.adoptedElsewhere(target, resolved, final))) return MOVED;
+              if (!answer.ok && answer.code === "no_session_tab" && (await run.adoptedElsewhere(target, resolved))) return run.regate(final, index);
               if (!answer.ok && answer.code === "no_session_tab" && target === null && (await run.adoptActiveTab())) {
                 answer = await answerCall(run.ctx, ["eval", expression], index, false, false, null);
               }
               return answer.ok ? answer : { ...answer, call: index };
             } catch (error) {
-              if (error instanceof Regate) return MOVED;
+              if (error instanceof Regate) return run.regate(final, index);
               if (error instanceof ArgumentsTooDeep) return { ok: false, error: error.message, code: "usage", call: index };
               return pageFailure(error, index);
             }

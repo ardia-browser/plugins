@@ -628,10 +628,12 @@ export class State extends Refs implements temptabs.TempTabState {
       const info = record(params["targetInfo"]);
       if (isPageInfo(info)) {
         const id = String(info["targetId"]);
+        const known = this.targetInfos.has(id);
         const before = this.targetInfos.get(id)?.["url"];
         this.targetInfos.set(id, info);
         const url = info["url"];
-        if (method === "Target.targetInfoChanged" && typeof url === "string" && url && url !== before && !this.pages.has(id)) this.noteNavigated(id, url);
+        const live = (this.pages.get(id)?.sessionId ?? null) !== null;
+        if (method === "Target.targetInfoChanged" && known && !live && typeof url === "string" && url && url !== before) this.noteNavigated(id, url);
       }
     } else if (method === "Target.targetDestroyed") {
       this.forgetTarget(String(params["targetId"]));
