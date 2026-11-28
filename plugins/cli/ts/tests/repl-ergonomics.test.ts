@@ -921,6 +921,64 @@ describe("fifth review round", () => {
     expect(result.text).toContain("ardia");
   });
 
+  test("an unbound call that follows a lost tab waits for a bound exclusive call already on the replacement", async () => {
+    const { state, pages } = serverTestState();
+    let active = 0;
+    let peak = 0;
+    let replacement: string | null = null;
+    for (const page of pages.values()) Object.assign(page, { sessionId: "S", browser: state.browser, needsEnable: false, state });
+    const created = state.noteTabCreated.bind(state);
+    state.noteTabCreated = (id: string) => {
+      replacement = id;
+      created(id);
+      const page = pages.get(id) as unknown as Record<string, unknown>;
+      const plainSend = page["send"] as (method: string, ...rest: unknown[]) => Promise<unknown>;
+      Object.assign(page, {
+        sessionId: "S",
+        browser: state.browser,
+        needsEnable: false,
+        state,
+        send: async (method: string, ...rest: unknown[]) => {
+          if (method !== "Runtime.evaluate" && method !== "Runtime.callFunctionOn") return plainSend(method, ...rest);
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          active -= 1;
+          return { result: { type: "boolean", value: true } };
+        },
+      });
+    };
+    state.page = State.prototype.page.bind(state);
+    state.followLostTab = async () => {
+      state.current = replacement;
+      state.lostTab = null;
+      return String(replacement);
+    };
+    try {
+      const ctx = new Ctx(
+        state,
+        { timeout_ms: 2000 },
+        process.cwd(),
+        {},
+        `
+          const p = await openTab(undefined, { background: true });
+          const waiting = p.waitForFunction('true');
+          const evaluating = page.evaluate('1 + 1');
+          await Promise.allSettled([waiting, evaluating]);
+          return p.targetId;
+        `,
+        "script",
+      );
+      state.current = null;
+      state.lostTab = { target: "T_LOST", tab: "t99", app: "A1", borrowed: false, opened: true } as never;
+      const res = await cmdScript(ctx, ["--repl"]);
+      expect((res.data as { value: unknown }).value).toBe(replacement);
+      expect(peak).toBe(1);
+    } finally {
+      dropRepl(state);
+    }
+  });
+
   test("an unbound call that adopts the active tab waits for a bound exclusive call already on that tab", async () => {
     const { state, pages } = serverTestState();
     let active = 0;

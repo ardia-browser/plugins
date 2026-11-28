@@ -798,6 +798,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           if (run.moved(target, resolved)) return run.regate(final, index);
           return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
             let out = await answerCall(run.ctx, words, index, light, full, target);
+            if (!out.ok && out.code === "tab_moved" && run.moved(target, resolved)) return run.regate(final, index);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
                 if (await run.adoptedElsewhere(target, resolved)) return run.regate(final, index);
@@ -844,13 +845,17 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
             try {
               const pageForCall = async () => {
                 try {
+                  run.ctx.state.scriptsRunning += 1;
                   return await run.ctx.state.page(target);
                 } catch (error) {
+                  if (error instanceof BrowseError && error.code === "tab_moved" && run.moved(target, resolved)) throw new Regate();
                   if (target === null && error instanceof BrowseError && error.code === "no_session_tab") {
                     if (await run.adoptedElsewhere(target, resolved)) throw new Regate();
                     if (await run.adoptActiveTab()) return await run.ctx.state.page();
                   }
                   throw error;
+                } finally {
+                  run.ctx.state.scriptsRunning -= 1;
                 }
               };
               if (op === "frames") {
@@ -865,6 +870,7 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
               }
               const expression = op === "evaluate" ? evaluateExpression(request) : selectorExpression(request);
               let answer = await answerCall(run.ctx, ["eval", expression], index, false, false, target);
+              if (!answer.ok && answer.code === "tab_moved" && run.moved(target, resolved)) return run.regate(final, index);
               if (!answer.ok && answer.code === "no_session_tab" && (await run.adoptedElsewhere(target, resolved))) return run.regate(final, index);
               if (!answer.ok && answer.code === "no_session_tab" && target === null && (await run.adoptActiveTab())) {
                 answer = await answerCall(run.ctx, ["eval", expression], index, false, false, null);

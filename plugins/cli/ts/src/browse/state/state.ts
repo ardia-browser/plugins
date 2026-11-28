@@ -55,6 +55,7 @@ export const NO_PAGE =
 export const NO_SESSION_TAB =
   "This session has no tab yet, and it never takes the user's tab on its own. `ardia browse open <url>` opens a " +
   "background tab of its own; to work in the tab the user is looking at, pick it first with `ardia browse tab active`";
+const FOLLOWED_LOST_TAB = "The session moved to the tab that replaced its lost one while this call waited, so it didn't run; retry the call";
 
 export class RestartedBrowser extends BrowseError {
   override readonly exitCode: number = 2;
@@ -670,6 +671,7 @@ export class State extends Refs implements temptabs.TempTabState {
       }
       if (!this.hadTab) throw new BrowseError(NO_SESSION_TAB, null, "no_session_tab");
       targetId = await this.followLostTab();
+      if (this.scriptsRunning > 0) throw new BrowseError(FOLLOWED_LOST_TAB, { targetId }, "tab_moved");
     }
     if (!this.targetInfos.has(targetId)) {
       await this.refreshTargets();
