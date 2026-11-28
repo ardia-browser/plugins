@@ -101,7 +101,7 @@ const PAGE_GLOBAL = /\b(document|window|localStorage|sessionStorage|getComputedS
 const PAGE_MISSING = /ReferenceError: ([\p{L}\p{N}_]+) is not defined/u;
 
 type Message = Record<string, unknown>;
-type Answer = { ok: boolean; text?: string | null; data?: unknown; error?: string; code?: string | null; call?: number; url?: string | null };
+type Answer = { ok: boolean; text?: string | null; data?: unknown; error?: string; code?: string | null; call?: number; url?: string | null; ranOn?: string };
 
 export function lineCount(source: string): number {
   return (source.match(/\n/gu)?.length ?? 0) + 1;
@@ -289,7 +289,7 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
   if (name === "screenshot") noteShot(ctx, done.data);
   const trackedId = target ?? ctx.state.current;
   const url = trackedId ? (ctx.state.pages.get(trackedId)?.url ?? null) : null;
-  return { ok: true, text: done.text, data: jsonCopy(done.data), ...(url !== null ? { url } : {}) };
+  return { ok: true, text: done.text, data: jsonCopy(done.data), ...(url !== null ? { url } : {}), ...(trackedId ? { ranOn: trackedId } : {}) };
 }
 
 function noteShot(ctx: Ctx, data: unknown): void {
@@ -596,8 +596,8 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
   const runOpen = async (activate: boolean): Promise<Answer> => {
     let createdId: string | null = null;
     try {
-      const page = await run.runLimit.run(() =>
-        newTab(
+      const [page, title] = await run.runLimit.run(async () => {
+        const opened = await newTab(
           run.ctx,
           url,
           label,
@@ -609,9 +609,9 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
             run.openedInRun.add(id);
           },
           activate,
-        ),
-      );
-      const title = await pageTitle(page);
+        );
+        return [opened, await pageTitle(opened)] as const;
+      });
       const tabId = run.ctx.state.tabId(page.targetId);
       return { ok: true, text: page.url || "about:blank", data: { tabId, targetId: page.targetId, url: page.url, title, owned: true, openedBySession: true }, url: page.url };
     } catch (error) {
@@ -675,6 +675,7 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
           if (typeof targetId === "string") run.openedInRun.delete(targetId);
           return { ok: true, text: done.text, data: jsonCopy(done.data) };
         } catch (error) {
+          if (resolved !== null && run.openedInRun.has(resolved)) temptabs.mustClose(state, resolved, true);
           return pageFailure(error, index);
         }
       }),

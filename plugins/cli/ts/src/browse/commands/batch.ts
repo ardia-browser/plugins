@@ -11,7 +11,7 @@ import { redact, redactJson } from "../../redact.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, SUPERSEDED, Usage } from "../daemon-errors.ts";
 import type { JsonObject } from "../../json.ts";
 import { OUTPUT_CAP, pyValue, Result } from "../daemon/render.ts";
-import { content, savedBodyLine } from "../outfile.ts";
+import { AS_TEXT, content, savedBodyLine, TAKES_OUT } from "../outfile.ts";
 import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
 import { Ctx } from "./ctx.ts";
@@ -29,8 +29,6 @@ import { mayRetry, noteReadRetry } from "../act/retry.ts";
 export const BATCH_DEFAULT_CAP = OUTPUT_CAP;
 const NESTED_BATCH = "batch can't run inside batch";
 const CLOSE_INSIDE = "close ends this session, so in a batch it only runs as the last line; to close this session's tab and go on, use `tab close`";
-const TAKES_OUT = ["script", "eval", "read", "snapshot", "get"];
-const AS_TEXT = ["snapshot", "get"];
 const VALUE_FLAGS = ["--cdp", "--data-dir", "--enable", "--expect-loader", "--idle-timeout", "--init-script", "--max-output", "--namespace", "--port", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--session", "--ws"];
 const BOOL_FLAGS = ["--annotate", "--capture-console", "--content-boundaries", "--debug", "--full", "--humanize", "--json", "--no-auto-dialog", "--no-changes", "--no-content-boundaries", "--no-humanize", "--no-pin-tab", "--no-text", "--pin-tab", "--show"];
 const LAUNCH_ONLY = [

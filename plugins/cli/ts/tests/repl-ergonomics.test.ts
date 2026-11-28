@@ -13,7 +13,9 @@ import { dropRepl, Runner, takeRunner, whenReady } from "../src/browse/script/ho
 import { render, Result } from "../src/browse/daemon/render.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { cmdOpen } from "../src/browse/commands/core.ts";
-import { cmdGet } from "../src/browse/commands/read.ts";
+import { cmdGet, cmdVitals } from "../src/browse/commands/read.ts";
+import { cmdHistory, cmdReload } from "../src/browse/commands/nav.ts";
+import { takeOut } from "../src/browse/outfile.ts";
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { refuseOnBorrowed } from "../src/browse/commands/borrowed.ts";
 import { hasPendingReaction, settleReaction, watchReaction } from "../src/browse/changes/observe.ts";
@@ -327,6 +329,129 @@ describe("target-bound Page handles, multi-tab helpers, fast allTexts and snapsh
     } finally {
       runner.kill();
     }
+  });
+});
+
+describe("review fixes: borrowed-tab guards, receipts, relative goto, snapshots and repl --out", () => {
+  test("a handle bound to a user tab the session didn't open can't navigate, reload, step history or run vitals on it", async () => {
+    const { state } = serverTestState();
+    const ctx = (command: string) => new Ctx(state, {}, process.cwd(), {}, null, command);
+    await expect(withTarget("T_USER_BG", () => cmdOpen(ctx("open"), ["--here", "https://evil.test/"]))).rejects.toThrow("not this handle's tab");
+    await expect(withTarget("T_USER_BG", () => cmdReload(ctx("reload"), []))).rejects.toThrow("using your tab");
+    await expect(withTarget("T_USER_BG", () => cmdHistory(ctx("back"), []))).rejects.toThrow("using your tab");
+    await expect(withTarget("T_USER_BG", () => cmdVitals(ctx("vitals"), ["https://evil.test/"]))).rejects.toThrow("using your tab");
+  });
+
+  test("repl --out is taken like script --out", () => {
+    expect(takeOut(["repl", "-e", "return 1", "--out", "answer.json"], "repl")).toEqual([["repl", "-e", "return 1"], "answer.json"]);
+    expect(takeOut(["script", "--out=answer.json"], "script")).toEqual([["script"], "answer.json"]);
+  });
+
+  test("an unbound action on the bound handle's tab clears that handle's receipt", async () => {
+    const { result } = await runMock(
+      `
+        const p = await openTab('https://a.test');
+        await p.act.click('#save');
+        await page.fill('#note', 'gone');
+        return await p.assertText('Saved').then(() => 'from stale receipt', () => 'read the page');
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        const ranOn = { ranOn: (request["target"] as string | undefined) ?? "T1" };
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/", owned: true } };
+        if (argv[0] === "click") return { ok: true, text: "✓ clicked\nchanges\n  Saved", data: { changes: { text: { lines: ["Saved"] } } }, ...ranOn };
+        if (argv[0] === "get" && argv[1] === "text") return { ok: true, text: "nothing here", data: { text: "nothing here" }, ...ranOn };
+        return { ok: true, text: "ok", data: {}, ...ranOn };
+      },
+    );
+    expect(result["value"]).toBe("read the page");
+  });
+
+  test("relative goto resolves against the tab's live URL, sleeps are bound, act.select keeps the option object and asks for a receipt", async () => {
+    const { requests, result } = await runMock(
+      `
+        const p = await openTab('https://a.test/start');
+        await p.goto('/result');
+        await p.waitForTimeout(1);
+        await p.wait(1);
+        const picked = await page.act.select('select', { label: 'Canada' });
+        return { picked: typeof picked === 'object' && picked !== null && picked.ok === true };
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/start", owned: true } };
+        if (argv[0] === "get" && argv[1] === "url") return { ok: true, text: "https://b.test/next", data: { url: "https://b.test/next" } };
+        if (argv[0] === "open") return { ok: true, text: "", data: { url: argv[1] }, url: argv[1] };
+        if (argv[0] === "select") return { ok: true, text: "✓ selected", data: {} };
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(requests.find((r) => Array.isArray(r["argv"]) && r["argv"][0] === "open")?.["argv"]).toEqual(["open", "https://b.test/result"]);
+    const sleeps = requests.filter((r) => r["op"] === "sleep");
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps.every((r) => r["target"] === "T1")).toBe(true);
+    const select = requests.find((r) => Array.isArray(r["argv"]) && r["argv"][0] === "select");
+    expect(select?.["argv"]).toEqual(["select", "select", "Canada"]);
+    expect(select?.["receipt"]).toBe(true);
+    expect((result["value"] as Record<string, unknown>)["picked"]).toBe(true);
+  });
+
+  test("withTabs surfaces a failed close after its callback succeeds", async () => {
+    let next = 1;
+    const { result } = await runMock(
+      `
+        return await withTabs(['https://a.test', 'https://b.test'], async () => 'done').then((v) => v, (e) => 'failed: ' + e.message);
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "new") {
+          const n = next++;
+          return { ok: true, text: "", data: { tabId: `t${n}`, targetId: `T${n}`, url: argv[2], owned: true } };
+        }
+        if (argv[0] === "tab" && argv[1] === "close") return argv[2] === "T2" ? { ok: false, error: "close refused", code: "failed" } : { ok: true, text: "", data: { closed: argv[2] } };
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result["value"]).toBe("failed: close refused");
+  });
+
+  test("snapshots keep a baseline per real tab and never call a reordered large tree unchanged", async () => {
+    let current = "T1";
+    const big = Array.from({ length: 501 }, (_, i) => `row ${i}`);
+    const swapped = [...big];
+    [swapped[0], swapped[1]] = [swapped[1] as string, swapped[0] as string];
+    const bigTrees = [big.join("\n"), swapped.join("\n")];
+    let bigStep = 0;
+    const { result } = await runMock(
+      `
+        const s1 = await snapshot();
+        await useTab('t2');
+        const s2 = await snapshot();
+        const p = await openTab('https://big.test');
+        await snapshot(p);
+        const s4 = await snapshot(p);
+        return { d1: s1.diff, d2: s2.diff, d4: s4.diff, full: s4.text === s4.tree };
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        const target = request["target"] as string | undefined;
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t9", targetId: "T9", url: "https://big.test/", owned: true } };
+        if (argv[0] === "tab" && argv[1] === "t2") {
+          current = "T2";
+          return { ok: true, text: "", data: { tabId: "t2", targetId: "T2" }, ranOn: current };
+        }
+        if (argv[0] === "snapshot") {
+          if (target === "T9") return { ok: true, text: bigTrees[Math.min(bigStep++, 1)], data: {}, ranOn: target };
+          return { ok: true, text: "heading 'Same'", data: {}, ranOn: current };
+        }
+        return { ok: true, text: "ok", data: {}, ranOn: target ?? current };
+      },
+    );
+    const value = result["value"] as Record<string, unknown>;
+    expect(value["d1"]).toBeNull();
+    expect(value["d2"]).toBeNull();
+    expect(value["d4"]).toBeNull();
+    expect(value["full"]).toBe(true);
   });
 });
 

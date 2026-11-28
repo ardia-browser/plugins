@@ -143,7 +143,8 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
   if (plugin) return { status: printError(new BrowseError(message(UNAVAILABLE_WHY), REFUSED, UNAVAILABLE), asJson, secrets, printer, call) };
   try {
     if (outPath !== null) {
-      const command = ALIASES[rest[0] as string] ?? (rest[0] as string);
+      const given = ALIASES[rest[0] as string] ?? (rest[0] as string);
+      const command = given === "repl" ? "script" : given;
       const again = splitGlobals(AS_TEXT.includes(command) ? [...stripped, "--max-output", "0"] : ["--json", ...stripped]);
       again.found.flags.set("out_only", true);
       if (command === "read") again.found.flags.set("out_body", true);

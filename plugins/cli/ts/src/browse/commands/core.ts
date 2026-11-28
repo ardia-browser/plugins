@@ -435,11 +435,13 @@ function knownTitle(state: Ctx["state"], page: Page): string {
 
 export const OPEN_HERE_WITHOUT_URL = "open --here takes the URL to load in the tab you picked with `tab active`";
 export const OPEN_HERE_SETUP = "open --here doesn't add init scripts or devtools to the tab you picked with `tab active`; drop --enable and --init-script";
+export const OPEN_HERE_SCOPED = "open --here navigates the tab you picked with `tab active`, not this handle's tab: drop --here to load the URL in the handle's own tab";
 export const OPEN_HERE_OFFSCREEN = "open --here --show would take the tab you picked out of its off-screen viewport; drop --show";
 
 export async function cmdOpen(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, OPEN_FLAGS);
   const scoped = targetScope.getStore() ?? null;
+  if (scoped !== null && options["here"] && scoped !== ctx.state.attached) throw new Usage(OPEN_HERE_SCOPED);
   if (scoped !== null && !options["here"]) {
     const state = ctx.state;
     await state.connect();

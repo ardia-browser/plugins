@@ -69,14 +69,20 @@
     }
     return slot;
   };
-  const bumpReceipt = (targetKey) => {
-    if (!targetKey) {
-      receiptEpoch += 1;
-      lastReceipt = null;
-    }
-    const slot = receiptSlot(targetKey || "__default__");
+  let currentTarget = null;
+  const clearSlot = (key) => {
+    const slot = receiptSlot(key);
     slot.epoch += 1;
     slot.receipt = null;
+  };
+  const bumpReceipt = (targetKey) => {
+    if (!targetKey || targetKey === currentTarget) {
+      receiptEpoch += 1;
+      lastReceipt = null;
+      clearSlot("__default__");
+    }
+    const real = targetKey || currentTarget;
+    if (real) clearSlot(real);
   };
   const internalCodes = new WeakMap();
   const weakGet = WeakMap.prototype.get;
@@ -139,8 +145,10 @@
     const line = lineOf(origin.stack);
     const id = nextId++;
     const targetKey = typeof payload.target === "string" && payload.target ? payload.target : null;
+    let bumped = false;
     if (op === "evaluate" || op === "$eval" || op === "$$eval" || op === "sleep") {
       bumpReceipt(targetKey);
+      bumped = true;
     } else if (op === "call" && Array.isArray(payload.argv) && payload.argv.length > 0) {
       const first = String(payload.argv[0]).trim();
       const parts = first.split(/\s+/);
@@ -148,11 +156,12 @@
       const sub = (parts[1] || (payload.argv.length > 1 ? String(payload.argv[1]) : "")).toLowerCase();
       if (!RECEIPT_READONLY_CMDS.has(cmd) && !(cmd === "tab" && (sub === "list" || sub === ""))) {
         bumpReceipt(targetKey);
+        bumped = true;
       }
     }
     syncState(false);
     return new Promise((resolve, reject) => {
-      waiting.set(id, { resolve, reject, origin, argv: payload.argv || (op === "sleep" ? null : ["eval"]) });
+      waiting.set(id, { resolve, reject, origin, argv: payload.argv || (op === "sleep" ? null : ["eval"]), bound: targetKey, bumped });
       let body;
       try {
         body = JSON.stringify({ id, op, line, ...payload });
@@ -174,6 +183,11 @@
     const entry = waiting.get(id);
     if (!entry) return;
     waiting.delete(id);
+    const ranOn = typeof answer.ranOn === "string" && answer.ranOn ? answer.ranOn : null;
+    if (ranOn !== null && entry.bound === null) {
+      if (entry.bumped) clearSlot(ranOn);
+      currentTarget = ranOn;
+    }
     if (answer.ok) {
       entry.resolve(answer);
       return;
@@ -203,13 +217,12 @@
     return out;
   };
   const trailing = (args) => (args.length > 0 && plainObject(args[args.length - 1]) ? [args.slice(0, -1), args[args.length - 1]] : [args, undefined]);
-  const absoluteOn = async (url, pBrowse, tracker) => {
+  const absoluteOn = async (url, pBrowse) => {
     url = String(url);
     if (!/^(\/|\.\.?\/|\?|#)/.test(url)) return url;
-    const base = tracker && typeof tracker.url === "string" && /^https?:\/\//i.test(tracker.url) ? tracker.url : (await pBrowse("get", "url")).data.url;
-    return new URL(url, base).href;
+    return new URL(url, (await pBrowse("get", "url")).data.url).href;
   };
-  const absolute = (url) => absoluteOn(url, browse, null);
+  const absolute = (url) => absoluteOn(url, browse);
   const source = (fn, name) => {
     if (typeof fn === "function") return { fn: String(fn), isFunction: true };
     if (typeof fn === "string") return { fn, isFunction: false };
@@ -642,7 +655,7 @@
     const pCall = (argv, options) => request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt) })).then(track);
     const pCallWith = (argv, extra) => request("call", bind({ argv: argv.flat().map(String), ...(extra ? { options: extra } : {}) })).then(track);
     const pBrowse = (...argv) => request("call", bind({ argv: argv.flat().map(String) })).then(track);
-    const pAbsolute = (url) => absoluteOn(url, pBrowse, tracker);
+    const pAbsolute = (url) => absoluteOn(url, pBrowse);
     const pEvalIn = (frame, via) => (fn, ...args) => request("evaluate", bind({ ...source(fn, "page.evaluate"), args, frame, via })).then(track).then(data("result"));
     const pSelectIn = (frame, op) => (selector, fn, ...args) => {
       const sel = isLocator(selector) ? selector.selector : selector;
@@ -658,7 +671,7 @@
       $$eval: pSelectIn(info.id, "$$eval"),
     });
     const pWait = (what, options) => {
-      if (typeof what === "number") return request("sleep", { ms: what }).then(() => undefined);
+      if (typeof what === "number") return request("sleep", bind({ ms: what })).then(() => undefined);
       if (plainObject(what)) {
         options = what;
         what = undefined;
@@ -809,7 +822,7 @@
         argv.push(...flags(opts, { format: "--format", landscape: "--landscape" }));
         return pBrowse(argv).then((answer) => answer.data);
       },
-      waitForTimeout: (ms) => request("sleep", { ms: Number(ms) || 0 }).then(() => undefined),
+      waitForTimeout: (ms) => request("sleep", bind({ ms: Number(ms) || 0 })).then(() => undefined),
       waitForFunction: (fn, argOrOpts, maybeOpts) => {
         let expr;
         let opts;
@@ -957,8 +970,10 @@
       return pApi.press(...args, forced(options));
     };
     act.select = (selector, ...given) => {
-      const [values, options] = trailing(given);
-      return pApi.select(selector, ...values, forced(options));
+      const last = given[given.length - 1];
+      const hasOptions = plainObject(last) && !("label" in last) && !("value" in last) && !("index" in last);
+      const values = hasOptions ? given.slice(0, -1) : given;
+      return pApi.select(selector, ...values, forced(hasOptions ? last : undefined));
     };
     act.check = (selector, options) => pApi.check(selector, forced(options));
     act.uncheck = (selector, options) => pApi.uncheck(selector, forced(options));
@@ -983,7 +998,7 @@
         seen = String((options.selector ? await pApi.innerText(options.selector) : await pBrowse("get", "text", "body").then(data("text"))) || "");
         if (has(seen)) return true;
         if (Date.now() >= deadline) break;
-        await request("sleep", { ms: 100 });
+        await request("sleep", bind({ ms: 100 }));
       }
       const where = options.selector ? ` in ${String(options.selector)}` : " on the page";
       const after = receipt ? `; the last receipt's changes: ${receipt.changedText ? JSON.stringify(receipt.changedText.slice(0, 300)) : "none"}` : "";
@@ -1186,10 +1201,11 @@
     if (tab !== undefined && tab !== null) dropManaged(tab);
     return answer.data;
   };
+  const closeSettled = (targets) => Promise.allSettled(targets.map((tab) => closeTab(tab)));
   const closeTabs = async (list) => {
     const targets = Array.isArray(list) ? list : [...managedTabs.values()];
     if (targets.length === 0) return [];
-    const settled = await Promise.allSettled(targets.map((tab) => closeTab(tab)));
+    const settled = await closeSettled(targets);
     return settled.map((item) => (item.status === "fulfilled" ? item.value : { error: String(item.reason && item.reason.message ? item.reason.message : item.reason) }));
   };
   const makePageHandle = (info, ownedDefault) => {
@@ -1279,15 +1295,18 @@
     const opened = [];
     let primaryError = null;
     let out;
+    let closed = [];
     try {
       const pages = await openTabsTracked(urls, options, opened);
       out = await fn(pages);
     } catch (error) {
       primaryError = error;
     } finally {
-      if (opened.length > 0) await closeTabs(opened);
+      if (opened.length > 0) closed = await closeSettled(opened);
     }
     if (primaryError !== null) throw primaryError;
+    const failed = closed.find((item) => item.status === "rejected");
+    if (failed) throw failed.reason;
     return out;
   };
   const listTabs = async () => ((await browse("tab", "list")).data || {}).tabs || [];
@@ -1360,7 +1379,7 @@
     for (const [line, left] of counts) {
       for (let k = 0; k < left; k++) out.push("- " + line);
     }
-    return out.join("\n") || "(no changes)";
+    return out.length > 0 ? out.join("\n") : nextText;
   };
   const snapshot = async (targetOrOpts, maybeOpts) => {
     let targetPage = page;
@@ -1379,7 +1398,8 @@
       all: given.all,
     };
     const tree = await targetPage.snapshot(snapArg);
-    const key = `${pageTargetIds.get(targetPage) || "__default__"}|${JSON.stringify(snapArg)}`;
+    const boundId = pageTargetIds.get(targetPage);
+    const key = `${boundId && boundId !== "__default__" ? boundId : currentTarget || "__default__"}|${JSON.stringify(snapArg)}`;
     const prev = snapshotBaselines.get(key);
     snapshotBaselines.set(key, tree);
     let diff = null;

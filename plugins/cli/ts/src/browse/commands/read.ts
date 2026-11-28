@@ -17,7 +17,7 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
 import { readTextPy } from "./pyfile.ts";
-import { currentOrNew, frameOrMain, originOf, pyIntArg, resolve } from "./shared.ts";
+import { currentOrNew, frameOrMain, originOf, pyIntArg, refuseOnBorrowed, resolve } from "./shared.ts";
 import "../snapshot/collect.ts";
 import { siteToolsHeader } from "./tool.ts";
 
@@ -167,7 +167,10 @@ function ms(value: unknown): string {
 export async function cmdVitals(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   const page = args.length ? await currentOrNew(ctx) : await ctx.state.page();
-  if (args.length) await navigate(ctx, page, normalizeUrl(args[0] as string));
+  if (args.length) {
+    refuseOnBorrowed(ctx, page, "navigate");
+    await navigate(ctx, page, normalizeUrl(args[0] as string));
+  }
   const data = record(await page.call("() => ardiaBrowse.vitals()", [], { frame: page.mainFrame, read: true }));
   const react = [...page.initScripts.values()].includes("react");
   data["hydration"] = react ? await mediaHooks.hydration(page) : null;
@@ -223,6 +226,7 @@ export async function cmdDiff(ctx: Ctx, argv: string[]): Promise<Result> {
     );
     need(positional, 2, "diff url <url1> <url2>");
     const page = await currentOrNew(ctx);
+    refuseOnBorrowed(ctx, page, "navigate");
     const shots: Uint8Array[] = [];
     const texts: string[] = [];
     for (const url of positional.slice(0, 2)) {
