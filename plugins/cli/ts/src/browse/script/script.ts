@@ -582,10 +582,30 @@ function parseRequest(text: unknown): Request | null {
   return request as Request;
 }
 
-async function withTargetHold<T>(run: ScriptRun, target: string | null, work: () => Promise<T>): Promise<T> {
+async function withTargetHold(run: ScriptRun, target: string | null, index: number, work: () => Promise<Answer>): Promise<Answer> {
   const state = run.ctx.state;
   if (target === null || target === state.current) return work();
-  return state.registry.holding(state.instance, target, work);
+  let started = false;
+  try {
+    return await state.registry.holding(state.instance, target, () => {
+      started = true;
+      return work();
+    });
+  } catch (error) {
+    if (!started && error instanceof BrowseError && error.code === "tab_closing") return pageFailure(error, index);
+    throw error;
+  }
+}
+
+const closedTabs = new WeakMap<State, Set<string>>();
+
+function confirmedClosed(state: State): Set<string> {
+  let closed = closedTabs.get(state);
+  if (closed === undefined) {
+    closed = new Set();
+    closedTabs.set(state, closed);
+  }
+  return closed;
 }
 
 async function serveParallelOpenTab(run: ScriptRun, words: string[], index: number, activateRequested: boolean, keepBackground: boolean): Promise<Answer> {
@@ -661,6 +681,9 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
       run.admitted(async (): Promise<Answer> => {
         try {
           await state.connect();
+          if (which !== undefined && resolved === null && confirmedClosed(state).has(which)) {
+            return { ok: true, text: `✓ Tab [${which}] already closed`, data: { closed: which, targetId: which, alreadyClosed: true } };
+          }
           const id = resolved ?? activeResolved;
           if (id !== null && !state.targetInfos.has(id) && (state.created.has(id) || run.openedInRun.has(id))) {
             await state.refreshTargets();
@@ -672,7 +695,10 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
           }
           const done = await closeTab(run.ctx, which, { detachBorrowed: true });
           const targetId = done.data && typeof done.data === "object" ? (done.data as Record<string, unknown>)["targetId"] : null;
-          if (typeof targetId === "string") run.openedInRun.delete(targetId);
+          if (typeof targetId === "string") {
+            run.openedInRun.delete(targetId);
+            confirmedClosed(state).add(targetId);
+          }
           return { ok: true, text: done.text, data: jsonCopy(done.data) };
         } catch (error) {
           if (resolved !== null && run.openedInRun.has(resolved)) temptabs.mustClose(state, resolved, true);
@@ -736,7 +762,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           run.started.add(request.id);
           if (exclusive) run.mutating.add(request.id);
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
-          return withTargetHold(run, target, async () => {
+          return withTargetHold(run, target, index, async () => {
             let out = await answerCall(run.ctx, words, index, light, full, target);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
@@ -778,7 +804,7 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
           await run.settle("eval", [], resolved);
           const invalid = op === "frames" ? null : validEvaluate(request);
           if (invalid !== null) return { ok: false, error: invalid, code: "usage", call: index };
-          return withTargetHold(run, target, async () => {
+          return withTargetHold(run, target, index, async () => {
             try {
               const pageForCall = async () => {
                 try {

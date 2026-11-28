@@ -70,19 +70,20 @@
     return slot;
   };
   let currentTarget = null;
-  const clearSlot = (key) => {
+  const clearSlot = (key, requestId) => {
     const slot = receiptSlot(key);
     slot.epoch += 1;
     slot.receipt = null;
+    slot.bumpedBy = Math.max(slot.bumpedBy || 0, requestId);
   };
-  const bumpReceipt = (targetKey) => {
+  const bumpReceipt = (targetKey, requestId = nextId) => {
     if (!targetKey || targetKey === currentTarget) {
       receiptEpoch += 1;
       lastReceipt = null;
-      clearSlot("__default__");
+      clearSlot("__default__", requestId);
     }
     const real = targetKey || currentTarget;
-    if (real) clearSlot(real);
+    if (real) clearSlot(real, requestId);
   };
   const internalCodes = new WeakMap();
   const weakGet = WeakMap.prototype.get;
@@ -147,7 +148,7 @@
     const targetKey = typeof payload.target === "string" && payload.target ? payload.target : null;
     let bumped = false;
     if (op === "evaluate" || op === "$eval" || op === "$$eval" || op === "sleep") {
-      bumpReceipt(targetKey);
+      bumpReceipt(targetKey, id);
       bumped = true;
     } else if (op === "call" && Array.isArray(payload.argv) && payload.argv.length > 0) {
       const first = String(payload.argv[0]).trim();
@@ -155,7 +156,7 @@
       const cmd = parts[0].toLowerCase();
       const sub = (parts[1] || (payload.argv.length > 1 ? String(payload.argv[1]) : "")).toLowerCase();
       if (!RECEIPT_READONLY_CMDS.has(cmd) && !(cmd === "tab" && (sub === "list" || sub === ""))) {
-        bumpReceipt(targetKey);
+        bumpReceipt(targetKey, id);
         bumped = true;
       }
     }
@@ -185,8 +186,11 @@
     waiting.delete(id);
     const ranOn = typeof answer.ranOn === "string" && answer.ranOn ? answer.ranOn : null;
     if (ranOn !== null && entry.bound === null) {
-      if (entry.bumped) clearSlot(ranOn);
+      if (entry.bumped && (receiptSlot(ranOn).bumpedBy || 0) <= id) clearSlot(ranOn, id);
       currentTarget = ranOn;
+      const bound = managedTabs.get(ranOn);
+      const tracker = bound ? pageTrackers.get(bound) : undefined;
+      if (tracker && typeof answer.url === "string" && answer.url) tracker.url = answer.url;
     }
     if (answer.ok) {
       entry.resolve(answer);
@@ -736,7 +740,7 @@
       : () => pBrowse("get", "url").then(data("url"));
     const pApi = {
       here: () => pBrowse("here").then(text),
-      goto: async (url) => (await pBrowse("open", await pAbsolute(url))).data,
+      goto: async (url) => (await pBrowse("open", "--", await pAbsolute(url))).data,
       back: () => pBrowse("back").then(data("url")),
       forward: () => pBrowse("forward").then(data("url")),
       reload: () => pBrowse("reload").then(data("url")),
@@ -1371,11 +1375,25 @@
     const counts = new Map();
     for (const line of a) counts.set(line, (counts.get(line) || 0) + 1);
     const out = [];
+    const keptB = [];
     for (const line of b) {
       const left = counts.get(line) || 0;
-      if (left > 0) counts.set(line, left - 1);
-      else out.push("+ " + line);
+      if (left > 0) {
+        counts.set(line, left - 1);
+        keptB.push(line);
+      } else out.push("+ " + line);
     }
+    const matched = new Map();
+    for (const line of keptB) matched.set(line, (matched.get(line) || 0) + 1);
+    const keptA = [];
+    for (const line of a) {
+      const left = matched.get(line) || 0;
+      if (left > 0) {
+        matched.set(line, left - 1);
+        keptA.push(line);
+      }
+    }
+    if (keptA.some((line, i) => line !== keptB[i])) return nextText;
     for (const [line, left] of counts) {
       for (let k = 0; k < left; k++) out.push("- " + line);
     }

@@ -217,7 +217,7 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
     if (typeof tree === "string") text = tree;
   } else if (!AS_TEXT.includes(name)) {
     const data = pyValue(result.data ?? {});
-    [text, summary] = content(name, data instanceof Map ? data : new Map(), target);
+    [text, summary] = content(name === "repl" ? "script" : name, data instanceof Map ? data : new Map(), target);
   }
   if (!strip(text, isSpace)) return [`✗ ${name} returned nothing to save, so ${target} wasn't written`, false];
   let saved: string;

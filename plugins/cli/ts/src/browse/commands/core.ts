@@ -445,7 +445,7 @@ export async function cmdOpen(ctx: Ctx, argv: string[]): Promise<Result> {
   if (scoped !== null && !options["here"]) {
     const state = ctx.state;
     await state.connect();
-    if (args.length > 0 && (scoped === state.attached || !state.opened.has(scoped))) {
+    if ((args.length > 0 || wantsShow(ctx, options)) && (scoped === state.attached || !state.opened.has(scoped))) {
       const page = await state.page(scoped);
       refuseOnBorrowed(ctx, page, "navigate");
     }
@@ -481,7 +481,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   let cameFrom = "about:blank";
   let replacedFrom: [Set<string>, string] | null = null;
   let page: Page;
-  if (freshTab) page = await newTab(ctx, reporting ? null : url, (options["label"] as string | undefined) ?? null, false, show && !reporting);
+  if (freshTab) page = await newTab(ctx, reporting ? null : url, (options["label"] as string | undefined) ?? null, false, show && !reporting, (late) => temptabs.mustClose(state, late, true));
   else {
     const targetId = here ?? scoped;
     page = targetId !== null ? await state.page(targetId) : await state.page();
@@ -506,7 +506,8 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     state.current = here;
     if (state.pinTab) state.pinnedTarget = here;
   }
-  if (show && (reporting || !freshTab)) page = await showTab(ctx, page, here === null);
+  const ownsTab = scoped === null || (state.opened.has(scoped) && scoped !== state.attached);
+  if (show && (reporting || !freshTab)) page = await showTab(ctx, page, here === null && ownsTab);
   const background = freshTab && !show ? await page.takesInput() : null;
   await page.refreshFrames();
   const title = await pageTitle(page);

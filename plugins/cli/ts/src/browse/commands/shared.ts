@@ -1,6 +1,6 @@
 export { pyError, pyIntArg } from "../pyerror.ts";
 import type { Element, Page } from "../state/page.ts";
-import { activeTarget, type State } from "../state/state.ts";
+import { activeTarget, type State, targetScope } from "../state/state.ts";
 import { newTab } from "./core.ts";
 import { borrowedTab } from "./borrowed.ts";
 export { borrowedTab, refuseOnBorrowed } from "./borrowed.ts";
@@ -16,6 +16,8 @@ export function noteOwnTab(state: State, page: Page, borrowed: string): void {
 export async function currentOrNew(ctx: Ctx): Promise<Page> {
   const state = ctx.state;
   await state.connect();
+  const scoped = targetScope.getStore() ?? null;
+  if (scoped !== null) return state.page(scoped);
   const borrowed = borrowedTab(state);
   const target = activeTarget(state);
   if (target && state.targetInfos.has(target) && !borrowed) return state.page();

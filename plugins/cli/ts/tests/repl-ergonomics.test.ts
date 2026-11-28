@@ -16,6 +16,9 @@ import { cmdOpen } from "../src/browse/commands/core.ts";
 import { cmdGet, cmdVitals } from "../src/browse/commands/read.ts";
 import { cmdHistory, cmdReload } from "../src/browse/commands/nav.ts";
 import { takeOut } from "../src/browse/outfile.ts";
+import { cmdReadUrls } from "../src/browse/commands/read-urls.ts";
+import { dispatch } from "../src/browse/commands/index.ts";
+import { withSignal } from "../src/browse/cdp/cancel.ts";
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { refuseOnBorrowed } from "../src/browse/commands/borrowed.ts";
 import { hasPendingReaction, settleReaction, watchReaction } from "../src/browse/changes/observe.ts";
@@ -340,6 +343,7 @@ describe("review fixes: borrowed-tab guards, receipts, relative goto, snapshots 
     await expect(withTarget("T_USER_BG", () => cmdReload(ctx("reload"), []))).rejects.toThrow("using your tab");
     await expect(withTarget("T_USER_BG", () => cmdHistory(ctx("back"), []))).rejects.toThrow("using your tab");
     await expect(withTarget("T_USER_BG", () => cmdVitals(ctx("vitals"), ["https://evil.test/"]))).rejects.toThrow("using your tab");
+    await expect(withTarget("T_USER", () => cmdVitals(ctx("vitals"), ["https://evil.test/"]))).rejects.toThrow("using your tab");
   });
 
   test("repl --out is taken like script --out", () => {
@@ -386,7 +390,7 @@ describe("review fixes: borrowed-tab guards, receipts, relative goto, snapshots 
         return { ok: true, text: "ok", data: {} };
       },
     );
-    expect(requests.find((r) => Array.isArray(r["argv"]) && r["argv"][0] === "open")?.["argv"]).toEqual(["open", "https://b.test/result"]);
+    expect(requests.find((r) => Array.isArray(r["argv"]) && r["argv"][0] === "open")?.["argv"]).toEqual(["open", "--", "https://b.test/result"]);
     const sleeps = requests.filter((r) => r["op"] === "sleep");
     expect(sleeps).toHaveLength(2);
     expect(sleeps.every((r) => r["target"] === "T1")).toBe(true);
@@ -452,6 +456,188 @@ describe("review fixes: borrowed-tab guards, receipts, relative goto, snapshots 
     expect(value["d2"]).toBeNull();
     expect(value["d4"]).toBeNull();
     expect(value["full"]).toBe(true);
+  });
+});
+
+async function runOrdered(source: string, handler: (request: Record<string, unknown>) => Record<string, unknown>, holdUntil: (request: Record<string, unknown>) => string | null) {
+  const { runner } = takeRunner();
+  const held = new Map<string, Record<string, unknown>>();
+  try {
+    expect(await whenReady(runner)).toBeGreaterThanOrEqual(0);
+    runner.send({ type: "start", source, state: "{}", readBatch: 100, stateLimit: 1024 * 1024, repl: true, spill: 0 });
+    for (;;) {
+      const event = await runner.next();
+      if (event.type === "request") {
+        const request = JSON.parse(event.request) as Record<string, unknown>;
+        const key = holdUntil(request);
+        const answer = (r: Record<string, unknown>) => runner.send({ type: "reply", id: r["id"] as number, answer: JSON.stringify(handler(r)) });
+        if (key !== null && key.startsWith("hold:")) {
+          held.set(key.slice(5), request);
+          continue;
+        }
+        answer(request);
+        if (key !== null && key.startsWith("release:") && held.has(key.slice(8))) answer(held.get(key.slice(8)) as Record<string, unknown>);
+      } else if (event.type === "done") {
+        return JSON.parse(event.result) as Record<string, unknown>;
+      } else if (event.type === "exit") {
+        throw new Error(`runner exited early: ${String(event.code ?? event.signal)}`);
+      }
+    }
+  } finally {
+    runner.kill();
+  }
+}
+
+describe("second review round: borrowed goto, bound newTab click, late creates, repeat close, hold refusal, readUrls, diff order", () => {
+  test("a bound open --show can't hand a borrowed off-screen tab to a new one, and goto passes its URL as a positional", async () => {
+    const { state, closedTargets } = serverTestState();
+    state.setOffscreen("T_USER_BG", true);
+    state.setOffscreen("T_USER", true);
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "open");
+    await expect(withTarget("T_USER_BG", () => cmdOpen(ctx, ["--show"]))).rejects.toThrow("using your tab");
+    await expect(withTarget("T_USER", () => cmdOpen(ctx, ["--show"]))).rejects.toThrow("using your tab");
+    expect(closedTargets).not.toContain("T_USER_BG");
+    expect(closedTargets).not.toContain("T_USER");
+    const { requests } = await runMock(
+      "const p = await openTab('https://a.test/'); await p.goto('--show'); return 1;",
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/", owned: true } };
+        return { ok: true, text: "", data: {} };
+      },
+    );
+    expect(requests.find((r) => Array.isArray(r["argv"]) && r["argv"][0] === "open")?.["argv"]).toEqual(["open", "--", "--show"]);
+  });
+
+  test("a bound click --new-tab never moves the session's current tab", async () => {
+    const { state, pages } = serverTestState();
+    const own = pages.get("T_OWN")!;
+    const refId = state.addRef(own as never, { backendId: 5, frame: own.mainFrame, objectId: "obj-5" } as never, "link", "Next");
+    Object.assign(own, { state });
+    const plain = own.call;
+    own.call = async (fn: string) => (fn.includes("a[href]") ? "https://next.test/" : plain(fn));
+    state.current = "T_SHADOW";
+    let current = state.current as string | null;
+    const seen: (string | null)[] = [];
+    Object.defineProperty(state, "current", {
+      configurable: true,
+      get: () => current,
+      set: (value: string | null) => {
+        seen.push(value);
+        current = value;
+      },
+    });
+    const ctx = new Ctx(state, { timeout_ms: 300 }, process.cwd(), {}, null, "click");
+    await withTarget("T_OWN", () => dispatch(ctx, "click", [`@${refId}`, "--new-tab"])).catch(() => undefined);
+    expect(seen.filter((value) => value !== "T_SHADOW")).toEqual([]);
+    expect(state.current).toBe("T_SHADOW");
+  });
+
+  test("a fresh-tab open whose create reply lands after cancellation queues the late tab for closing", async () => {
+    const { state, closedTargets } = serverTestState();
+    state.current = null;
+    let finish: (value: Record<string, unknown>) => void = () => undefined;
+    const browser = state.browser as unknown as { send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    const send = browser.send;
+    browser.send = (method, params) => (method === "Target.createTarget" ? new Promise((resolve) => (finish = resolve)) : send(method, params));
+    const stop = new AbortController();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "open");
+    const opening = withSignal(stop.signal, () => cmdOpen(ctx, ["https://late.test/"]));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stop.abort();
+    await expect(opening).rejects.toThrow();
+    finish({ targetId: "T_LATE" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(state.mustClose.has("T_LATE") || closedTargets.includes("T_LATE")).toBe(true);
+    state.mustCloseTask?.stop.abort();
+  });
+
+  test("closing a Page handle twice succeeds while an unknown id still fails, and a hold refusal is a per-call tab_closing error", async () => {
+    const { state } = serverTestState();
+    try {
+      const ctx = new Ctx(
+        state,
+        {},
+        process.cwd(),
+        {},
+        "const p = await openTab(); await p.close(); await p.close(); let unknown = null; try { await closeTab('nope-tab'); } catch (e) { unknown = e.code || e.message; } return unknown;",
+        "script",
+      );
+      const res = await cmdScript(ctx, ["--repl"]);
+      expect((res.data as { value: unknown }).value).toBeTruthy();
+    } finally {
+      dropRepl(state);
+    }
+    const second = serverTestState();
+    try {
+      second.state.registry.holding = (async () => {
+        throw new BrowseError("That tab can't be used: another session is closing it", { targetId: "x" }, "tab_closing");
+      }) as never;
+      const ctx = new Ctx(second.state, {}, process.cwd(), {}, "const p = await openTab(); try { await p.title(); return 'no error'; } catch (e) { return e.code; }", "script");
+      const res = await cmdScript(ctx, ["--repl"]);
+      expect((res.data as { value: unknown }).value).toBe("tab_closing");
+    } finally {
+      dropRepl(second.state);
+    }
+  });
+
+  test("read-urls on a closed bound tab fails without adopting the active tab", async () => {
+    const { state } = serverTestState();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, null, "read-urls");
+    await expect(withTarget("T_GONE", () => cmdReadUrls(ctx, ["https://a.test/"]))).rejects.toThrow("closed");
+    expect(state.current).toBe("T_OWN");
+    expect(state.attached).toBe("T_USER");
+  });
+
+  test("the large-tree fallback shows the full tree when reordering comes with an added line", async () => {
+    const big = Array.from({ length: 501 }, (_, i) => `row ${i}`);
+    const next = [...big];
+    [next[0], next[1]] = [next[1] as string, next[0] as string];
+    next.push("row added");
+    const trees = [big.join("\n"), next.join("\n")];
+    let step = 0;
+    const { result } = await runMock(
+      "const p = await openTab('https://big.test'); await snapshot(p); const s = await snapshot(p); return { diff: s.diff, full: s.text === s.tree };",
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t9", targetId: "T9", url: "https://big.test/", owned: true } };
+        if (argv[0] === "snapshot") return { ok: true, text: trees[Math.min(step++, 1)], data: {} };
+        return { ok: true, text: "", data: {} };
+      },
+    );
+    const value = result["value"] as Record<string, unknown>;
+    expect(value["diff"]).toBeNull();
+    expect(value["full"]).toBe(true);
+  });
+
+  test("an earlier unbound reply doesn't wipe a later bound receipt, and unbound answers refresh a bound handle's url()", async () => {
+    const handler = (request: Record<string, unknown>) => {
+      const argv = (request["argv"] as string[]) ?? [];
+      if (argv[0] === "tab" && argv[1] === "new") return { ok: true, text: "", data: { tabId: "t1", targetId: "T1", url: "https://a.test/", owned: true } };
+      if (argv[0] === "click") return { ok: true, text: "✓ clicked\nchanges\n  Saved", data: { changes: { text: { lines: ["Saved"] } } }, ranOn: "T1" };
+      return { ok: true, text: "ok", data: { title: "T" }, url: "https://b.test/next", ranOn: "T1" };
+    };
+    const result = await runOrdered(
+      `
+        const p = await openTab('https://a.test/');
+        await page.title();
+        const filling = page.fill('#x', 'y');
+        const clicking = p.act.click('#save');
+        await clicking;
+        await filling;
+        return { kept: p.lastReceipt !== null, url: String(p.url()) };
+      `,
+      handler,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "fill") return "hold:fill";
+        if (argv[0] === "click") return "release:fill";
+        return null;
+      },
+    );
+    const value = result["value"] as Record<string, unknown>;
+    expect(value["kept"]).toBe(true);
+    expect(value["url"]).toBe("https://b.test/next");
   });
 });
 
