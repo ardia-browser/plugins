@@ -89,8 +89,12 @@ test("an ignored SIGINT is read as ignored, a default one isn't", () => {
   const script = `import { loadLibc, interruptsIgnored } from ${JSON.stringify(path.join(CLI, "ts", "src", "libc.ts"))}; loadLibc(${JSON.stringify(BUILT_LIBC)}); process.stdout.write(String(interruptsIgnored()));`;
   const run = (ignore: boolean) =>
     spawnSync("/bin/sh", ["-c", `${ignore ? "trap '' INT; " : ""}exec "$0" -e "$1"`, process.execPath, script], { encoding: "utf8", timeout: 20_000 });
-  assert.equal(run(true).stdout, "true");
-  assert.equal(run(false).stdout, "false");
+  for (const [ignore, expected] of [[true, "true"], [false, "false"]] as const) {
+    const ran = run(ignore);
+    assert.equal(ran.error, undefined);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.stdout, expected);
+  }
 });
 
 function listedFresh(root: string): Buffer[] {
