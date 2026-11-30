@@ -15,7 +15,7 @@ import { keepsSkillFile as keepsCuaSkill, skillFs, skillHost, skillPack } from "
 import { cleanEvent, TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 import { type Value } from "../src/json.ts";
 import {
-  AGENT_ENV, agentSetup, alive, box, BUN, holdLock, setFakeExe, killPid, lines, listening, realIdentify, realProbe, realTools, reap, run, script, serve, servers, serves, sha, SLOW_MS, strangerDaemon, tarball, UID, useFixture, who,
+  AGENT_ENV, agentSetup, scratch, alive, box, BUN, holdLock, setFakeExe, killPid, lines, listening, realIdentify, realProbe, realTools, reap, run, script, serve, servers, serves, sha, SLOW_MS, strangerDaemon, tarball, UID, useFixture, who,
 } from "./computer-linux-fixture.ts";
 
 useFixture();
@@ -85,6 +85,8 @@ test("detection reads show-environment and gnome-shell --version when this shell
 }, SLOW_MS);
 
 test("the route's environment: the agent display's sockets replace the desktop's, and Wayland routes turn the driver's backend on", () => {
+  box();
+  linuxTools.runRoot = path.join(scratch, "no-such-run");
   const agent = agentDisplayEnv(
     { PATH: "/bin", WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "ubuntu:GNOME", XAUTHORITY: "/x", XDG_RUNTIME_DIR: "/run/user/7", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" },
     { WAYLAND_DISPLAY: "wayland-1", DISPLAY: ":2", SWAYSOCK: "/s", XDG_CURRENT_DESKTOP: "sway", XDG_SESSION_TYPE: "wayland" },
