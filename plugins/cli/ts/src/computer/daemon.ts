@@ -116,7 +116,7 @@ export function probeService(socket: string = defaultSocket(), waitMs: number = 
 }
 
 export function serviceAnswers(socket: string = defaultSocket()): boolean {
-  return probeService(socket).state === "present";
+  return daemonTools.probe(socket).state === "present";
 }
 
 export function unreachable(why: string): Refused {
@@ -209,9 +209,14 @@ function identifyDaemon(socket: string): DaemonIdentity | undefined {
   return { pid, uid: owner, exe, env: procEnv(pid) };
 }
 
-export const daemonTools: { identify: (socket: string) => DaemonIdentity | undefined; parentOf: (pid: number) => number | undefined } = {
+export const daemonTools: {
+  identify: (socket: string) => DaemonIdentity | undefined;
+  parentOf: (pid: number) => number | undefined;
+  probe: (socket: string, waitMs?: number) => Probe;
+} = {
   identify: identifyDaemon,
   parentOf: procParent,
+  probe: probeService,
 };
 
 export function descendsFrom(pid: number, ancestor: number): boolean {
@@ -304,17 +309,18 @@ export async function readyChild(
     if (signal?.aborted) throw new Stopped();
     const failure = spawnFailure();
     if (failure !== undefined) throw new DaemonFailure(failure, "daemon_start_failed");
+    if (daemonTools.probe(defaultSocket()).state === "present" && child.pid !== undefined) {
+      const found = daemonTools.identify(defaultSocket());
+      if (found === undefined || !descendsFrom(found.pid, child.pid)) {
+        throw new DaemonFailure(`another process${found === undefined ? "" : ` (pid ${found.pid})`} is listening on ${defaultSocket()} instead of the service ardia started; a cua-driver started outside ardia while ardia starts one isn't supported`, "daemon_mismatch");
+      }
+      if (daemonMatches(found, binary, env)) return found;
+      throw new DaemonFailure(`the service that started on ${defaultSocket()} (pid ${found.pid}) doesn't serve this route's display`, "daemon_mismatch");
+    }
     const status = exitStatus();
     if (status !== undefined) {
       const why = log === undefined ? "" : lastLogLine(log);
       throw new DaemonFailure(`cua-driver serve exited (${status})${why === "" ? "" : `: ${why}`}`, "daemon_start_failed");
-    }
-    if (probeService().state === "present") {
-      const found = daemonTools.identify(defaultSocket());
-      if (found !== undefined && child.pid !== undefined && descendsFrom(found.pid, child.pid)) {
-        if (daemonMatches(found, binary, env)) return found;
-        throw new DaemonFailure(`the service that started on ${defaultSocket()} (pid ${found.pid}) doesn't serve this route's display`, "daemon_mismatch");
-      }
     }
     await pause(POLL_MS, signal);
   }
@@ -332,7 +338,7 @@ export async function stopIdentified(binary: string, env: Record<string, string>
   if (stopped.code !== 0) return false;
   const deadline = performance.now() + daemonTiming.stopTimeoutMs;
   while (performance.now() < deadline) {
-    if (probeService().state === "absent") return true;
+    if (daemonTools.probe(defaultSocket()).state === "absent") return true;
     await pause(POLL_MS, undefined);
   }
   return false;
@@ -341,7 +347,7 @@ export async function stopIdentified(binary: string, env: Record<string, string>
 export type Settled = { outcome: "none" | "stopped" } | { outcome: "kept"; found: DaemonIdentity };
 
 export async function settleLinuxDaemon(binary: string, env: Record<string, string>): Promise<Settled> {
-  const probe = probeService();
+  const probe = daemonTools.probe(defaultSocket());
   if (probe.state === "absent") return { outcome: "none" };
   if (probe.state === "ambiguous") throw unreachable(probe.why);
   const found = daemonTools.identify(defaultSocket());

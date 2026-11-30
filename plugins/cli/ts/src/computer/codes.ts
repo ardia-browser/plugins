@@ -33,6 +33,8 @@ export const COMPUTER_ERROR_CODES: readonly string[] = [
   "gnome_helper_failed",
   "daemon_mismatch",
   "daemon_unreachable",
+  "agent_display_busy",
+  "lock_dir_unsafe",
   "program_exec_failed",
   "program_exited",
   "runtime_dir_unsafe",

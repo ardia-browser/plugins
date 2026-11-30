@@ -1,10 +1,10 @@
-import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
-import { probeService } from "./daemon.ts";
-import { join, uid, xdgDir } from "../paths.ts";
+import { daemonTools, defaultSocket, Stopped } from "./daemon.ts";
+import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { spawnErrorText } from "../pyerr.ts";
 import { systemdQuote } from "../hooks/agent.ts";
@@ -45,7 +45,7 @@ const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, e: 27, f: 12, n: 10
 const TOOL_TIMEOUT_S = 20;
 const SIZE = /^([0-9]{3,5})x([0-9]{3,5})$/;
 
-export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string } = {
+export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string; lockDir: string | undefined } = {
   systemctl: "systemctl",
   sway: "sway",
   gnomeShell: "gnome-shell",
@@ -53,6 +53,7 @@ export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; 
   bash: "/bin/bash",
   path: undefined,
   runRoot: "/run/user",
+  lockDir: undefined,
 };
 
 export const displayTiming = { startTimeoutMs: 10_000, lockTimeoutMs: 120_000 };
@@ -85,7 +86,7 @@ export function runtimeDir(env: Env = driverEnv()): string {
 
 export function withUserBus(env: Env): Env {
   const out = { ...env };
-  const runtime = out.XDG_RUNTIME_DIR ?? privateRuntimeDir(env);
+  const runtime = privateRuntimeDir(env);
   if (runtime === undefined) return out;
   out.XDG_RUNTIME_DIR = runtime;
   if (out.DBUS_SESSION_BUS_ADDRESS === undefined && existsSync(join(runtime, "bus"))) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(runtime, "bus")}`;
@@ -321,8 +322,8 @@ function displayHash(): string | undefined {
   }
 }
 
-function recordStartedDisplay(): void {
-  writeState({ ...readState(), display: displayHash() ?? null });
+function recordStartedDisplay(loaded: string | undefined): void {
+  writeState({ ...readState(), display: loaded ?? null });
 }
 
 function forgetDisplay(): void {
@@ -343,32 +344,64 @@ export function swayConfigPath(): string {
 
 export type LifecycleLock = { share: () => Promise<void>; release: () => void };
 
-async function acquire(fd: number, exclusive: boolean, path: string): Promise<void> {
-  const deadline = performance.now() + displayTiming.lockTimeoutMs;
+export function lifecycleLockPath(): string {
+  const folder = linuxTools.lockDir ?? join(home(), ".cache", "ardia-computer");
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const info = lstatSync(folder);
+    if (info.isDirectory() && info.uid === uid() && (info.mode & 0o777) !== 0o700) chmodSync(folder, 0o700);
+  } catch {}
+  if (!privateDir(folder)) throw new Refused(`${folder} must be a directory you own with mode 0700; ardia keeps the lock for Cua Driver's service there`, "lock_dir_unsafe");
+  return join(folder, `cua-driver-${createHash("sha256").update(defaultSocket()).digest("hex").slice(0, 16)}.lock`);
+}
+
+async function acquire(fd: number, exclusive: boolean, path: string, deadline: number, signal: AbortSignal | undefined): Promise<void> {
   while (!flock(fd, exclusive, false)) {
+    if (signal?.aborted) throw new Stopped();
     if (performance.now() >= deadline) {
       throw new Refused(`another ardia computer command is starting, stopping or switching Cua Driver's service (waited ${Math.ceil(displayTiming.lockTimeoutMs / 1000)} s for ${path})`, "lifecycle_busy");
     }
-    await pause(50);
+    await pause(25);
   }
 }
 
-export async function takeLifecycleLock(exclusive: boolean, env: Env = driverEnv()): Promise<LifecycleLock> {
-  const path = join(runtimeDir(env), LOCK_FILE);
-  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-  let open = true;
+function openLock(path: string): number {
+  return openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+}
+
+export async function takeLifecycleLock(exclusive: boolean, _env: Env = driverEnv(), signal?: AbortSignal): Promise<LifecycleLock> {
+  const path = lifecycleLockPath();
+  const deadline = performance.now() + displayTiming.lockTimeoutMs;
+  let intent: number | undefined = openLock(`${path}.intent`);
+  let main: number | undefined;
+  const dropIntent = () => {
+    if (intent === undefined) return;
+    closeSync(intent);
+    intent = undefined;
+  };
   const release = () => {
-    if (!open) return;
-    open = false;
-    closeSync(fd);
+    dropIntent();
+    if (main === undefined) return;
+    closeSync(main);
+    main = undefined;
   };
   try {
-    await acquire(fd, exclusive, path);
+    await acquire(intent, exclusive, `${path}.intent`, deadline, signal);
+    main = openLock(path);
+    await acquire(main, exclusive, path, deadline, signal);
+    if (!exclusive) dropIntent();
   } catch (error) {
     release();
     throw error;
   }
-  return { share: () => acquire(fd, false, path), release };
+  return {
+    share: async () => {
+      if (main === undefined) return;
+      await acquire(main, false, path, performance.now() + displayTiming.lockTimeoutMs, undefined);
+      dropIntent();
+    },
+    release,
+  };
 }
 
 export async function withLifecycleLock<T>(work: () => Promise<T>, env: Env = driverEnv()): Promise<T> {
@@ -480,6 +513,7 @@ function readPrivateFile(path: string): string | undefined {
 
 export function parseAgentEnv(text: string, runtime: string): Env | undefined {
   const out: Env = {};
+  const seen = new Set<string>();
   for (const line of text.split("\n")) {
     if (line === "") continue;
     const at = line.indexOf("=");
@@ -487,7 +521,8 @@ export function parseAgentEnv(text: string, runtime: string): Env | undefined {
     const key = line.slice(0, at);
     const value = line.slice(at + 1);
     const valid = Object.hasOwn(AGENT_VALUES, key) ? AGENT_VALUES[key] : undefined;
-    if (valid === undefined || Object.hasOwn(out, key)) return undefined;
+    if (valid === undefined || seen.has(key)) return undefined;
+    seen.add(key);
     if (value === "" && OPTIONAL_AGENT_KEYS.includes(key)) continue;
     if (!valid(value, runtime)) return undefined;
     out[key] = value;
@@ -504,15 +539,40 @@ function ownSocket(path: string): boolean {
   }
 }
 
-export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
+export type AgentDisplayState = { state: "ready"; agent: Env } | { state: "stale" } | { state: "busy"; why: string };
+
+export const agentProbe = { attempts: 5, pauseMs: 40 };
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function agentDisplayState(env: Env = driverEnv()): AgentDisplayState {
   const runtime = privateRuntimeDir(env);
-  if (runtime === undefined) return undefined;
+  if (runtime === undefined) return { state: "stale" };
   const text = readPrivateFile(join(runtime, ENV_FILE));
   const found = text === undefined ? undefined : parseAgentEnv(text, runtime);
-  if (found === undefined) return undefined;
+  if (found === undefined) return { state: "stale" };
   const socket = join(runtime, found.WAYLAND_DISPLAY as string);
-  if (!ownSocket(socket) || probeService(socket, WAYLAND_PROBE_MS).state !== "present") return undefined;
-  return found;
+  if (!ownSocket(socket)) return { state: "stale" };
+  let why = "";
+  for (let attempt = 0; attempt < agentProbe.attempts; attempt += 1) {
+    const probe = daemonTools.probe(socket, WAYLAND_PROBE_MS);
+    if (probe.state === "present") return { state: "ready", agent: found };
+    if (probe.state === "absent") return { state: "stale" };
+    why = probe.why;
+    if (attempt + 1 < agentProbe.attempts) sleepSync(agentProbe.pauseMs);
+  }
+  return { state: "busy", why };
+}
+
+function busy(why: string): Refused {
+  return new Refused(`the agent display's Wayland socket didn't answer (${why}); it may be busy, so ardia leaves it running instead of restarting it. Run the command again`, "agent_display_busy");
+}
+
+export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
+  const found = agentDisplayState(env);
+  return found.state === "ready" ? found.agent : undefined;
 }
 
 export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefined): Env {
@@ -613,14 +673,17 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
   const unitChanged = writeAtomically(unitPath(), unit);
   await systemctlOk(["daemon-reload"], env);
+  const loaded = displayHash();
   await systemctlOk(["enable", UNIT], env);
   const state = await unitState(env);
-  const snapshot = state?.active === "active" ? readAgentEnv(env) : undefined;
+  const current = state?.active === "active" ? agentDisplayState(env) : undefined;
+  if (current?.state === "busy") throw busy(current.why);
+  const snapshot = current?.state === "ready" ? current.agent : undefined;
   const startedWith = readState().display;
-  if (configChanged || unitChanged || snapshot === undefined || startedWith !== displayHash()) {
+  if (configChanged || unitChanged || snapshot === undefined || startedWith !== loaded) {
     await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
     const agent = await waitForAgentEnv(env);
-    recordStartedDisplay();
+    recordStartedDisplay(loaded);
     speak(`started ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
     return agent;
   }
@@ -630,13 +693,16 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
 
 export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
   runtimeDir(env);
-  const ready = readAgentEnv(env);
-  if (ready !== undefined) return ready;
+  const current = agentDisplayState(env);
+  if (current.state === "ready") return current.agent;
+  if (current.state === "busy") throw busy(current.why);
   if (!existsSync(unitPath())) throw new Refused(OFF_MESSAGE, "agent_display_off");
+  await systemctlOk(["daemon-reload"], env);
+  const loaded = displayHash();
   const state = await unitState(env);
   await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
   const agent = await waitForAgentEnv(env);
-  recordStartedDisplay();
+  recordStartedDisplay(loaded);
   return agent;
 }
 

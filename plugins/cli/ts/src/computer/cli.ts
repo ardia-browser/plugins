@@ -17,7 +17,7 @@ import {
 } from "./driver.ts";
 import { classifyDriverExit, daemonDownIn, type Grants, missingGrantsIn, permissionCode } from "./codes.ts";
 import {
-  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, ownedBy, probeService, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
+  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, ownedBy, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
   startDaemon, startLinuxDaemon, Stopped, stopIdentified, unreachable, waylandSocketOf,
 } from "./daemon.ts";
 import { interrupted } from "../control.ts";
@@ -25,10 +25,11 @@ import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
   agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, installGnomeHelper, lingerOff, onPath, readAgentEnv,
-  privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
+  type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
-import { forward, supervise, type Supervised } from "./supervise.ts";
+import { forward, runAttached, supervise, type Supervised } from "./supervise.ts";
+import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { join } from "../paths.ts";
@@ -294,11 +295,13 @@ function displayArgs(argv: readonly string[]): DisplayArgs | string {
 }
 
 async function stopDisplayDaemon(io: CommandIo, agent: Env | undefined): Promise<boolean> {
-  const probe = probeService();
+  const probe = daemonTools.probe(defaultSocket());
   if (probe.state === "absent") return false;
   if (probe.state === "ambiguous") throw unreachable(probe.why);
   const found = daemonTools.identify(defaultSocket());
-  if (found === undefined) return false;
+  if (found === undefined) {
+    throw new Refused(`a service ardia can't identify is listening on ${defaultSocket()}, so ardia leaves the agent display up rather than strand it; stop that service and run ardia computer display off again`, "daemon_mismatch");
+  }
   const runtime = privateRuntimeDir();
   const agentSocket = agent?.WAYLAND_DISPLAY === undefined || runtime === undefined ? undefined : join(runtime, agent.WAYLAND_DISPLAY);
   const record = recordedDaemon();
@@ -360,12 +363,11 @@ async function displayRun(io: CommandIo, program: string, args: string[]): Promi
   });
   if (failed !== undefined || target === undefined) return failed ?? 1;
   io.flush();
-  const ran = await supervise(target.path, [program, ...args], target.env);
+  const ran = await runAttached(target.path, [program, ...args], target.env);
   if (ran.spawnErrno !== undefined) {
     return fail(io, "program_exec_failed", [`ardia computer: couldn't run ${program}: [Errno ${ran.spawnErrno}] ${strerror(ran.spawnErrno)}`], ran.spawnErrno === osConstants.errno.ENOENT ? 127 : 126);
   }
-  if (ran.stdoutClosed) return fail(io, "stdout_closed", [], 141);
-  if (ran.status !== 0 || ran.signal !== undefined) io.errorCode = "program_exited";
+  if (ran.status !== 0) io.errorCode = "program_exited";
   return ran.status;
 }
 
@@ -394,7 +396,7 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
         const route: Route = { route: "agent-display", kind: "agent_display", why: "chosen with ardia computer display on", chosen: "override" };
         saveRoute(route);
         io.route = route.kind;
-        const probe = probeService();
+        const probe = daemonTools.probe(defaultSocket());
         if (probe.state === "ambiguous") throw unreachable(probe.why);
         if (probe.state === "present") {
           const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
@@ -544,7 +546,7 @@ function refusalOf(error: unknown): { code: string; lines: string[] } {
 function linuxContext(binary: string, env: Env): Context {
   return {
     env,
-    listening: async () => probeService().state !== "absent",
+    listening: async () => daemonTools.probe(defaultSocket()).state !== "absent",
     start: async (signal) => {
       await startLinuxDaemon(binary, env, signal);
     },
@@ -692,7 +694,7 @@ async function readyEndpoint(binary: string): Promise<Endpoint | undefined> {
   if (route === undefined) return undefined;
   const env = await routeEnv(route, false);
   if (route.route === "agent-display" && env.WAYLAND_DISPLAY === undefined) return undefined;
-  if (probeService().state !== "present") return undefined;
+  if (daemonTools.probe(defaultSocket()).state !== "present") return undefined;
   const found = daemonTools.identify(defaultSocket());
   if (found === undefined || !daemonMatches(found, binary, env)) return undefined;
   return { route, env, found };
@@ -726,10 +728,39 @@ async function linuxCall(io: CommandIo, binary: string, argv: readonly string[])
   }
 }
 
+const CHILD_GRACE_MS = 2000;
+const DRAIN_GRACE_MS = 500;
+
+function waitFor<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    void promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+  });
+}
+
 async function linuxServe(io: CommandIo, binary: string, argv: readonly string[]): Promise<number> {
+  const stop = stoppable();
+  let lock: LifecycleLock | undefined;
+  let child: ChildProcess | undefined;
+  let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  let exited!: (value: { code: number | null; signal: NodeJS.Signals | null }) => void;
+  const exitSeen = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => (exited = resolve));
   let running: Promise<Supervised> | undefined;
-  const lock = await takeLifecycleLock(true);
+  const abandon = async () => {
+    if (child !== undefined && exit === undefined) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      await waitFor(exitSeen, CHILD_GRACE_MS);
+    }
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
+  };
   try {
+    lock = await takeLifecycleLock(true, driverEnv(), stop.signal);
     const route = readRoute();
     if (route === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine("ardia computer serve")]);
     io.route = route.kind;
@@ -740,39 +771,51 @@ async function linuxServe(io: CommandIo, binary: string, argv: readonly string[]
       io.out(`ardia computer: Cua Driver's background service is already running for this route on ${defaultSocket()} (pid ${settled.found.pid}); nothing to start`);
       return 0;
     }
+    if (stop.signal.aborted) throw new Stopped();
     io.flush();
-    let pid: number | undefined;
-    let ended: Supervised | undefined;
-    running = supervise(binary, [binary, ...argv, "--socket", defaultSocket()], env, (spawned) => (pid = spawned));
-    void running.then((result) => (ended = result));
+    running = supervise(binary, [binary, ...argv, "--socket", defaultSocket()], env, {
+      onSpawn: (spawned) => (child = spawned),
+      onExit: (code, signal) => {
+        exit = { code, signal };
+        exited(exit);
+      },
+    });
+    let spawnErrno: number | undefined;
+    void running.then((result) => (spawnErrno = result.spawnErrno));
     try {
       const found = await readyChild(
-        { get pid() { return pid; } },
+        { get pid() { return child?.pid; } },
         binary,
         env,
         undefined,
-        () => (ended?.spawnErrno === undefined ? undefined : `couldn't start ${binary} serve: [Errno ${ended.spawnErrno}] ${strerror(ended.spawnErrno)}`),
-        () => (ended === undefined || ended.spawnErrno !== undefined ? undefined : ended.status),
+        () => (spawnErrno === undefined ? undefined : `couldn't start ${binary} serve: [Errno ${spawnErrno}] ${strerror(spawnErrno)}`),
+        () => (exit === undefined ? undefined : (exit.code ?? 128 + (osConstants.signals[exit.signal as NodeJS.Signals] ?? 0))),
+        stop.signal,
       );
       rememberDaemon(route, found);
     } catch (error) {
-      if (pid !== undefined && ended === undefined) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }
-      await running;
+      await abandon();
       if (error instanceof DaemonFailure) return fail(io, error.code, linuxDaemonLines(error.message));
       throw error;
     }
+  } catch (error) {
+    if (error instanceof Stopped) return fail(io, "interrupted", [], stop.status());
+    throw error;
   } finally {
-    lock.release();
+    lock?.release();
+    stop.release();
   }
-  const ran = await running;
-  if (ran.stdoutClosed) return fail(io, "stdout_closed", [], 141);
-  if (ran.status === 0 && ran.signal === undefined) return 0;
-  io.errorCode = classifyDriverExit("serve", ran.status, ran.stderr, ran.signal);
-  return ran.status;
+  const ended = await exitSeen;
+  const ran = await waitFor(running, DRAIN_GRACE_MS);
+  if (ran === undefined) {
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
+  }
+  if (ran?.stdoutClosed) return fail(io, "stdout_closed", [], 141);
+  const status = ended.code ?? 128 + (osConstants.signals[ended.signal as NodeJS.Signals] ?? 0);
+  if (status === 0) return 0;
+  io.errorCode = classifyDriverExit("serve", status, ran?.stderr ?? "", ended.signal ?? undefined);
+  return status;
 }
 
 async function linuxStop(io: CommandIo, binary: string, argv: readonly string[], route: Route | undefined): Promise<number> {
@@ -791,20 +834,29 @@ async function runLinuxDriver(io: CommandIo, argv: readonly string[]): Promise<n
   const command = argv[0] ?? "";
   const ownChoice = helpAsked(argv) || explicitSocket(argv);
   const managed = DAEMON_COMMANDS.includes(command) && !ownChoice;
-  const route = readRoute();
-  if (route !== undefined) io.route = route.kind;
-  if (managed && route === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine(`ardia computer ${command}`)]);
+  const early = readRoute();
+  if (early !== undefined) io.route = early.kind;
+  if (managed && early === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine(`ardia computer ${command}`)]);
   try {
     const binary = (await ensureLinuxDriver((line) => io.err(line), false)).binary;
     if (managed && command === "call") return await linuxCall(io, binary, argv);
     if (managed && command === "serve") return await linuxServe(io, binary, argv);
-    if (command === "stop" && !ownChoice) return await linuxStop(io, binary, argv, route);
+    if (command === "stop" && !ownChoice) return await linuxStop(io, binary, argv, early);
     let env: Env;
-    if (route === undefined) env = driverEnv();
-    else if (managed) env = await withLifecycleLock(() => routeEnv(route, true));
-    else env = await routeEnv(route, false);
+    let route = early;
+    if (managed) {
+      const chosen = await withLifecycleLock(async () => {
+        const current = readRoute();
+        return current === undefined ? undefined : { route: current, env: await routeEnv(current, true) };
+      });
+      if (chosen === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine(`ardia computer ${command}`)]);
+      route = chosen.route;
+      io.route = route.kind;
+      env = chosen.env;
+    } else env = route === undefined ? driverEnv() : await routeEnv(route, false);
     if (HANDED_OVER.includes(command)) {
-      io.exec = { binary, argv: [binary, ...argv], env };
+      const handed = managed && command === "mcp" && !argv.includes("--direct") ? [...argv, "--direct"] : [...argv];
+      io.exec = { binary, argv: [binary, ...handed], env };
       return 0;
     }
     return await runSupervised(io, binary, route !== undefined, argv, linuxContext(binary, env));

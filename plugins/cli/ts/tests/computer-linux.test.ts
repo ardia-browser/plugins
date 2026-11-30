@@ -1,306 +1,24 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { afterEach, test } from "bun:test";
+import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { CommandIo } from "../src/cmdio.ts";
-import {
-  checkLinuxDriver, checkLinuxHelper, downloadLimits, ensureLinuxDriver, keepsLinuxDriverFile, keepsSkillFile, linuxBinary, linuxHome, linuxStats, pins, Refused, tools, VERSION,
-} from "../src/computer/driver.ts";
+import { checkLinuxDriver, checkLinuxHelper, downloadLimits, ensureLinuxDriver, keepsLinuxDriverFile, keepsSkillFile, linuxBinary, linuxHome, linuxStats, pins, Refused, tools, VERSION } from "../src/computer/driver.ts";
 import { computerMain } from "../src/computer/cli.ts";
 import { daemonMatches, daemonTiming, daemonTools, serviceAnswers } from "../src/computer/daemon.ts";
-import { driverOutput } from "../src/computer/supervise.ts";
-import { flock } from "../src/libc.ts";
 import { COMPUTER_ERROR_CODES, COMPUTER_ROUTES } from "../src/computer/codes.ts";
-import {
-  agentDisplayEnv, agentDisplayUnit, chooseRoute, decodeSystemdValue, desktopEnv, detectRoute, displayTiming, gnomeVersionOf, linuxTools, onPath, parseAgentEnv, parseEnvironment, readAgentEnv,
-  readRoute, routeFor, saveRoute, sessionOf, sizeOf, swayConfig,
-} from "../src/computer/linux.ts";
+import { agentDisplayEnv, agentDisplayUnit, chooseRoute, decodeSystemdValue, desktopEnv, detectRoute, displayTiming, gnomeVersionOf, linuxTools, onPath, parseAgentEnv, parseEnvironment, readAgentEnv, lifecycleLockPath, readRoute, routeFor, saveRoute, sessionOf, sizeOf, swayConfig, takeLifecycleLock, withUserBus } from "../src/computer/linux.ts";
 import { keepsSkillFile as keepsCuaSkill, skillFs, skillHost, skillPack } from "../src/cua-skill.ts";
 import { cleanEvent, TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 import { type Value } from "../src/json.ts";
+import {
+  AGENT_ENV, agentSetup, alive, box, BUN, holdLock, setFakeExe, killPid, lines, listening, realIdentify, realProbe, realTools, reap, run, script, serve, servers, serves, sha, SLOW_MS, strangerDaemon, tarball, UID, useFixture, who,
+} from "./computer-linux-fixture.ts";
 
-const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "clinux-")));
-const BUN = process.execPath;
-const SLOW_MS = 30_000;
-const UID = process.getuid?.() ?? 0;
-const realPlatform = tools.platform;
-const realFetch = tools.fetch;
-const realPin = { ...pins.linux, helper: { ...pins.linux.helper } };
-const realTools = { ...linuxTools };
-const realIdentify = daemonTools.identify;
-const realSkillFs = { ...skillFs };
-const realDriverWrite = driverOutput.write;
-const SESSION_ENV = [
-  "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XAUTHORITY", "FAKE_SHOW_ENV", "FAKE_GNOME", "FAKE_LINGER",
-  "FAKE_NO_USER_BUS", "FAKE_SERVE_HANG", "FAKE_STOP_IGNORE", "FAKE_DISPLAY_BROKEN", "FAKE_STOP_FAIL", "FAKE_SERVE_WRONG_ENV", "FAKE_RELOAD_FAIL",
-];
-const savedEnv = Object.fromEntries(["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME", ...SESSION_ENV].map((name) => [name, process.env[name]]));
-const servers: net.Server[] = [];
-const roots: string[] = [];
-let fakeExe: { pid: number; exe: string } | undefined;
-let counter = 0;
-
-function killPid(file: string): void {
-  try {
-    const pid = Number.parseInt(fs.readFileSync(file, "utf8"), 10);
-    if (pid > 0) process.kill(pid, "SIGKILL");
-  } catch {}
-}
-
-function reap(): void {
-  for (const root of roots.splice(0)) {
-    for (const folder of [path.join(root, "cache"), path.join(root, "cli", "cua-driver")]) {
-      if (!fs.existsSync(folder)) continue;
-      for (const name of fs.readdirSync(folder)) {
-        if (name.endsWith(".who")) {
-          try {
-            process.kill(JSON.parse(fs.readFileSync(path.join(folder, name), "utf8")).pid, "SIGKILL");
-          } catch {}
-        }
-        if (name === "hang.pid") killPid(path.join(folder, name));
-      }
-    }
-    killPid(path.join(root, "wl.pid"));
-  }
-}
-
-process.on("exit", () => {
-  reap();
-  fs.rmSync(scratch, { recursive: true, force: true });
-});
-
-afterEach(() => {
-  reap();
-  tools.platform = realPlatform;
-  tools.fetch = realFetch;
-  tools.socket = undefined;
-  Object.assign(pins.linux, { ...realPin, helper: { ...realPin.helper } });
-  Object.assign(linuxTools, realTools);
-  Object.assign(skillFs, realSkillFs);
-  daemonTools.identify = realIdentify;
-  driverOutput.write = realDriverWrite;
-  fakeExe = undefined;
-  displayTiming.startTimeoutMs = 10_000;
-  displayTiming.lockTimeoutMs = 120_000;
-  daemonTiming.startTimeoutMs = 15_000;
-  daemonTiming.stopTimeoutMs = 5_000;
-  downloadLimits.totalMs = 600_000;
-  downloadLimits.maxBytes = 256 * 1024 * 1024;
-  skillHost.platform = process.platform === "linux" ? "linux" : "macos";
-  for (const [name, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  for (const server of servers.splice(0)) server.close();
-});
-
-const SERVE_JS = `const net = require("net");
-const fs = require("fs");
-const socket = process.argv[2];
-const env = {};
-for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK", "XDG_RUNTIME_DIR"]) if (process.env[key] !== undefined) env[key] = process.env[key];
-if (process.env.FAKE_SERVE_WRONG_ENV) env.WAYLAND_DISPLAY = process.env.FAKE_SERVE_WRONG_ENV;
-try { fs.unlinkSync(socket); } catch {}
-fs.writeFileSync(socket + ".who", JSON.stringify({ pid: process.pid, env }));
-net.createServer((connection) => connection.end()).listen(socket);
-process.on("SIGTERM", () => { try { fs.unlinkSync(socket); } catch {} process.exit(0); });
-`;
-
-function fakeDriver(serveJs: string): string {
-  return `#!/bin/sh
-here=$(cd "$(dirname "$0")/../.." && pwd)
-echo "$* | WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-} DISPLAY=\${DISPLAY:-} ENABLE=\${CUA_DRIVER_RS_ENABLE_WAYLAND:-}" >> "$here/driver.log"
-case "$1" in
-  serve)
-    if [ -n "\${FAKE_SERVE_HANG:-}" ]; then echo $$ > "$here/hang.pid"; exec sleep 30; fi
-    exec "${BUN}" "${serveJs}" "$3" ;;
-  stop)
-    [ -n "\${FAKE_STOP_IGNORE:-}" ] && exit 0
-    [ -n "\${FAKE_STOP_FAIL:-}" ] && { echo "stop refused" >&2; exit 1; }
-    kill "$3" 2>/dev/null
-    exit 0 ;;
-  call)
-    socket=""; previous=""
-    for word in "$@"; do [ "$previous" = "--socket" ] && socket="$word"; previous="$word"; done
-    if [ -n "$socket" ] && ! [ -S "$socket" ]; then printf 'Cua Driver daemon is not running on %s.\\nStart it first with: cua-driver serve --socket %s\\n' "$socket" "$socket" >&2; exit 1; fi ;;
-esac
-exit 0
-`;
-}
-
-type Box = { root: string; cli: string; runtime: string; bin: string; out: string[]; err: string[]; io: CommandIo; driver: string; log: (name: string) => string[] };
-
-function script(file: string, body: string): string {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, body, { mode: 0o755 });
-  return file;
-}
-
-const HELPER_FILES: Record<string, string> = {
-  "wayland-helper/install.sh": "#!/bin/sh\necho Installed winrects@cua v10\n",
-  "wayland-helper/winrects@cua/metadata.json": "{}\n",
-  "wayland-helper/winrects@cua/extension.js": "export default class {}\n",
-};
-
-function tarball(root: string, driver: string, helper: Record<string, string> = HELPER_FILES): Buffer {
-  const top = pins.linux.top;
-  const tree = path.join(root, "tree");
-  fs.rmSync(tree, { recursive: true, force: true });
-  const folder = path.join(tree, top);
-  script(path.join(folder, "cua-driver"), driver);
-  script(path.join(folder, "cua-cursor-theme"), "#!/bin/sh\n");
-  for (const [file, body] of Object.entries(helper)) script(path.join(folder, file), body);
-  fs.writeFileSync(path.join(folder, "wayland-helper", "README.md"), "readme");
-  fs.writeFileSync(path.join(folder, "libcua_driver_sdk.so"), "big");
-  fs.writeFileSync(path.join(folder, "cua_driver_abi.h"), "h");
-  fs.writeFileSync(path.join(folder, "LICENSE"), "MIT");
-  fs.writeFileSync(path.join(folder, "THIRD_PARTY_NOTICES.md"), "notices");
-  const archive = path.join(root, "driver.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", tree, top], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-  return fs.readFileSync(archive);
-}
-
-function sha(bytes: Buffer | string): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
-function serve(bytes: Buffer): void {
-  tools.fetch = async (input) => (input === `https://fake.test/rel/${pins.linux.asset}` ? new Response(bytes) : new Response("missing", { status: 404, statusText: "Not Found" }));
-}
-
-function box(options: { pinned?: boolean } = {}): Box {
-  counter += 1;
-  const root = path.join(scratch, `l${counter}`);
-  roots.push(root);
-  const cli = path.join(root, "cli");
-  const runRoot = path.join(root, "runroot");
-  const runtime = path.join(runRoot, String(UID));
-  const bin = path.join(root, "tools");
-  fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
-  fs.chmodSync(runtime, 0o700);
-  fs.mkdirSync(path.join(root, "cache"), { recursive: true });
-  tools.platform = "linux-x64";
-  tools.releaseUrl = "https://fake.test/rel";
-  tools.socket = path.join(root, "cache", "cua-driver.sock");
-  const serveJs = path.join(root, "serve.js");
-  fs.writeFileSync(serveJs, SERVE_JS);
-  const driver = fakeDriver(serveJs);
-  const bytes = tarball(root, driver);
-  if (options.pinned !== false) {
-    Object.assign(pins.linux, { sha256: sha(bytes), binarySha256: sha(driver), helper: Object.fromEntries(Object.entries(HELPER_FILES).map(([file, body]) => [file, sha(body)])) });
-  }
-  serve(bytes);
-  for (const name of SESSION_ENV) delete process.env[name];
-  process.env.XDG_RUNTIME_DIR = runtime;
-  process.env.XDG_CONFIG_HOME = path.join(root, "config");
-  process.env.ARDIA_CLI_HOME = cli;
-  process.env.ARDIA_CLI_BIN_DIR = path.join(root, "bin");
-  fs.mkdirSync(path.join(cli, "current", "bin"), { recursive: true });
-  fs.writeFileSync(path.join(cli, "current", "bin", "ardia"), "#!/bin/sh\n");
-  linuxTools.runRoot = runRoot;
-  linuxTools.systemctl = script(
-    path.join(bin, "systemctl"),
-    `#!/bin/sh
-echo "$*" >> "${root}/systemctl.log"
-shift
-case "$1" in
-  show-environment) if [ -n "\${FAKE_NO_USER_BUS:-}" ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi; printf '%s' "\${FAKE_SHOW_ENV:-}"; exit 0 ;;
-  daemon-reload) [ -n "\${FAKE_RELOAD_FAIL:-}" ] && { echo "Failed to reload daemon: Access denied" >&2; exit 1; }; exit 0 ;;
-  enable) exit 0 ;;
-  show) if [ -e "${root}/active" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi; echo UnitFileState=enabled; echo LoadState=loaded; exit 0 ;;
-  start|restart)
-    touch "${root}/active"
-    [ -n "\${FAKE_DISPLAY_BROKEN:-}" ] && exit 0
-    [ -f "${root}/wl.pid" ] && kill "$(cat "${root}/wl.pid")" 2>/dev/null
-    rm -f "${runtime}/wayland-7"
-    "${BUN}" -e 'const p = process.argv[process.argv.length - 1]; require("fs").writeFileSync(process.argv[process.argv.length - 2], String(process.pid)); require("net").createServer((c) => c.end()).listen(p)' "${root}/wl.pid" "${runtime}/wayland-7" >/dev/null 2>&1 &
-    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S "${runtime}/wayland-7" ] && break; sleep 0.1; done
-    printf 'WAYLAND_DISPLAY=wayland-7\\nSWAYSOCK=${runtime}/sway-ipc.${UID}.7.sock\\nDISPLAY=:7\\nXDG_CURRENT_DESKTOP=sway\\nXDG_SESSION_TYPE=wayland\\n' > "${runtime}/ardia-agent-display.env"
-    exit 0 ;;
-  disable) [ -f "${root}/wl.pid" ] && kill "$(cat "${root}/wl.pid")" 2>/dev/null; rm -f "${root}/active" "${runtime}/ardia-agent-display.env" "${runtime}/wayland-7"; exit 0 ;;
-esac
-exit 1
-`,
-  );
-  linuxTools.gnomeShell = script(path.join(bin, "gnome-shell"), `#!/bin/sh\necho "GNOME Shell \${FAKE_GNOME:-50.1}"\n`);
-  linuxTools.loginctl = script(path.join(bin, "loginctl"), `#!/bin/sh\necho "\${FAKE_LINGER:-yes}"\n`);
-  linuxTools.sway = script(path.join(bin, "sway"), "#!/bin/sh\n");
-  daemonTools.identify = (socket) => {
-    try {
-      const who = JSON.parse(fs.readFileSync(`${socket}.who`, "utf8")) as { pid: number; env: Record<string, string> };
-      process.kill(who.pid, 0);
-      return { pid: who.pid, uid: UID, exe: fakeExe?.pid === who.pid ? fakeExe.exe : fs.realpathSync(linuxBinary()), env: who.env };
-    } catch {
-      return undefined;
-    }
-  };
-  const out: string[] = [];
-  const err: string[] = [];
-  const io = new CommandIo(false, (stream, text) => (stream === 1 ? out : err).push(text));
-  driverOutput.write = (fd, bytes, done) => {
-    (fd === 1 ? out : err).push(Buffer.from(bytes).toString("utf8"));
-    done();
-  };
-  const log = (name: string) => {
-    const file = path.join(name === "driver" ? path.join(cli, "cua-driver") : root, `${name}.log`);
-    return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trimEnd().split("\n") : [];
-  };
-  return { root, cli, runtime, bin, out, err, io, driver, log };
-}
-
-async function run(b: Box, argv: string[], io: CommandIo = b.io): Promise<number> {
-  b.out.length = 0;
-  b.err.length = 0;
-  io.errorCode = undefined;
-  io.route = undefined;
-  io.exec = undefined;
-  const status = await computerMain(io, argv);
-  io.flush();
-  return status;
-}
-
-function lines(chunks: string[]): string[] {
-  return chunks.join("").trimEnd().split("\n");
-}
-
-function serves(b: Box): number {
-  return b.log("driver").filter((line) => line.startsWith("serve ")).length;
-}
-
-async function listening(socket: string): Promise<boolean> {
-  return serviceAnswers(socket);
-}
-
-async function strangerDaemon(b: Box, env: Record<string, string>): Promise<number> {
-  const child = spawn(BUN, [path.join(b.root, "serve.js"), tools.socket as string], { env: { ...process.env, ...env }, stdio: "ignore", detached: true });
-  child.unref();
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && !(await listening(tools.socket as string) && fs.existsSync(`${tools.socket}.who`))) await Bun.sleep(20);
-  assert.ok(await listening(tools.socket as string), "the stranger service never listened");
-  return child.pid as number;
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function agentSetup(b: Box): Promise<void> {
-  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=ubuntu:GNOME\nXDG_SESSION_TYPE=wayland\n";
-  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
-  fs.rmSync(path.join(b.cli, "cua-driver", "driver.log"), { force: true });
-  fs.rmSync(path.join(b.root, "systemctl.log"), { force: true });
-}
-
-const AGENT_ENV = { WAYLAND_DISPLAY: "wayland-7", DISPLAY: ":7", CUA_DRIVER_RS_ENABLE_WAYLAND: "1" };
+useFixture();
 
 test("routes: X11, wlroots, GNOME 45-49 with the helper, and everything else on the agent display", () => {
   const route = (env: Record<string, string>, gnome?: string) => {
@@ -534,7 +252,8 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
   ]);
   assert.equal(readRoute()?.kind, "agent_display");
   assert.equal(fs.readFileSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service"), "utf8"), agentDisplayUnit(linuxTools.sway, path.join(b.cli, "cua-driver", "agent-display", "sway.conf")));
-  assert.ok(fs.existsSync(path.join(b.runtime, "ardia-cua-driver.lock")));
+  assert.ok(fs.existsSync(lifecycleLockPath()));
+  assert.equal(path.dirname(lifecycleLockPath()), path.join(b.root, "locks"));
   fs.rmSync(path.join(b.root, "systemctl.log"));
   assert.equal(await run(b, ["setup"]), 0);
   assert.deepEqual(lines(b.out).slice(3), ["current ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7)", ...tail]);
@@ -616,7 +335,7 @@ test("a service started for another display, or from another binary, is stopped 
   assert.ok(b.log("driver").includes(`stop --expected-pid ${stranger} --socket ${tools.socket} | WAYLAND_DISPLAY=wayland-7 DISPLAY=:7 ENABLE=1`));
   assert.equal(serves(b), 1);
   assert.ok(!alive(stranger));
-  fakeExe = { pid: who().pid, exe: "/usr/local/bin/cua-driver" };
+  setFakeExe({ pid: who().pid, exe: "/usr/local/bin/cua-driver" });
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
   assert.equal(serves(b), 2);
 }, SLOW_MS);
@@ -737,7 +456,7 @@ test("an active unit whose env file went stale is restarted once, then fails wit
   displayTiming.startTimeoutMs = 300;
   assert.equal(await run(b, ["mcp"]), 1);
   assert.equal(b.io.errorCode, "agent_display_timeout");
-  assert.deepEqual(b.log("systemctl").filter((line) => !line.startsWith("--user show ")), ["--user restart ardia-agent-display.service"]);
+  assert.deepEqual(b.log("systemctl").filter((line) => !line.startsWith("--user show ")), ["--user daemon-reload", "--user restart ardia-agent-display.service"]);
   delete process.env.FAKE_DISPLAY_BROKEN;
   assert.equal(await run(b, ["mcp"]), 0);
   assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, "wayland-7");
@@ -880,13 +599,13 @@ test.skipIf(process.platform !== "linux")("on Linux the service is identified th
 
 test("with no session, no runtime dir and the real tools, every Linux command fails fast with a code", async () => {
   const b = box();
-  Object.assign(linuxTools, { ...realTools, runRoot: path.join(b.root, "no-run") });
+  Object.assign(linuxTools, { ...realTools, runRoot: path.join(b.root, "no-run"), lockDir: path.join(b.root, "locks") });
   for (const name of ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) delete process.env[name];
   const started = performance.now();
   for (const [argv, status, code] of [
     [["setup"], 1, "runtime_dir_unsafe"],
     [["display", "on"], 1, "runtime_dir_unsafe"],
-    [["display", "off"], 1, "runtime_dir_unsafe"],
+    [["display", "off"], 0, undefined],
     [["display", "run", "true"], 1, "runtime_dir_unsafe"],
     [["call", "list_windows", "{}"], 1, "driver_not_installed"],
     [["display", "status"], 0, undefined],
@@ -911,7 +630,7 @@ test("with no session, no runtime dir and the real tools, every Linux command fa
 test("the route enum and the new error codes reach telemetry, and nothing else does", () => {
   for (const code of [
     "agent_display_unavailable", "agent_display_off", "agent_display_failed", "agent_display_timeout", "systemd_user_unavailable", "desktop_not_found", "gnome_helper_failed", "daemon_mismatch",
-    "runtime_dir_unsafe", "lifecycle_busy", "driver_not_executable", "program_not_found", "daemon_unreachable", "program_exec_failed", "program_exited",
+    "runtime_dir_unsafe", "lifecycle_busy", "driver_not_executable", "program_not_found", "daemon_unreachable", "program_exec_failed", "program_exited", "agent_display_busy", "lock_dir_unsafe",
   ]) {
     assert.ok(COMPUTER_ERROR_CODES.includes(code));
     assert.ok(TELEMETRY_ERROR_CODES.has(code));
@@ -977,23 +696,13 @@ test("a skills folder that appeared during the rename is kept only when it is in
   assert.ok(pack.has("LINUX.md") && !pack.has("MACOS.md"));
 }, SLOW_MS);
 
-function holdLock(b: Box): () => void {
-  const fd = fs.openSync(path.join(b.runtime, "ardia-cua-driver.lock"), fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
-  assert.ok(flock(fd, true, false));
-  return () => fs.closeSync(fd);
-}
-
-function who(): { pid: number; env: Record<string, string> } {
-  return JSON.parse(fs.readFileSync(`${tools.socket}.who`, "utf8")) as { pid: number; env: Record<string, string> };
-}
-
 test("r2 1 a listener ardia can't reach is never replaced", async () => {
   const b = box();
   await agentSetup(b);
   const server = net.createServer((connection) => connection.end());
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(tools.socket as string, resolve));
-  fs.chmodSync(tools.socket as string, 0o000);
+  daemonTools.probe = (socket, waitMs) => (socket === tools.socket ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 1);
   assert.equal(b.io.errorCode, "daemon_unreachable");
   assert.equal(serves(b), 0);
@@ -1037,7 +746,7 @@ test("r2 2 two cold default serves end with one service, and the second says so"
 test("r2 2 a default stop waits for the lifecycle lock", async () => {
   const b = box();
   await agentSetup(b);
-  const release = holdLock(b);
+  const release = await holdLock(b);
   displayTiming.lockTimeoutMs = 300;
   try {
     assert.equal(await run(b, ["stop"]), 1);
@@ -1061,7 +770,7 @@ test("r2 2 direct mcp gets the route's environment and leaves a running service 
 test("r2 3 a call that waited for the lock uses the route it finds inside it", async () => {
   const b = box();
   await agentSetup(b);
-  const release = holdLock(b);
+  const release = await holdLock(b);
   const pending = run(b, ["call", "list_windows", "{}"]);
   await Bun.sleep(300);
   fs.writeFileSync(path.join(b.cli, "cua-driver", "linux-route.json"), JSON.stringify({ route: "desktop", kind: "x11", why: "switched", chosen: "override" }));
@@ -1225,4 +934,179 @@ test("r2 E a size change whose restart failed is restarted on the next display o
   assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 0, b.err.join(""));
   assert.ok(b.log("systemctl").includes("--user restart ardia-agent-display.service"), b.log("systemctl").join(" / "));
   assert.equal(lines(b.out)[0], "started ardia-agent-display.service (headless sway, 1280x800, WAYLAND_DISPLAY=wayland-7)");
+}, SLOW_MS);
+
+test("r3 1 a managed mcp runs upstream's in-process runtime and never reaches a running service", async () => {
+  const b = box();
+  await agentSetup(b);
+  const stranger = await strangerDaemon(b, { DISPLAY: ":0" });
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.deepEqual(b.io.exec?.argv, [linuxBinary(), "mcp", "--direct"]);
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, "wayland-7");
+  assert.ok(alive(stranger));
+  assert.equal(await run(b, ["mcp", "--socket", tools.socket as string]), 0, b.err.join(""));
+  assert.deepEqual(b.io.exec?.argv, [linuxBinary(), "mcp", "--socket", tools.socket]);
+}, SLOW_MS);
+
+test("r3 2 the lifecycle lock is keyed to the service socket, whatever runtime dir the caller has", async () => {
+  const b = box();
+  fs.chmodSync(b.runtime, 0o755);
+  const one = path.join(b.root, "run-one");
+  const two = path.join(b.root, "run-two");
+  fs.mkdirSync(one, { mode: 0o700 });
+  fs.mkdirSync(two, { mode: 0o700 });
+  const held = await takeLifecycleLock(true, { ...process.env, XDG_RUNTIME_DIR: one } as Record<string, string>);
+  displayTiming.lockTimeoutMs = 300;
+  try {
+    await assert.rejects(takeLifecycleLock(true, { ...process.env, XDG_RUNTIME_DIR: two } as Record<string, string>), (error: unknown) => error instanceof Refused && error.code === "lifecycle_busy");
+  } finally {
+    held.release();
+  }
+}, SLOW_MS);
+
+test("r3 3 a listener that binds while ardia's child starts is a mismatch, not a timeout", async () => {
+  const b = box();
+  await agentSetup(b);
+  process.env.FAKE_SERVE_HANG = "1";
+  daemonTiming.startTimeoutMs = 8000;
+  const pending = run(b, ["call", "list_windows", "{}"]);
+  const hang = path.join(b.cli, "cua-driver", "hang.pid");
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !fs.existsSync(hang)) await Bun.sleep(20);
+  await strangerDaemon(b, { WAYLAND_DISPLAY: "wayland-7", DISPLAY: ":7", CUA_DRIVER_RS_ENABLE_WAYLAND: "1" });
+  assert.equal(await pending, 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.ok(!alive(Number.parseInt(fs.readFileSync(hang, "utf8"), 10)));
+}, SLOW_MS);
+
+test("r3 4 a Wayland socket that doesn't answer in time is busy and never restarted", async () => {
+  const b = box();
+  await agentSetup(b);
+  const wayland = path.join(b.runtime, "wayland-7");
+  daemonTools.probe = (socket, waitMs) => (socket === wayland ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 1);
+  assert.equal(b.io.errorCode, "agent_display_busy");
+  assert.ok(!b.log("systemctl").some((line) => line.includes("restart") || line.includes(" start ")), b.log("systemctl").join(" / "));
+}, SLOW_MS);
+
+test("r3 5 a writer gets the lock while readers keep arriving", async () => {
+  const b = box();
+  assert.ok(b.root.length > 0);
+  displayTiming.lockTimeoutMs = 2000;
+  let reading = true;
+  const readers: Promise<void>[] = [];
+  const spawnReaders = (async () => {
+    while (reading) {
+      readers.push(
+        (async () => {
+          const lock = await takeLifecycleLock(false);
+          await Bun.sleep(150);
+          lock.release();
+        })().catch(() => {}),
+      );
+      await Bun.sleep(40);
+    }
+  })();
+  await Bun.sleep(200);
+  const started = performance.now();
+  let entered = false;
+  try {
+    const lock = await takeLifecycleLock(true);
+    entered = true;
+    lock.release();
+  } finally {
+    reading = false;
+    await spawnReaders;
+    await Promise.all(readers);
+  }
+  assert.ok(entered);
+  assert.ok(performance.now() - started < 2000);
+}, SLOW_MS);
+
+
+test("r3 6 a serve child that dies while something holds its output open is reported at once", async () => {
+  const b = box();
+  await agentSetup(b);
+  process.env.FAKE_SERVE_EXIT_HOLD = "1";
+  daemonTiming.startTimeoutMs = 6000;
+  const started = performance.now();
+  assert.equal(await run(b, ["serve"]), 1);
+  assert.equal(b.io.errorCode, "daemon_start_failed");
+  assert.match(lines(b.err).join("\n"), /exited \(7\)/);
+  assert.ok(performance.now() - started < 4000, `${Math.round(performance.now() - started)} ms`);
+}, SLOW_MS);
+
+test("r3 7 display run waits for the program, not for output its descendants keep open", async () => {
+  const b = box();
+  await agentSetup(b);
+  script(path.join(b.bin, "launcher"), `#!/bin/sh\nsleep 20 &\necho $! > "${path.join(b.root, "orphan.pid")}"\nexit 4\n`);
+  process.env.PATH = `${b.bin}:${process.env.PATH}`;
+  try {
+    const started = performance.now();
+    assert.equal(await run(b, ["display", "run", "launcher"]), 4);
+    assert.ok(performance.now() - started < 4000, `${Math.round(performance.now() - started)} ms`);
+    assert.equal(b.io.errorCode, "program_exited");
+  } finally {
+    process.env.PATH = (process.env.PATH ?? "").slice(b.bin.length + 1);
+  }
+}, SLOW_MS);
+
+
+test("r3 a display off with a listener ardia can't identify leaves the display up", async () => {
+  const b = box();
+  await agentSetup(b);
+  const server = net.createServer((connection) => connection.end());
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(tools.socket as string, resolve));
+  assert.equal(await run(b, ["display", "off"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.ok(fs.existsSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service")));
+}, SLOW_MS);
+
+
+test("r3 c a managed mcp reads the route once it holds the lock", async () => {
+  const b = box();
+  await agentSetup(b);
+  const release = await holdLock(b);
+  const pending = run(b, ["mcp"]);
+  await Bun.sleep(300);
+  fs.writeFileSync(path.join(b.cli, "cua-driver", "linux-route.json"), JSON.stringify({ route: "desktop", kind: "x11", why: "switched", chosen: "override" }));
+  process.env.DISPLAY = ":0";
+  release();
+  assert.equal(await pending, 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.DISPLAY, ":0");
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, undefined);
+}, SLOW_MS);
+
+test("r3 d an env file that names a key twice is invalid, even when the first is empty", async () => {
+  const b = box();
+  await agentSetup(b);
+  const file = path.join(b.runtime, "ardia-agent-display.env");
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("DISPLAY=:7\n", "DISPLAY=\nDISPLAY=:7\n"));
+  assert.equal(readAgentEnv(), undefined);
+}, SLOW_MS);
+
+test("r3 e the user bus comes from the validated runtime dir, and an explicit one is kept", () => {
+  const b = box();
+  const other = path.join(b.root, "inherited");
+  fs.mkdirSync(other, { mode: 0o700 });
+  fs.writeFileSync(path.join(other, "bus"), "");
+  fs.writeFileSync(path.join(b.runtime, "bus"), "");
+  assert.equal(withUserBus({ XDG_RUNTIME_DIR: other }).DBUS_SESSION_BUS_ADDRESS, `unix:path=${path.join(b.runtime, "bus")}`);
+  assert.equal(withUserBus({ XDG_RUNTIME_DIR: other, DBUS_SESSION_BUS_ADDRESS: "unix:path=/mine" }).DBUS_SESSION_BUS_ADDRESS, "unix:path=/mine");
+}, SLOW_MS);
+
+test("r3 f a restart after a failed daemon-reload reloads first", async () => {
+  const b = box();
+  await agentSetup(b);
+  process.env.FAKE_RELOAD_FAIL = "1";
+  assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 1);
+  delete process.env.FAKE_RELOAD_FAIL;
+  killPid(path.join(b.root, "wl.pid"));
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && serviceAnswers(path.join(b.runtime, "wayland-7"))) await Bun.sleep(20);
+  fs.rmSync(path.join(b.root, "systemctl.log"), { force: true });
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  const log = b.log("systemctl").filter((line) => !line.startsWith("--user show"));
+  assert.deepEqual(log, ["--user daemon-reload", "--user restart ardia-agent-display.service"]);
 }, SLOW_MS);
