@@ -25,7 +25,7 @@ import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
   agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, installGnomeHelper, lingerOff, onPath, readAgentEnv,
-  type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
+  agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
 import { forward, runAttached, supervise, type Supervised } from "./supervise.ts";
@@ -356,12 +356,15 @@ async function displayRun(io: CommandIo, program: string, args: string[]): Promi
   let target: { path: string; env: Env } | undefined;
   const failed = await linuxGuarded(io, async () => {
     const env = agentDisplayEnv(driverEnv(), await withLifecycleLock(() => startAgentDisplay()), runtimeDir());
+    if (program.includes("/") && lexists(program) && onPath(program, env) === undefined) {
+      throw new Refused(`couldn't run ${program}: it exists but isn't an executable file`, "program_exec_failed");
+    }
     const path = onPath(program, env);
     if (path === undefined) throw new Refused(`can't find the program ${program} (looked on PATH: ${env.PATH ?? ""})`, "program_not_found");
     target = { path, env };
     return undefined;
   });
-  if (failed !== undefined || target === undefined) return failed ?? 1;
+  if (failed !== undefined || target === undefined) return io.errorCode === "program_exec_failed" ? 126 : (failed ?? 1);
   io.flush();
   const ran = await runAttached(target.path, [program, ...args], target.env);
   if (ran.spawnErrno !== undefined) {
@@ -408,7 +411,9 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
         for (const line of agentDisplayLines()) io.out(line);
         return undefined;
       }
-      if (await stopDisplayDaemon(io, readAgentEnv())) io.out("stopped cua-driver's background service, which ran on the agent display");
+      const current = agentDisplayState();
+      if (current.state === "busy") throw busy(current.why);
+      if (await stopDisplayDaemon(io, current.state === "ready" ? current.agent : undefined)) io.out("stopped cua-driver's background service, which ran on the agent display");
       const removed = await displayOff();
       io.out(removed ? `stopped and removed ${UNIT}` : `${UNIT} wasn't installed`);
       const route = readRoute();
@@ -764,7 +769,8 @@ async function linuxServe(io: CommandIo, binary: string, argv: readonly string[]
     const route = readRoute();
     if (route === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine("ardia computer serve")]);
     io.route = route.kind;
-    const env = await routeEnv(route, true);
+    const env = await routeEnv(route, true, driverEnv(), stop.signal);
+    if (stop.signal.aborted) throw new Stopped();
     const settled = await settleLinuxDaemon(binary, env);
     if (settled.outcome === "kept") {
       rememberDaemon(route, settled.found);

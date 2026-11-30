@@ -996,33 +996,40 @@ test("r3 5 a writer gets the lock while readers keep arriving", async () => {
   assert.ok(b.root.length > 0);
   displayTiming.lockTimeoutMs = 2000;
   let reading = true;
+  let holding = 0;
+  let firstHeld!: () => void;
+  const held = new Promise<void>((resolve) => (firstHeld = resolve));
   const readers: Promise<void>[] = [];
   const spawnReaders = (async () => {
     while (reading) {
       readers.push(
         (async () => {
           const lock = await takeLifecycleLock(false);
+          holding += 1;
+          firstHeld();
           await Bun.sleep(150);
+          holding -= 1;
           lock.release();
-        })().catch(() => {}),
+        })(),
       );
       await Bun.sleep(40);
     }
   })();
-  await Bun.sleep(200);
+  await held;
+  assert.ok(holding > 0);
   const started = performance.now();
-  let entered = false;
+  let enteredAfter: number | undefined;
   try {
     const lock = await takeLifecycleLock(true);
-    entered = true;
+    enteredAfter = performance.now() - started;
+    assert.equal(holding, 0);
     lock.release();
   } finally {
     reading = false;
     await spawnReaders;
-    await Promise.all(readers);
   }
-  assert.ok(entered);
-  assert.ok(performance.now() - started < 2000);
+  await Promise.all(readers);
+  assert.ok(enteredAfter !== undefined && enteredAfter < 2000, `${enteredAfter} ms`);
 }, SLOW_MS);
 
 
@@ -1111,4 +1118,38 @@ test("r3 f a restart after a failed daemon-reload reloads first", async () => {
   assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
   const log = b.log("systemctl").filter((line) => !line.startsWith("--user show"));
   assert.deepEqual(log, ["--user daemon-reload", "--user restart ardia-agent-display.service"]);
+}, SLOW_MS);
+
+test("r4 494 the desktop route keeps the session's runtime dir and only borrows the validated one for the bus", () => {
+  const b = box();
+  const session = path.join(b.root, "session-run");
+  fs.mkdirSync(session, { mode: 0o700 });
+  fs.writeFileSync(path.join(b.runtime, "bus"), "");
+  const env = desktopEnv({ WAYLAND_DISPLAY: "wayland-0", XDG_RUNTIME_DIR: session }, "wlroots");
+  assert.equal(env.XDG_RUNTIME_DIR, session);
+  assert.equal(env.DBUS_SESSION_BUS_ADDRESS, `unix:path=${path.join(b.runtime, "bus")}`);
+  assert.equal(desktopEnv({ WAYLAND_DISPLAY: "wayland-0", XDG_RUNTIME_DIR: session, DBUS_SESSION_BUS_ADDRESS: "unix:path=/mine" }, "wlroots").DBUS_SESSION_BUS_ADDRESS, "unix:path=/mine");
+  assert.equal(desktopEnv({ DISPLAY: ":0" }, "x11").XDG_RUNTIME_DIR, b.runtime);
+}, SLOW_MS);
+
+test("r4 489 display off with a Wayland probe that doesn't answer is busy and removes nothing", async () => {
+  const b = box();
+  await agentSetup(b);
+  const wayland = path.join(b.runtime, "wayland-7");
+  daemonTools.probe = (socket, waitMs) => (socket === wayland ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
+  assert.equal(await run(b, ["display", "off"]), 1);
+  assert.equal(b.io.errorCode, "agent_display_busy");
+  assert.ok(fs.existsSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service")));
+  assert.ok(!b.log("systemctl").some((line) => line.includes("disable")));
+}, SLOW_MS);
+
+test("r4 484 display run of an explicit path that can't be executed is program_exec_failed 126, a missing one program_not_found", async () => {
+  const b = box();
+  await agentSetup(b);
+  const plain = path.join(b.root, "not-executable");
+  fs.writeFileSync(plain, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  assert.equal(await run(b, ["display", "run", plain]), 126);
+  assert.equal(b.io.errorCode, "program_exec_failed");
+  assert.equal(await run(b, ["display", "run", path.join(b.root, "missing")]), 1);
+  assert.equal(b.io.errorCode, "program_not_found");
 }, SLOW_MS);

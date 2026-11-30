@@ -2716,8 +2716,9 @@ evaluates them, and drops a line it can't decode. `setup --route desktop|agent-d
 `setup` picks a route. Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
 route's environment: the desktop's (from show-environment when ours has no display), or the agent display's sockets
 in place of the desktop's with `XDG_RUNTIME_DIR` set to the validated runtime dir (so `wayland-N` can't resolve to
-another compositor's socket), both with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Wayland and with the user bus taken from
-the validated runtime dir when the caller didn't set `DBUS_SESSION_BUS_ADDRESS`. `QUIET_ENV` is kept. Setup ends with the route and
+another compositor's socket). The desktop route keeps the session's own `XDG_RUNTIME_DIR`, so its relative
+`WAYLAND_DISPLAY` resolves where the session put it. Both get `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Wayland, and the user
+bus from the validated runtime dir when the caller didn't set `DBUS_SESSION_BUS_ADDRESS`. `QUIET_ENV` is kept. Setup ends with the route and
 `next: ardia computer call list_windows '{}'`. Running it again changes nothing that's already right.
 
 ardia keeps its per-user state in the user manager's runtime dir, `/run/user/<uid>`, which must be a directory the
@@ -2746,7 +2747,7 @@ with those five keys and their exact shapes (`wayland-N`, a `sway-ipc.*.sock` in
 names a socket the user owns in the runtime dir that accepts a connection. A socket nothing listens on (left behind by
 a sway that exited) is stale and gets the one restart below; one that doesn't answer in time (a busy compositor, a full
 backlog) is probed five times over about a second and then fails with `agent_display_busy`, leaving sway and its
-apps running. `ardia computer display`:
+apps running; `display off` fails the same way and removes nothing. `ardia computer display`:
 
 - `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
   `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
@@ -2770,9 +2771,10 @@ apps running. `ardia computer display`:
   program gets ardia's own stdin, stdout and stderr (so `display run bash` is interactive and keeps the terminal), and
   SIGINT, SIGTERM and SIGHUP are passed to it; ardia waits for the program to exit, not for output that its children
   keep open, and exits with its status (`program_exited` when that isn't 0). It fails
-  with `agent_display_off` when the unit isn't installed, `program_not_found`, or `program_exec_failed` with 127 (126
-  for a permission or format error) when the program can't be started, a script whose interpreter is missing
-  included, as a shell would. Single-instance D-Bus apps (gnome-calculator, gnome-text-editor) hand a new launch to an
+  with `agent_display_off` when the unit isn't installed, `program_not_found` when there's no such program (a path
+  with a `/` that doesn't exist, or a name not on `PATH`), or `program_exec_failed` with 126 for a path that exists
+  but isn't executable and with 127 (126 for a permission or format error) when the program can't be started, a
+  script whose interpreter is missing included, as a shell would. Single-instance D-Bus apps (gnome-calculator, gnome-text-editor) hand a new launch to an
   instance already running on the real desktop, so close that one first or pass the app's own new-instance flag.
 
 `setup` on the agent-display route runs `display on` itself. When the display is down or its environment file is
@@ -2790,7 +2792,7 @@ the path before it binds and would take over a busy listener. When nothing is th
 `$ARDIA_CLI_HOME/cua-driver/daemon.log`, after the same argument check as on macOS. The start counts only when the
 socket's `SO_PEERCRED` pid is the child ardia spawned (or a descendant) and serves the route's display. Any other
 listener that appears meanwhile fails with `daemon_mismatch` at once, never `daemon_timeout`, and a child that exits
-first fails with its exit status. A cua-driver started outside ardia while ardia starts one isn't supported: upstream's
+first fails with `daemon_start_failed`: the message's `exited (N)` is the child's own status, and ardia itself exits 1. A cua-driver started outside ardia while ardia starts one isn't supported: upstream's
 `serve` unlinks the socket path before it binds, so one of the two loses its socket; and a start that fails, times out or is interrupted kills its child and waits (up to 2 s)
 until it's gone before releasing the lock. A service already listening is used only on a positive match: its peer
 credentials give a pid owned by the user (checked again against `/proc/<pid>`), `/proc/<pid>/exe` is the verified
@@ -2800,8 +2802,9 @@ A service that doesn't match is stopped with `cua-driver stop --expected-pid <pi
 identify, and started again; one ardia can't identify, or that doesn't stop, fails with `daemon_mismatch`. A plain
 `serve` runs the service as a child rather than exec'ing it, holding the lifecycle lock until the bind is verified as
 above, and watches the child's exit itself rather than the end of its output, so a child that dies while something
-else holds its stderr is reported at once; Ctrl-C or SIGTERM before it's ready kills the child and exits with
-`interrupted`. When a matching service is already running it says so and exits 0 instead of starting a second one. A
+else holds its stderr is reported at once; Ctrl-C or SIGTERM before it's ready (while waiting for the lock, bringing
+the display up, or waiting for the bind) stops there with `interrupted`, killing a child it already started and
+touching no other service. When a matching service is already running it says so and exits 0 instead of starting a second one. A
 plain `stop` goes through the lock too. A plain `mcp` is handed `--direct`: cua-driver 0.38 runs MCP in-process on
 Linux unless its history preview is on, when it proxies to (and may start) the default service, which could be
 serving another display; `--direct` always keeps the runtime in the MCP process. ardia reads the route under the lock,

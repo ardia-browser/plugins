@@ -88,7 +88,7 @@ export function withUserBus(env: Env): Env {
   const out = { ...env };
   const runtime = privateRuntimeDir(env);
   if (runtime === undefined) return out;
-  out.XDG_RUNTIME_DIR = runtime;
+  out.XDG_RUNTIME_DIR ??= runtime;
   if (out.DBUS_SESSION_BUS_ADDRESS === undefined && existsSync(join(runtime, "bus"))) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(runtime, "bus")}`;
   return out;
 }
@@ -566,7 +566,7 @@ export function agentDisplayState(env: Env = driverEnv()): AgentDisplayState {
   return { state: "busy", why };
 }
 
-function busy(why: string): Refused {
+export function busy(why: string): Refused {
   return new Refused(`the agent display's Wayland socket didn't answer (${why}); it may be busy, so ardia leaves it running instead of restarting it. Run the command again`, "agent_display_busy");
 }
 
@@ -645,9 +645,10 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForAgentEnv(env: Env): Promise<Env> {
+async function waitForAgentEnv(env: Env, signal?: AbortSignal): Promise<Env> {
   const deadline = performance.now() + displayTiming.startTimeoutMs;
   for (;;) {
+    if (signal?.aborted) throw new Stopped();
     const found = readAgentEnv(env);
     if (found !== undefined) return found;
     if (performance.now() >= deadline) break;
@@ -691,7 +692,7 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   return snapshot;
 }
 
-export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
+export async function startAgentDisplay(env: Env = driverEnv(), signal?: AbortSignal): Promise<Env> {
   runtimeDir(env);
   const current = agentDisplayState(env);
   if (current.state === "ready") return current.agent;
@@ -700,8 +701,9 @@ export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
   await systemctlOk(["daemon-reload"], env);
   const loaded = displayHash();
   const state = await unitState(env);
+  if (signal?.aborted) throw new Stopped();
   await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
-  const agent = await waitForAgentEnv(env);
+  const agent = await waitForAgentEnv(env, signal);
   recordStartedDisplay(loaded);
   return agent;
 }
@@ -750,8 +752,8 @@ export async function installGnomeHelper(env: Env, speak: Speaker): Promise<void
   }
 }
 
-export async function routeEnv(route: Route, needsDisplay: boolean, env: Env = driverEnv()): Promise<Env> {
+export async function routeEnv(route: Route, needsDisplay: boolean, env: Env = driverEnv(), signal?: AbortSignal): Promise<Env> {
   if (route.route === "desktop") return desktopEnv(await desktopSession(env), route.kind);
-  const agent = needsDisplay ? await startAgentDisplay(env) : readAgentEnv(env);
+  const agent = needsDisplay ? await startAgentDisplay(env, signal) : readAgentEnv(env);
   return agentDisplayEnv(env, agent ?? {}, needsDisplay ? runtimeDir(env) : privateRuntimeDir(env));
 }

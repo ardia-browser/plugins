@@ -46,14 +46,34 @@ test("r3 b SIGTERM while a plain serve waits for its child to bind is interrupte
 test("r3 7 display run passes SIGTERM to the program", async () => {
   const b = box();
   await agentSetup(b);
-  script(path.join(b.bin, "trapper"), "#!/bin/sh\ntrap 'exit 9' TERM\nsleep 20 &\nwait\n");
+  const ready = path.join(b.root, "trap-ready");
+  script(path.join(b.bin, "trapper"), `#!/bin/sh\ntrap 'exit 9' TERM\n: > "${ready}"\nsleep 20 &\nwait\n`);
   process.env.PATH = `${b.bin}:${process.env.PATH}`;
   try {
     const pending = run(b, ["display", "run", "trapper"]);
-    await Bun.sleep(600);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && !fs.existsSync(ready)) await Bun.sleep(20);
+    assert.ok(fs.existsSync(ready), "the trapper never installed its trap");
     emitSignal("SIGTERM");
     assert.equal(await pending, 9);
   } finally {
     process.env.PATH = (process.env.PATH ?? "").slice(b.bin.length + 1);
   }
+}, SLOW_MS);
+
+test("r4 492 SIGTERM while a plain serve brings the display up returns 143 and touches no service", async () => {
+  const b = box();
+  await agentSetup(b);
+  fs.rmSync(path.join(b.runtime, "ardia-agent-display.env"));
+  process.env.FAKE_DISPLAY_BROKEN = "1";
+  displayTiming.startTimeoutMs = 8000;
+  const pending = run(b, ["serve"]);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !b.log("systemctl").some((line) => line.includes("restart") || line.includes(" start "))) await Bun.sleep(20);
+  emitSignal("SIGTERM");
+  const started = performance.now();
+  assert.equal(await pending, 143);
+  assert.ok(performance.now() - started < 3000);
+  assert.equal(b.io.errorCode, "interrupted");
+  assert.deepEqual(b.log("driver"), []);
 }, SLOW_MS);
