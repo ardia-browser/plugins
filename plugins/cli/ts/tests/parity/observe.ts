@@ -7,7 +7,7 @@ import { constants as osConstants } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { withoutGroupWrite } from "./modes.ts";
 import { decodeBlob, expand, expandText, fileBytes, type Places } from "./blobs.ts";
-import { type Case, containedPath, checkCaseIsContained, FIXTURES, PATH_ENV, SERVED_TABLE, UnsafeCase } from "./cases.ts";
+import { agedLikeCapture, type Case, containedPath, checkCaseIsContained, FIXTURES, PATH_ENV, SERVED_TABLE, UnsafeCase } from "./cases.ts";
 import { DEFAULT_HELLO, FakeArdia, FakeDaemon, PARITY_BUILD, stampedSessionKey } from "./fakes.ts";
 import { openpty, pipe, READABLE, readiness, WRITABLE } from "./ffi.ts";
 import { dumps, isObject, loads, PyFloat, type Py, type PyObject } from "./pyjson.ts";
@@ -373,7 +373,7 @@ export function materialize(box: string, kase: Case, build: string): Places {
   if (consent !== null && (consent.has("sharing") ? consent.get("sharing") : true) === true) writeFileSync(join(telemetry, "cli-queue.jsonl"), `${dumps(QUEUED)}\n`);
   const places = placesOf(box);
   for (const [rel, spec] of kase.files) {
-    const path = join(box, sideFileName(rel, build));
+    const path = join(box, sideFileName(agedLikeCapture(rel), build));
     try {
       makeParents(box, path);
     } catch (error) {

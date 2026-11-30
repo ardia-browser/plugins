@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import net from "node:net";
 import { join } from "node:path";
 import { test } from "bun:test";
-import { caseFromRow, checkCaseFitsExec, LINUX_MAX_ARG_STRLEN, loadCases, PARITY, PLACEHOLDER_ROOM, UnsafeCase, type Case } from "./cases.ts";
+import { agedLikeCapture, caseFromRow, checkCaseFitsExec, LINUX_MAX_ARG_STRLEN, loadCases, PARITY, PLACEHOLDER_ROOM, UnsafeCase, type Case } from "./cases.ts";
 import { compare, datedFiles, decodeExpected, fallbackRequests, TODAY_MARK, type Comparable } from "./compare.ts";
 import { DEFAULT_HELLO, FakeArdia } from "./fakes.ts";
 import { Install, isoTime, materialize, reap, runSide, scrubTimes, timeMarker, translatePattern, writeStubForTest } from "./observe.ts";
@@ -245,6 +245,16 @@ test("a local telemetry copy counts as the run's only when it is dated inside th
   equal([...datedFiles(new Map([["data/Telemetry/local/cli-2026-11-21.jsonl", 1]]), noon).keys()], [today]);
   equal([...datedFiles(new Map([["data/Telemetry/local/cli-2026-99-99.jsonl", 1]]), noon).keys()], ["data/Telemetry/local/cli-2026-99-99.jsonl"]);
   for (const day of ["2026-11-21", "2026-11-22"]) equal([...datedFiles(new Map([[`data/Telemetry/local/cli-${day}.jsonl`, 1]]), acrossMidnight).keys()], [today]);
+}, QUICK);
+
+test("a seeded local telemetry copy keeps the age it had when the case was captured", () => {
+  const captured = Date.parse("2026-11-23T00:00:00Z");
+  const runAt = Date.parse("2026-12-01T13:00:00Z");
+  equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-19.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-11-27.jsonl");
+  equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-23.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-12-01.jsonl");
+  equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-19.jsonl", Date.parse("2027-03-01T23:59:59Z"), captured), "data/Telemetry/local/cli-2027-02-25.jsonl");
+  equal(agedLikeCapture("data/Telemetry/cli-queue.jsonl", runAt, captured), "data/Telemetry/cli-queue.jsonl");
+  equal(agedLikeCapture("data/Telemetry/local/cli-2026-99-99.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-99-99.jsonl");
 }, QUICK);
 
 test("a case whose program cannot start fails alone", async () => {
