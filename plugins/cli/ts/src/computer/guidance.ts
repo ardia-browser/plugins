@@ -62,10 +62,15 @@ export function linuxDaemonLines(message: string): string[] {
 }
 
 export function linuxDaemonDownLines(ownSocket: boolean): string[] {
+  if (ownSocket) {
+    return [
+      "ardia computer: Cua Driver's background service isn't running on that socket, and ardia doesn't start one for a --socket you chose.",
+      "  fix: start that socket's service yourself (ardia computer serve --socket <path>)",
+      "   or: drop --socket to use the service ardia manages",
+    ];
+  }
   return [
-    ownSocket
-      ? "ardia computer: Cua Driver's background service isn't running on that socket, and ardia doesn't start one for a --socket you chose."
-      : "ardia computer: Cua Driver's background service isn't running.",
+    "ardia computer: Cua Driver's background service isn't running.",
     "  fix: run the command again (ardia starts the service when nothing listens)",
     "   or: ardia computer doctor              (says what's wrong with the install)",
   ];

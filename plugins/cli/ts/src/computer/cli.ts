@@ -12,17 +12,19 @@ import type { CommandIo } from "../cmdio.ts";
 import { DRIVER_COMMANDS, label } from "./label.ts";
 import { ardiaCommand, CalledProcessError, linkCommand, needsRecovery, placeApp, quietlyOurs, recover, runDriverQuietly, signedByCua, staleNotice, withApplicationsLock, installedByArdia } from "./apps.ts";
 import {
-  APP_BINARY, appVersion, checkLinuxDriver, driverEnv, ensureDriver, ensureLinuxDriver, host, Inconclusive, installedApp, isDirectory, lexists, linuxBinary, linuxHelper, Refused, runTool,
-  SUPPORTED_PLATFORMS, tools, verifyApp, VERSION,
+  APP_BINARY, appVersion, checkLinuxDriver, driverEnv, ensureDriver, ensureLinuxDriver, host, Inconclusive, installedApp, isDirectory, lexists, Refused, runTool, SUPPORTED_PLATFORMS, tools,
+  verifyApp, VERSION,
 } from "./driver.ts";
 import { classifyDriverExit, daemonDownIn, type Grants, missingGrantsIn, permissionCode } from "./codes.ts";
-import { DaemonFailure, daemonFits, daemonListening, defaultSocket, explicitSocket, readGrants, runningDaemon, startDaemon, startLinuxDaemon, Stopped, stopDaemon } from "./daemon.ts";
+import {
+  DaemonFailure, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, readGrants, serviceAnswers, settleLinuxDaemon, startDaemon, startLinuxDaemon, Stopped, stopIdentified,
+} from "./daemon.ts";
 import { interrupted } from "../control.ts";
 import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
-  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, detectRoute, displayOff, displayOn, type Env, envFilePath, installGnomeHelper, lingerOff, readAgentEnv,
-  readRoute, type Route, routeEnv, saveRoute, sizeOf, swayConfigPath, UNIT, unitPath, unitState,
+  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, installGnomeHelper, lingerOff, onPath, readAgentEnv,
+  readRoute, type Route, routeEnv, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, UNIT, unitPath, unitState, withLifecycleLock,
 } from "./linux.ts";
 import { forward, supervise, type Supervised } from "./supervise.ts";
 import { constants as osConstants, tmpdir } from "node:os";
@@ -44,7 +46,7 @@ const REFUSED: Record<string, string> = {
 };
 export const HELP = `usage: ardia computer <cua-driver command> [args]
        ardia computer setup
-       ardia computer display on|off|status
+       ardia computer display on|off|status|run <program> [args]
        ardia computer mcp-config [--target general|claude-code|codex|cursor|opencode]
 
 Operates native apps (computer use) on macOS and Linux (x86_64) through cua-driver ${VERSION} (github.com/trycua/cua,
@@ -53,8 +55,8 @@ MIT), pinned and checked by ardia. Use ardia browse for web pages in Ardia.
   setup        download the pinned driver and link a cua-driver command to this one. On macOS it puts CuaDriver.app
                in /Applications (macOS ties the Accessibility and Screen Recording permissions to it), then asks for
                the permissions; on Linux it picks how to reach a desktop (--route desktop|agent-display)
-  display      Linux only: on [--size WxH], off or status of the agent display, a headless sway session run as the
-               systemd user service ardia-agent-display.service, for desktops cua-driver can't drive
+  display      Linux only: on [--size WxH], off, status or run <program> on the agent display, a headless sway
+               session run as the systemd user service ardia-agent-display.service, for desktops cua-driver can't drive
   mcp-config   print the MCP server entry for an agent, pointing at ardia computer mcp
   help         cua-driver's own help (every other command goes to cua-driver unchanged)
 
@@ -136,48 +138,45 @@ async function setup(io: CommandIo, argv: readonly string[]): Promise<number> {
   return runDriver(io, ["permissions", "grant"]);
 }
 
-async function settleDaemon(binary: string, env: Env): Promise<boolean> {
-  if (!(await daemonListening())) return false;
-  const running = runningDaemon();
-  if (running === undefined || daemonFits(running, binary, env) !== false) return false;
-  return stopDaemon(binary, env);
-}
+const STOPPED_LINE = "stopped cua-driver's background service, which ran with another display; the next call starts it again";
 
 function routeLine(route: Route): string {
   return `route: ${route.route}; ${route.why}`;
 }
 
 function agentDisplayLines(): string[] {
-  return [`apps: start them on the agent display with its environment: env $(cat ${envFilePath()}) <app>`];
+  return ["apps: start them on the agent display with ardia computer display run <app> [args]"];
 }
 
 async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<number> {
   const failed = await guarded(io, async () =>
-    withApplicationsLock(async () => {
-      const { binary, installed } = await ensureLinuxDriver((line) => io.err(line), true);
-      io.out(`${installed ? "installed" : "current"} ${binary} (${VERSION})`);
-      io.out(linkCommand());
-      if ((await runDriverQuietly(binary, "telemetry", "disable")) === 0) io.out("cua-driver telemetry off (cua-driver telemetry enable turns it back on)");
-      const route = await chooseRoute(wanted);
-      io.route = route.kind;
-      let env: Env;
-      if (route.route === "agent-display") {
-        env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)));
-      } else {
-        env = desktopEnv(await desktopSession(), route.kind);
-        if (route.kind === "gnome_helper") {
-          io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
-          await installGnomeHelper(linuxHelper(), env, (line) => io.out(line));
+    withApplicationsLock(async () =>
+      withLifecycleLock(async () => {
+        const { binary, installed } = await ensureLinuxDriver((line) => io.err(line), true);
+        io.out(`${installed ? "installed" : "current"} ${binary} (${VERSION})`);
+        io.out(linkCommand());
+        if ((await runDriverQuietly(binary, "telemetry", "disable")) === 0) io.out("cua-driver telemetry off (cua-driver telemetry enable turns it back on)");
+        const route = await chooseRoute(wanted);
+        io.route = route.kind;
+        let env: Env;
+        if (route.route === "agent-display") {
+          env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)));
+        } else {
+          env = desktopEnv(await desktopSession(), route.kind);
+          if (route.kind === "gnome_helper") {
+            io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
+            await installGnomeHelper(env, (line) => io.out(line));
+          }
         }
-      }
-      saveRoute(route);
-      if (await settleDaemon(binary, env)) io.out("stopped cua-driver's background service, which ran with another display; the next call starts it again");
-      io.out(routeLine(route));
-      if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
-      if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
-      io.out(NEXT_LINE);
-      return undefined;
-    }),
+        saveRoute(route);
+        if ((await settleLinuxDaemon(binary, env)) === "stopped") io.out(STOPPED_LINE);
+        io.out(routeLine(route));
+        if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
+        if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
+        io.out(NEXT_LINE);
+        return undefined;
+      }),
+    ),
   );
   return failed ?? 0;
 }
@@ -195,9 +194,9 @@ async function linuxRefresh(io: CommandIo): Promise<number> {
         } catch (error) {
           if (!(error instanceof Refused)) throw error;
         }
-        const { binary } = await ensureLinuxDriver((line) => io.err(line), true);
-        io.out(`updated ${binary} (${VERSION})`);
-        await settleDaemon(binary, await routeEnv(route, false));
+        const { binary, installed } = await ensureLinuxDriver((line) => io.err(line), true);
+        io.out(`${installed ? "updated" : "repaired"} ${binary} (${VERSION})`);
+        await withLifecycleLock(async () => settleLinuxDaemon(binary, await routeEnv(route, false)));
         return 0;
       }),
     ),
@@ -237,16 +236,17 @@ export function mcpConfig(target: string): string {
   return dumps(new Map<string, Value>([["mcpServers", new Map<string, Value>([[SERVER_NAME, entry]])]]), "indented", true);
 }
 
-const DISPLAY_USAGE = "usage: ardia computer display {on,off,status} [--size WIDTHxHEIGHT]";
+const DISPLAY_USAGE = "usage: ardia computer display {on,off,status} [--size WIDTHxHEIGHT] | run <program> [args ...]";
 const DISPLAY_HELP = `${DISPLAY_USAGE}
 
 Linux only. The agent display is a headless sway session that ardia runs as the systemd user service ${UNIT}, for
-desktops cua-driver can't drive (GNOME 50 and later, KDE Plasma, no desktop at all). Apps started with its environment
-open there, and ardia computer drives them.
+desktops cua-driver can't drive (GNOME 50 and later, KDE Plasma, no desktop at all). Apps started on it with display
+run open there, and ardia computer drives them.
 
   on       write its sway config and unit, start it and point ardia computer at it (--size, default ${DEFAULT_SIZE})
-  off      stop and remove it, and go back to the route ardia detects
+  off      stop and remove it; commands that need a display then stop until display on or setup --route desktop
   status   the route, the service's state, its size and its sockets
+  run      start a program on it, with the same checked environment cua-driver gets (no shell)
 `;
 
 function displayUsage(io: CommandIo, message: string): number {
@@ -256,11 +256,16 @@ function displayUsage(io: CommandIo, message: string): number {
   return 2;
 }
 
-type DisplayArgs = { verb: "on" | "off" | "status"; size: string | undefined };
+type DisplayArgs = { verb: "on" | "off" | "status"; size: string | undefined } | { verb: "run"; program: string; args: string[] };
 
 function displayArgs(argv: readonly string[]): DisplayArgs | string {
   const [verb, ...rest] = argv;
-  if (verb !== "on" && verb !== "off" && verb !== "status") return verb === undefined ? "the following arguments are required: on, off or status" : `argument {on,off,status}: invalid choice: '${verb}'`;
+  if (verb === "run") {
+    const [program, ...args] = rest;
+    if (program === undefined || program === "") return "run needs a program: ardia computer display run <program> [args ...]";
+    return { verb, program, args };
+  }
+  if (verb !== "on" && verb !== "off" && verb !== "status") return verb === undefined ? "the following arguments are required: on, off, status or run" : `argument {on,off,status,run}: invalid choice: '${verb}'`;
   let size: string | undefined;
   for (let at = 0; at < rest.length; at += 1) {
     const word = rest[at] as string;
@@ -275,12 +280,13 @@ function displayArgs(argv: readonly string[]): DisplayArgs | string {
   return { verb, size };
 }
 
-async function stopDisplayDaemon(before: Env | undefined): Promise<boolean> {
-  if (!(await daemonListening())) return false;
-  const running = runningDaemon();
-  const tied = running?.env === undefined || (before !== undefined && running.env.WAYLAND_DISPLAY === before.WAYLAND_DISPLAY);
-  if (!tied || !lexists(linuxBinary())) return false;
-  return stopDaemon(linuxBinary(), driverEnv());
+async function stopDisplayDaemon(io: CommandIo, before: Env | undefined): Promise<boolean> {
+  if (before === undefined || !serviceAnswers()) return false;
+  const found = daemonTools.identify(defaultSocket());
+  if (found === undefined) return false;
+  const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
+  if (!daemonMatches(found, binary, { ...(found.env ?? {}), WAYLAND_DISPLAY: before.WAYLAND_DISPLAY as string })) return false;
+  return stopIdentified(binary, driverEnv(), found.pid);
 }
 
 async function displayStatus(io: CommandIo): Promise<number> {
@@ -300,9 +306,20 @@ async function displayStatus(io: CommandIo): Promise<number> {
     io.out(`environment: ${envFilePath()}`);
   }
   if (installed) io.out(`config: ${swayConfigPath()}`);
-  io.out(`service: cua-driver ${(await daemonListening()) ? "listening" : "not running"} on ${defaultSocket()}`);
+  io.out(`service: cua-driver ${serviceAnswers() ? "listening" : "not running"} on ${defaultSocket()}`);
   if (installed && (await lingerOff())) io.out("advice: lingering is off, so the agent display stops when you log out; loginctl enable-linger $USER keeps it running");
   return 0;
+}
+
+async function displayRun(io: CommandIo, program: string, args: string[]): Promise<number> {
+  const failed = await guarded(io, async () => {
+    const env = agentDisplayEnv(driverEnv(), await withLifecycleLock(() => startAgentDisplay()));
+    const path = onPath(program, env);
+    if (path === undefined) throw new Refused(`can't find the program ${program} (looked on PATH: ${env.PATH ?? ""})`, "program_not_found");
+    io.exec = { binary: path, argv: [program, ...args], env };
+    return undefined;
+  });
+  return failed ?? 0;
 }
 
 async function display(io: CommandIo, argv: readonly string[]): Promise<number> {
@@ -314,7 +331,7 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
   if (typeof args === "string") return displayUsage(io, args);
   let size: string | undefined;
   try {
-    size = args.size === undefined ? undefined : sizeOf(args.size);
+    size = args.verb === "run" || args.size === undefined ? undefined : sizeOf(args.size);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
     return displayUsage(io, `argument --size: ${error.message}`);
@@ -322,27 +339,32 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
   if (!supported()) return fail(io, "unsupported_platform", [UNSUPPORTED]);
   if (!linux()) return fail(io, "unsupported_platform", [LINUX_ONLY]);
   if (args.verb === "status") return displayStatus(io);
+  if (args.verb === "run") return displayRun(io, args.program, args.args);
   const failed = await guarded(io, async () =>
-    withApplicationsLock(async () => {
+    withLifecycleLock(async () => {
       if (args.verb === "on") {
         const agent = await displayOn(size ?? configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line));
         const route: Route = { route: "agent-display", kind: "agent_display", why: "chosen with ardia computer display on", chosen: "override" };
         saveRoute(route);
         io.route = route.kind;
-        if (lexists(linuxBinary()) && (await settleDaemon(linuxBinary(), agentDisplayEnv(driverEnv(), agent)))) io.out("stopped cua-driver's background service, which ran with another display; the next call starts it again");
+        if (serviceAnswers()) {
+          const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
+          if ((await settleLinuxDaemon(binary, agentDisplayEnv(driverEnv(), agent))) === "stopped") io.out(STOPPED_LINE);
+        }
         io.out(routeLine(route));
         for (const line of agentDisplayLines()) io.out(line);
         return undefined;
       }
-      const before = readAgentEnv();
+      if (await stopDisplayDaemon(io, readAgentEnv())) io.out("stopped cua-driver's background service, which ran on the agent display");
       const removed = await displayOff();
       io.out(removed ? `stopped and removed ${UNIT}` : `${UNIT} wasn't installed`);
-      if (await stopDisplayDaemon(before)) io.out("stopped cua-driver's background service, which ran on the agent display");
-      if (readRoute() !== undefined) {
-        const route = await detectRoute();
-        saveRoute(route);
-        io.route = route.kind;
-        io.out(`${routeLine(route)}${route.route === "agent-display" ? "; it needs the agent display, which ardia computer display on brings back" : ""}`);
+      const route = readRoute();
+      if (route?.route === "agent-display") {
+        const off: Route = { route: "agent-display", kind: "agent_display", why: "the agent display is off (ardia computer display off)", chosen: "override" };
+        saveRoute(off);
+        io.route = off.kind;
+        io.out(routeLine(off));
+        io.out("next: ardia computer display on brings it back, or ardia computer setup --route desktop drives your own desktop");
       }
       return undefined;
     }),
@@ -446,23 +468,49 @@ function signalName(number: number): string | undefined {
   return Object.entries(osConstants.signals).find(([, value]) => value === number)?.[0];
 }
 
+type Verdict = boolean | { code: string; lines: string[] };
+
 type Context = {
   env: Record<string, string>;
+  listening: () => Promise<boolean>;
   start: (signal: AbortSignal) => Promise<void>;
-  reuse: () => Promise<boolean>;
+  reuse: () => Promise<Verdict>;
+  guard: (io: CommandIo, work: () => Promise<number | undefined>) => Promise<number | undefined>;
   startLines: (message: string, code: string) => string[];
   downLines: (ownSocket: boolean) => string[];
 };
 
 function macContext(): Context {
-  return { env: driverEnv(), start: (signal) => startDaemon(installedApp(), signal), reuse: async () => true, startLines: daemonLines, downLines: daemonDownLines };
+  return { env: driverEnv(), listening: () => daemonListening(), start: (signal) => startDaemon(installedApp(), signal), reuse: async () => true, guard: (_io, work) => work(), startLines: daemonLines, downLines: daemonDownLines };
+}
+
+function refusalOf(error: unknown): { code: string; lines: string[] } {
+  const failure = failureOf(error);
+  if (failure === undefined) throw error;
+  return { code: failure.code, lines: [`ardia computer: ${failure.text}`] };
 }
 
 function linuxContext(binary: string, env: Env): Context {
   return {
     env,
+    listening: async () => serviceAnswers(),
     start: (signal) => startLinuxDaemon(binary, env, signal),
-    reuse: async () => !(await settleDaemon(binary, env)),
+    reuse: async () => {
+      try {
+        return (await settleLinuxDaemon(binary, env)) === "kept";
+      } catch (error) {
+        return refusalOf(error);
+      }
+    },
+    guard: async (io, work) => {
+      try {
+        return await withLifecycleLock(work);
+      } catch (error) {
+        if (error instanceof Stopped) throw error;
+        const refused = refusalOf(error);
+        return fail(io, refused.code, refused.lines);
+      }
+    },
     startLines: (message) => linuxDaemonLines(message),
     downLines: linuxDaemonDownLines,
   };
@@ -492,7 +540,11 @@ async function argumentsRefused(io: CommandIo, binary: string, argv: readonly st
 
 async function ensureDaemon(io: CommandIo, binary: string, argv: readonly string[], signal: AbortSignal, context: Context): Promise<number | undefined> {
   if (signal.aborted) throw new Stopped();
-  if ((await daemonListening()) && (await context.reuse())) return undefined;
+  if (await context.listening()) {
+    const verdict = await context.reuse();
+    if (verdict === true) return undefined;
+    if (verdict !== false) return failSaying(io, verdict.code, verdict.lines, 1, signal);
+  }
   const refused = await argumentsRefused(io, binary, argv, signal, context);
   if (refused !== undefined) return refused;
   try {
@@ -559,7 +611,7 @@ async function runSupervised(io: CommandIo, binary: string, installed: boolean, 
   const guided = installed && (command === "call" || command === "permissions");
   const ownSocket = explicitSocket(argv);
   if (installed && command === "call" && !ownSocket && !argv.some((word) => word === "-h" || word === "--help")) {
-    const settled = await stoppably(io, (signal) => ensureDaemon(io, binary, argv, signal, context));
+    const settled = await stoppably(io, (signal) => context.guard(io, () => ensureDaemon(io, binary, argv, signal, context)));
     if (settled !== undefined) return settled;
   }
   io.flush();
@@ -574,19 +626,37 @@ async function runSupervised(io: CommandIo, binary: string, installed: boolean, 
   return (await stoppably(io, (signal) => guidance(io, binary, argv, ran, ownSocket, signal, context), false)) as number;
 }
 
+function helpAsked(argv: readonly string[]): boolean {
+  return argv.some((word) => word === "-h" || word === "--help");
+}
+
+function linuxRefusalLines(error: Refused): string[] {
+  if (error.code === "driver_unverified") return [`ardia computer: ${error.message}. ardia won't run it: run ardia computer setup to fetch it again`];
+  if (error.code === "driver_not_executable") return [`ardia computer: ${error.message}, so ardia won't run it.`, "  fix: ardia computer setup   (checks the file again and restores the permission)"];
+  return [`ardia computer: ${error.message}`];
+}
+
 async function runLinuxDriver(io: CommandIo, argv: readonly string[]): Promise<number> {
   const command = argv[0] ?? "";
-  const needsDisplay = DAEMON_COMMANDS.includes(command);
+  const managed = DAEMON_COMMANDS.includes(command) && !helpAsked(argv) && !explicitSocket(argv);
   const route = readRoute();
   if (route !== undefined) io.route = route.kind;
-  if (needsDisplay && route === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine(`ardia computer ${command}`)]);
+  if (managed && route === undefined) return fail(io, "driver_not_installed", [linuxNotInstalledLine(`ardia computer ${command}`)]);
   let binary: string;
   let env: Env;
   try {
     binary = (await ensureLinuxDriver((line) => io.err(line), false)).binary;
-    env = route === undefined ? driverEnv() : await routeEnv(route, needsDisplay);
+    if (route === undefined) env = driverEnv();
+    else if (!managed) env = await routeEnv(route, false);
+    else {
+      env = await withLifecycleLock(async () => {
+        const chosen = await routeEnv(route, true);
+        if (HANDED_OVER.includes(command)) await settleLinuxDaemon(binary, chosen);
+        return chosen;
+      });
+    }
   } catch (error) {
-    if (error instanceof Refused && error.code === "driver_unverified") return fail(io, error.code, [`ardia computer: ${error.message}. ardia won't run it: run ardia computer setup to fetch it again`]);
+    if (error instanceof Refused) return fail(io, error.code, linuxRefusalLines(error));
     const failure = error instanceof CalledProcessError ? undefined : failureOf(error);
     if (failure === undefined) throw error;
     return fail(io, failure.code, [`ardia computer: ${failure.text}`]);

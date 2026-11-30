@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { rollbackOnStop, stopPoint } from "./after-update.ts";
 import { join, LINUX } from "./paths.ts";
@@ -33,6 +33,11 @@ const CACHED_SHA256: Readonly<Record<string, string>> = {
 const MAX_REDIRECTS = 10;
 
 export const skillHost: { platform: "macos" | "linux" } = { platform: LINUX ? "linux" : "macos" };
+export const skillFs: { rename: (from: string, to: string) => void; fetch: (input: string, init: RequestInit) => Promise<Response>; sha256: string } = {
+  rename: renameSync,
+  fetch: (input, init) => fetch(input, init),
+  sha256: SKILLS_SHA256,
+};
 
 function pinnedFiles(): string[] {
   return Object.keys(CACHED_SHA256).filter((name) => keepsSkillFile(name));
@@ -57,7 +62,7 @@ async function download(url: string): Promise<Buffer> {
   const deadline = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   let current = url;
   for (let hops = 0; ; hops += 1) {
-    const response = await fetch(current, { headers: { "User-Agent": `ardia/${cliVersion()}` }, redirect: "manual", signal: deadline });
+    const response = await skillFs.fetch(current, { headers: { "User-Agent": `ardia/${cliVersion()}` }, redirect: "manual", signal: deadline });
     const location = response.headers.get("location");
     if (response.status >= 300 && response.status < 400 && location !== null) {
       await response.body?.cancel().catch(() => {});
@@ -143,14 +148,6 @@ function isRealDir(path: string): boolean {
   }
 }
 
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function cacheIsIntact(folder: string): boolean {
   const kept = readdirSync(folder).filter((name) => keepsSkillFile(name));
   if (kept.length !== pinnedFiles().length) return false;
@@ -172,7 +169,7 @@ export async function skillPack(): Promise<Map<string, Buffer>> {
     const work = mkdtempSync(join(home, ".skills-"));
     const forget = rollbackOnStop(() => rmSync(work, { recursive: true, force: true }));
     try {
-      const archive = await fetchVerified(SKILLS_ASSET, SKILLS_SHA256);
+      const archive = await fetchVerified(SKILLS_ASSET, skillFs.sha256);
       const staged = join(work, "skills");
       mkdirSync(staged);
       const names = extract(archive, SKILLS_ASSET, SKILLS_TOP, staged, keepsSkillFile);
@@ -188,9 +185,9 @@ export async function skillPack(): Promise<Map<string, Buffer>> {
       if (existing?.isSymbolicLink()) unlinkSync(folder);
       else if (existing !== undefined) rmSync(folder, { recursive: true, force: true });
       try {
-        renameSync(staged, folder);
+        skillFs.rename(staged, folder);
       } catch (error) {
-        if (!isFile(join(folder, "SKILL.md"))) throw error;
+        if (!(isRealDir(folder) && cacheIsIntact(folder))) throw error;
       }
     } finally {
       forget();

@@ -31,6 +31,11 @@ export const COMPUTER_ERROR_CODES: readonly string[] = [
   "systemd_user_unavailable",
   "desktop_not_found",
   "gnome_helper_failed",
+  "daemon_mismatch",
+  "runtime_dir_unsafe",
+  "lifecycle_busy",
+  "driver_not_executable",
+  "program_not_found",
   ...EXACT_EXITS.map((code) => `driver_exit_${code}`),
 ];
 

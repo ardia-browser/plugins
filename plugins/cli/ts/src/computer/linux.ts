@@ -1,9 +1,12 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { join, xdgDir } from "../paths.ts";
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { flock } from "../libc.ts";
+import { join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
+import { spawnErrorText } from "../pyerr.ts";
 import { systemdQuote } from "../hooks/agent.ts";
-import { cuaHome, driverEnv, Refused, runTool, type Speaker } from "./driver.ts";
+import { checkLinuxHelper, cuaHome, driverEnv, Refused, runTool, type Speaker } from "./driver.ts";
 
 export type RouteName = "desktop" | "agent-display";
 export type RouteKind = "x11" | "wlroots" | "gnome_helper" | "wayland" | "agent_display";
@@ -14,7 +17,6 @@ export const UNIT = "ardia-agent-display.service";
 export const ENV_FILE = "ardia-agent-display.env";
 export const DEFAULT_SIZE = "1920x1080";
 const WLROOTS = ["sway", "labwc", "hyprland", "river", "wayfire", "niri"];
-const WLROOTS_SOCKETS = ["SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"];
 const GNOME_HELPER_VERSIONS = [45, 49];
 const SESSION_KEYS = [
   "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
@@ -25,31 +27,107 @@ const DESKTOP_ONLY_KEYS = [
   "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
 ];
 const AGENT_KEYS = ["WAYLAND_DISPLAY", "SWAYSOCK", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+const AGENT_VALUES: Record<string, (value: string, runtime: string) => boolean> = {
+  WAYLAND_DISPLAY: (value) => /^wayland-[0-9]{1,4}$/.test(value),
+  SWAYSOCK: (value, runtime) => dirname(value) === runtime && /^sway-ipc\.[0-9]{1,10}\.[0-9]{1,10}\.sock$/.test(basename(value)),
+  DISPLAY: (value) => /^:[0-9]{1,4}$/.test(value),
+  XDG_CURRENT_DESKTOP: (value) => value === "sway",
+  XDG_SESSION_TYPE: (value) => value === "wayland",
+};
+const ENV_FILE_LIMIT = 16 * 1024;
+const OFF_MESSAGE = "the agent display is off; run ardia computer display on to start it, or ardia computer setup --route desktop to drive your own desktop";
+const LOCK_FILE = "ardia-cua-driver.lock";
+const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, e: 27, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "'": 39, '"': 34, "?": 63 };
 const TOOL_TIMEOUT_S = 20;
 const SIZE = /^([0-9]{3,5})x([0-9]{3,5})$/;
 
-export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined } = {
+export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string } = {
   systemctl: "systemctl",
   sway: "sway",
   gnomeShell: "gnome-shell",
   loginctl: "loginctl",
   bash: "/bin/bash",
   path: undefined,
+  runRoot: "/run/user",
 };
 
-export const displayTiming = { startTimeoutMs: 10_000 };
+export const displayTiming = { startTimeoutMs: 10_000, lockTimeoutMs: 120_000 };
+
+function privateDir(path: string | undefined): path is string {
+  if (path === undefined || !path.startsWith("/")) return false;
+  try {
+    const info = lstatSync(path);
+    return info.isDirectory() && info.uid === uid() && (info.mode & 0o777) === 0o700;
+  } catch {
+    return false;
+  }
+}
+
+export function privateRuntimeDir(env: Env = driverEnv()): string | undefined {
+  const own = join(linuxTools.runRoot, String(uid()));
+  if (privateDir(own)) return own;
+  if (privateDir(env.XDG_RUNTIME_DIR)) return env.XDG_RUNTIME_DIR;
+  return undefined;
+}
 
 export function runtimeDir(env: Env = driverEnv()): string {
-  const given = env.XDG_RUNTIME_DIR;
-  if (given !== undefined && given.startsWith("/")) return given;
-  return `/run/user/${process.getuid?.() ?? 0}`;
+  const found = privateRuntimeDir(env);
+  if (found !== undefined) return found;
+  throw new Refused(
+    `there's no private runtime dir: ${join(linuxTools.runRoot, String(uid()))} (or $XDG_RUNTIME_DIR) must be a directory you own with mode 0700, which a login session with a systemd user manager gives you`,
+    "runtime_dir_unsafe",
+  );
 }
 
 export function withUserBus(env: Env): Env {
   const out = { ...env };
-  out.XDG_RUNTIME_DIR ??= runtimeDir(env);
-  if (out.DBUS_SESSION_BUS_ADDRESS === undefined && existsSync(join(out.XDG_RUNTIME_DIR, "bus"))) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(out.XDG_RUNTIME_DIR, "bus")}`;
+  const runtime = out.XDG_RUNTIME_DIR ?? privateRuntimeDir(env);
+  if (runtime === undefined) return out;
+  out.XDG_RUNTIME_DIR = runtime;
+  if (out.DBUS_SESSION_BUS_ADDRESS === undefined && existsSync(join(runtime, "bus"))) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(runtime, "bus")}`;
   return out;
+}
+
+function utf8Bytes(text: string): number[] {
+  return [...Buffer.from(text, "utf8")];
+}
+
+export function decodeSystemdValue(raw: string): string | undefined {
+  if (!raw.startsWith("$'")) return raw;
+  if (raw.length < 3 || !raw.endsWith("'")) return undefined;
+  const body = raw.slice(2, -1);
+  const bytes: number[] = [];
+  for (let at = 0; at < body.length; ) {
+    const char = String.fromCodePoint(body.codePointAt(at) as number);
+    if (char === "'") return undefined;
+    if (char !== "\\") {
+      bytes.push(...utf8Bytes(char));
+      at += char.length;
+      continue;
+    }
+    const next = body[at + 1];
+    if (next === undefined) return undefined;
+    if (Object.hasOwn(SIMPLE_ESCAPES, next)) {
+      bytes.push(SIMPLE_ESCAPES[next] as number);
+      at += 2;
+      continue;
+    }
+    const hex = next === "x" ? /^[0-9a-fA-F]{1,2}/.exec(body.slice(at + 2)) : null;
+    if (hex !== null) {
+      bytes.push(Number.parseInt(hex[0], 16));
+      at += 2 + hex[0].length;
+      continue;
+    }
+    const octal = /^[0-7]{1,3}/.exec(body.slice(at + 1));
+    if (octal === null || Number.parseInt(octal[0], 8) > 255) return undefined;
+    bytes.push(Number.parseInt(octal[0], 8));
+    at += 1 + octal[0].length;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseEnvironment(text: string): Env {
@@ -58,8 +136,8 @@ export function parseEnvironment(text: string): Env {
     const at = line.indexOf("=");
     if (at <= 0) continue;
     const name = line.slice(0, at);
-    const value = line.slice(at + 1);
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.startsWith("$'")) continue;
+    const value = decodeSystemdValue(line.slice(at + 1));
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value === undefined) continue;
     env[name] = value;
   }
   return env;
@@ -201,18 +279,29 @@ export function saveRoute(route: Route): void {
   writeAtomically(routePath(), `${JSON.stringify({ route: route.route, kind: route.kind, why: route.why, chosen: route.chosen }, null, 2)}\n`, 0o600);
 }
 
-export function forgetRoute(): void {
-  try {
-    unlinkSync(routePath());
-  } catch {}
-}
-
 export function unitPath(): string {
   return join(xdgDir("XDG_CONFIG_HOME", ".config"), "systemd", "user", UNIT);
 }
 
 export function swayConfigPath(): string {
   return join(cuaHome(), "agent-display", "sway.conf");
+}
+
+export async function withLifecycleLock<T>(work: () => Promise<T>, env: Env = driverEnv()): Promise<T> {
+  const path = join(runtimeDir(env), LOCK_FILE);
+  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const deadline = performance.now() + displayTiming.lockTimeoutMs;
+    while (!flock(fd, true, false)) {
+      if (performance.now() >= deadline) {
+        throw new Refused(`another ardia computer command is starting, stopping or switching Cua Driver's service (waited ${Math.ceil(displayTiming.lockTimeoutMs / 1000)} s for ${path})`, "lifecycle_busy");
+      }
+      await pause(50);
+    }
+    return await work();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function envFilePath(env: Env = driverEnv()): string {
@@ -239,7 +328,7 @@ Type=simple
 UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY
 Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
 ExecStartPre=-/bin/rm -f %t/${ENV_FILE}
-ExecStart=${systemdQuote(sway)} -c ${systemdQuote(config)}
+ExecStart=${systemdQuote(sway, false)} -c ${systemdQuote(config)}
 ExecStopPost=-/bin/rm -f %t/${ENV_FILE}
 Restart=on-failure
 RestartSec=2
@@ -277,26 +366,67 @@ function executable(path: string): boolean {
 }
 
 export function onPath(name: string, env: Env = driverEnv()): string | undefined {
-  if (name.includes("/")) return executable(name) ? name : undefined;
+  if (name.includes("/")) {
+    const path = resolve(name);
+    return executable(path) ? path : undefined;
+  }
   for (const folder of (linuxTools.path ?? env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":")) {
-    if (folder !== "" && executable(join(folder, name))) return join(folder, name);
+    if (isAbsolute(folder) && executable(join(folder, name))) return join(folder, name);
   }
   return undefined;
 }
 
-export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
-  let text: string;
+function readPrivateFile(path: string): string | undefined {
+  let fd: number;
   try {
-    text = readFileSync(envFilePath(env), "utf8");
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return undefined;
   }
-  const found = parseEnvironment(text);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== uid() || info.size > ENV_FILE_LIMIT) return undefined;
+    const buffer = Buffer.alloc(ENV_FILE_LIMIT + 1);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    return read > ENV_FILE_LIMIT ? undefined : buffer.subarray(0, read).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function parseAgentEnv(text: string, runtime: string): Env | undefined {
   const out: Env = {};
-  for (const key of AGENT_KEYS) if (found[key]) out[key] = found[key] as string;
-  if (!out.WAYLAND_DISPLAY) return undefined;
-  const socket = out.WAYLAND_DISPLAY.startsWith("/") ? out.WAYLAND_DISPLAY : join(runtimeDir(env), out.WAYLAND_DISPLAY);
-  return existsSync(socket) ? out : undefined;
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    const at = line.indexOf("=");
+    if (at <= 0) return undefined;
+    const key = line.slice(0, at);
+    const value = line.slice(at + 1);
+    const valid = Object.hasOwn(AGENT_VALUES, key) ? AGENT_VALUES[key] : undefined;
+    if (valid === undefined || Object.hasOwn(out, key) || !valid(value, runtime)) return undefined;
+    out[key] = value;
+  }
+  return out.WAYLAND_DISPLAY === undefined ? undefined : out;
+}
+
+function ownSocket(path: string): boolean {
+  try {
+    const info = lstatSync(path);
+    return info.isSocket() && info.uid === uid();
+  } catch {
+    return false;
+  }
+}
+
+export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
+  const runtime = privateRuntimeDir(env);
+  if (runtime === undefined) return undefined;
+  const text = readPrivateFile(join(runtime, ENV_FILE));
+  const found = text === undefined ? undefined : parseAgentEnv(text, runtime);
+  if (found === undefined || !ownSocket(join(runtime, found.WAYLAND_DISPLAY as string))) return undefined;
+  return found;
 }
 
 export function agentDisplayEnv(env: Env, agent: Env): Env {
@@ -322,9 +452,10 @@ async function systemctl(argv: readonly string[], env: Env): Promise<{ code: num
   try {
     return await runTool(full, TOOL_TIMEOUT_S, withUserBus(env));
   } catch (error) {
-    if (error instanceof SpawnFailed) {
+    if (error instanceof SpawnFailed && error.code === "ENOENT") {
       throw new Refused(`the agent display runs as a systemd user service, and systemctl isn't installed here; run it on a Linux with systemd`, "systemd_user_unavailable");
     }
+    if (error instanceof SpawnFailed) throw new Refused(`couldn't run ${linuxTools.systemctl}: ${spawnErrorText(full, error.errno)}`, "systemd_user_unavailable");
     if (error instanceof RunTimedOut) throw new Refused(`${systemctlLine(argv)} didn't answer within ${TOOL_TIMEOUT_S} s`, "agent_display_failed");
     throw error;
   }
@@ -382,6 +513,7 @@ async function waitForAgentEnv(env: Env): Promise<Env> {
 }
 
 export async function displayOn(size: string, speak: Speaker, env: Env = driverEnv()): Promise<Env> {
+  runtimeDir(env);
   const sway = onPath(linuxTools.sway, env);
   if (sway === undefined) throw new Refused("the agent display needs sway, which isn't installed here; install sway (sudo apt install sway), then run ardia computer display on", "agent_display_unavailable");
   let unit: string;
@@ -409,10 +541,12 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
 }
 
 export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
+  runtimeDir(env);
   const ready = readAgentEnv(env);
   if (ready !== undefined) return ready;
-  if (!existsSync(unitPath())) throw new Refused("the agent display is off; run ardia computer display on (or ardia computer setup) to start it", "agent_display_off");
-  await systemctlOk(["start", UNIT], env);
+  if (!existsSync(unitPath())) throw new Refused(OFF_MESSAGE, "agent_display_off");
+  const state = await unitState(env);
+  await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
   return waitForAgentEnv(env);
 }
 
@@ -428,14 +562,24 @@ export async function displayOff(env: Env = driverEnv()): Promise<boolean> {
   return installed;
 }
 
+function userName(env: Env): string | undefined {
+  if (env.USER || env.LOGNAME) return env.USER || env.LOGNAME;
+  try {
+    return userInfo().username;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function lingerOff(env: Env = driverEnv()): Promise<boolean> {
-  const user = env.USER ?? env.LOGNAME;
+  const user = userName(env);
   if (user === undefined) return false;
   const ran = await tool([linuxTools.loginctl, "show-user", user, "--property=Linger", "--value"], env);
   return ran !== undefined && ran.code === 0 && ran.stdout.trim() === "no";
 }
 
-export async function installGnomeHelper(script: string, env: Env, speak: Speaker): Promise<void> {
+export async function installGnomeHelper(env: Env, speak: Speaker): Promise<void> {
+  const script = checkLinuxHelper();
   let ran;
   try {
     ran = await runTool([linuxTools.bash, script], 60, env);

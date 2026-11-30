@@ -95,7 +95,7 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
   Neither needs Ardia, writes a file or prints to stderr, and both exit 0 (141, quietly, when the reader closes the
   pipe). `ardia --help` tells an agent to run `ardia --skill` unless an ardia skill is already in its context.
 - `ardia computer <cua-driver command> [args]`, `ardia computer setup [--no-grant] [--route …]`,
-  `ardia computer display on|off|status` (Linux) and `ardia computer mcp-config [--target …]` operate native apps on
+  `ardia computer display on|off|status|run` (Linux) and `ardia computer mcp-config [--target …]` operate native apps on
   macOS and Linux through the pinned cua-driver (see Computer use).
 - `ardia scripts new|test|install|uninstall|list` writes, tests and installs userscripts (see Userscripts).
 - `ardia config path|init|get|set|unset|list|edit|check` reads, writes and checks `config.json` (see
@@ -2679,16 +2679,21 @@ is ardia's (path and CDHash match the record) and older than the pin, it stops t
 
 There is no TCC on Linux, so there's no `CuaDriver.app`, no `/Applications` copy, no codesign, no LaunchServices and
 no permission step. The pinned asset is `cua-driver-rs-<V>-linux-x86_64.tar.gz` (`pins.linux` in `driver.ts`: its
-sha256 and the sha256 of the `cua-driver` binary inside). It's fetched and extracted under the same rules as the Mac's
-(https only, digest checked before extracting, no links, special files or entries outside its folder) into
-`$ARDIA_CLI_HOME/cua-driver/<V>/linux/`, staged in a `.driver-*` folder and renamed into place. Only `cua-driver`,
-`cua-cursor-theme`, `wayland-helper/` (cua's GNOME helper), `LICENSE` and `THIRD_PARTY_NOTICES.md` are kept: the
-binary doesn't load `libcua_driver_sdk.so`, and the Node addon and header are for embedding. The binary's sha256 is
-checked at install, and a stamp (`.verified.json`: device, inode, size, mtime and ctime of the verified file) is
-written beside it; every run compares the stamp with a `stat` and re-hashes the 58 MB binary only when they differ.
-A binary that then doesn't match is refused (`driver_unverified`, never run), with a line saying `ardia computer
-setup` fetches it again; setup and refresh do that. `refresh` does nothing before setup, and reinstalls when the
-pinned version's copy is missing or doesn't verify.
+sha256, the sha256 of the `cua-driver` binary inside, and the sha256 of each GNOME helper file ardia keeps). Downloads
+(here and on macOS) are https only, give up after 10 minutes in all or past 256 MB, and are checked against the pinned
+digest before anything is extracted, with no links, special files or entries outside the archive's folder. The driver
+goes to `$ARDIA_CLI_HOME/cua-driver/<V>/linux/`, staged in a `.driver-*` folder and renamed into place. Only
+`cua-driver`, `cua-cursor-theme`, `wayland-helper/install.sh`, `wayland-helper/winrects@cua/{metadata.json,extension.js}`,
+`LICENSE` and `THIRD_PARTY_NOTICES.md` are kept: the binary doesn't load `libcua_driver_sdk.so`, and the Node addon
+and header are for embedding. The binary's and the helper's digests are checked at install; a stamp
+(`.verified.json`: device, inode, size, mtime and ctime of the verified binary) is written beside it, and every run
+compares it with a `stat` and re-hashes the 58 MB binary only when they differ. The stamp is a cache hint, not a
+security boundary: on Linux the folder is the user's own, and whatever can write there can already replace `ardia`
+itself or `~/.bashrc`, with no TCC-holding app to protect. A binary that doesn't match is refused (`driver_unverified`,
+never run); one that lost its execute bit is refused with `driver_not_executable` and a fix line. `setup` fetches a
+mismatched copy again and restores the execute bit after checking the hash; `refresh` does nothing before setup, and
+reinstalls when the pinned version's copy is missing or doesn't verify. The helper's files are checked again right
+before `install.sh` runs.
 
 `setup` downloads the driver, links the `cua-driver` shim, turns cua's telemetry off, picks a route and records it in
 `$ARDIA_CLI_HOME/cua-driver/linux-route.json`:
@@ -2696,56 +2701,82 @@ pinned version's copy is missing or doesn't verify.
 - an X11 session: `desktop`, with the environment as it is;
 - Wayland on a wlroots compositor (sway, labwc, Hyprland, river, wayfire, niri, read from `XDG_CURRENT_DESKTOP` or
   their sockets): `desktop`, with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (the driver's Wayland backend is opt-in);
-- GNOME 45 to 49 on Wayland (`gnome-shell --version`): `desktop`, plus cua's `wayland-helper/install.sh`, which installs
-  and enables the `winrects@cua` GNOME Shell extension; setup then says to log out and in once;
+- GNOME 45 to 49 on Wayland (`gnome-shell --version`): `desktop`, plus cua's verified `wayland-helper/install.sh`,
+  which installs and enables the `winrects@cua` GNOME Shell extension; setup then says to log out and in once;
 - GNOME 50 and later (cua's helper stops at 49 and upstream refuses newer shells after crashes, so ardia never installs
   it there), KDE Plasma, any other Wayland desktop, or no graphical session: `agent-display`.
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
-session), it reads `systemctl --user show-environment`, which holds the graphical session's. `setup --route
-desktop|agent-display` overrides it (a forced `desktop` on a Wayland desktop ardia doesn't know turns the Wayland
-backend on and is recorded as `wayland`). Every passthrough command, the service it starts and the `mcp`/`serve` exec
-run with the route's environment: the desktop's (from show-environment when ours has no display), or the agent
-display's sockets in place of the desktop's, both with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Wayland and with
-`XDG_RUNTIME_DIR` and the user bus filled in when missing. `QUIET_ENV` is kept. Setup ends with the route and
+session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
+that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
+evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
+`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`). Only
+`setup` picks a route. Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
+route's environment: the desktop's (from show-environment when ours has no display), or the agent display's sockets
+in place of the desktop's, both with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Wayland and with `XDG_RUNTIME_DIR` and the
+user bus filled in when missing. `QUIET_ENV` is kept. Setup ends with the route and
 `next: ardia computer call list_windows '{}'`. Running it again changes nothing that's already right.
+
+ardia keeps its per-user state in the user manager's runtime dir, `/run/user/<uid>`, which must be a directory the
+user owns with mode 0700; `$XDG_RUNTIME_DIR` is used instead only when it passes the same check, and otherwise the
+command fails with `runtime_dir_unsafe`. Everything that starts, stops or switches the driver's service or the agent
+display (setup, `display on|off|run`, refresh, a `call` that may start the service, `mcp` and `serve`) holds an
+`flock` on `/run/user/<uid>/ardia-cua-driver.lock`, which dies with its holder; one that waits over 120 s fails with
+`lifecycle_busy`.
 
 The agent display is a headless sway session (`WLR_BACKENDS=headless`, pixman, no input devices, XWayland on) that
 ardia runs as the systemd user service `ardia-agent-display.service` (`~/.config/systemd/user/`), with its config in
-`$ARDIA_CLI_HOME/cua-driver/agent-display/sway.conf`. Its config's `exec` writes `WAYLAND_DISPLAY`, `SWAYSOCK`,
-`DISPLAY`, `XDG_CURRENT_DESKTOP` and `XDG_SESSION_TYPE` to `$XDG_RUNTIME_DIR/ardia-agent-display.env` (written then
-renamed; the unit removes it before start and after stop), since sway picks its own socket name. Apps started with
-that environment (`env $(cat $XDG_RUNTIME_DIR/ardia-agent-display.env) gnome-calculator`) open there.
-`ardia computer display`:
+`$ARDIA_CLI_HOME/cua-driver/agent-display/sway.conf`. The unit runs sway by its absolute path (never through a
+relative `PATH` entry). Its config's `exec` writes `WAYLAND_DISPLAY`, `SWAYSOCK`, `DISPLAY`, `XDG_CURRENT_DESKTOP` and
+`XDG_SESSION_TYPE` to `/run/user/<uid>/ardia-agent-display.env` (written then renamed; the unit removes it before
+start and after stop), since sway picks its own socket name. ardia reads that file with `O_NOFOLLOW`, only as a
+regular file the user owns and under 16 KB, and only with those five keys and their exact shapes (`wayland-N`, a
+`sway-ipc.*.sock` in the runtime dir, `:N`, `sway`, `wayland`); the display counts as up only when `WAYLAND_DISPLAY`
+names a socket the user owns in the runtime dir. `ardia computer display`:
 
 - `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
   `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
-  never runs sudo. It needs a user manager, else `systemd_user_unavailable`. It writes the config and unit,
-  runs `daemon-reload` and `enable`, starts (or restarts, when either file changed) the service, waits up to 10 s for
-  the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the route at it;
-- `off` runs `disable --now`, removes the unit and config, stops the driver's service when it ran on that display, and
-  records the route detection picks;
+  never runs sudo. It needs a user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
+  program doesn't exist; any other startup error is reported as it is). It writes the config and unit, runs
+  `daemon-reload` and `enable`, starts (or restarts, when either file changed) the service, waits up to 10 s for the
+  environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the route at it;
+- `off` stops the driver's service when ardia identified it on that display (through the verified driver), runs
+  `disable --now` and removes the unit and config. It never switches automation to the real desktop: the route stays
+  `agent-display`, so commands that need a display fail with `agent_display_off` and a line naming both
+  `ardia computer display on` and `ardia computer setup --route desktop`;
 - `status` prints the route, the service's state, the size, the sockets and whether the driver's service listens, and
-  suggests `loginctl enable-linger $USER` when lingering is off (ardia doesn't run it).
+  suggests `loginctl enable-linger $USER` when lingering is off (ardia doesn't run it);
+- `run <program> [args]` (`ardia computer display run gnome-calculator`) execs the program directly (no shell, found on `PATH`) with the same checked environment
+  the driver gets, starting the display when its unit is installed, and fails with `agent_display_off` when it isn't
+  or `program_not_found`. Single-instance D-Bus apps (gnome-calculator, gnome-text-editor) hand a new launch to an
+  instance already running on the real desktop, so close that one first or pass the app's own new-instance flag.
 
-`setup` on the agent-display route runs `display on` itself. When the display has gone (a reboot without lingering),
-the next daemon command (`call`, `mcp`, `serve`, `permissions`) starts the service again; with the unit removed it
-fails with `agent_display_off`. On macOS `display` exits 1 with `unsupported_platform` and says it's Linux only.
+`setup` on the agent-display route runs `display on` itself. When the display is down or its environment file is
+missing, invalid or stale, the next command that needs it (`call`, `mcp`, `serve`, `permissions`) runs one `systemctl
+--user restart` (or `start`) and waits up to 10 s, then fails with `agent_display_timeout`; it doesn't keep retrying.
+`call --socket …` and `--help` don't need a display or setup. On macOS `display` exits 1 with `unsupported_platform`
+and says it's Linux only.
 
 `call` starts the background service itself when nothing listens on `~/.cache/cua-driver/cua-driver.sock`: `cua-driver
 serve --socket <that>` in its own session, detached, with its output in `$ARDIA_CLI_HOME/cua-driver/daemon.log`, and
-the same argument check first as on macOS. A running service whose binary (`/proc/<pid>/exe`) or display environment
-(`WAYLAND_DISPLAY`, `DISPLAY`, `SWAYSOCK`, `CUA_DRIVER_RS_ENABLE_WAYLAND`, read from `/proc/<pid>/environ`) isn't the
-route's is stopped (`cua-driver stop`) and started again; setup, `display on` and refresh do the same. `mcp` on Linux
-owns its runtime and needs no service. `permissions` still goes to the driver. Clicks on the agent display need
-`delivery_mode: "foreground"` (background input is refused there, and nobody else uses that display), and 0.38 mints
-no element tokens on Wayland (`accessibility_window_identity_unproven`), so actions there are by pixel.
+the same argument check first as on macOS; a start that fails, times out or is interrupted kills the process it
+spawned. A service already listening is used only on a positive match: its peer credentials (`SO_PEERCRED`) give a
+pid owned by the user (checked again against `/proc/<pid>`), `/proc/<pid>/exe` is the verified binary, and its
+display environment (`WAYLAND_DISPLAY`, `DISPLAY`, `SWAYSOCK`, `CUA_DRIVER_RS_ENABLE_WAYLAND`, from
+`/proc/<pid>/environ`) is the route's. A service that doesn't match is stopped with `cua-driver stop --expected-pid
+<pid>`, so ardia never stops one it didn't identify, and started again; one ardia can't identify, or that doesn't
+stop, fails with `daemon_mismatch`. `mcp` and `serve` are checked the same way before the handover; setup, `display
+on` and refresh do it too. `permissions` still goes to the driver. Clicks on the agent display need `delivery_mode:
+"foreground"` (background input is refused there, and nobody else uses that display), and 0.38 mints no element
+tokens on Wayland (`accessibility_window_identity_unproven`), so actions there are by pixel.
 
 The Linux failures add `agent_display_unavailable` (no sway), `agent_display_off`, `agent_display_failed` (a
 `systemctl --user` step failed), `agent_display_timeout`, `systemd_user_unavailable`, `desktop_not_found` (`--route
-desktop` with no session) and `gnome_helper_failed`. Every `ardia computer` run that knows its route sends it as
+desktop` with no session), `gnome_helper_failed`, `daemon_mismatch`, `runtime_dir_unsafe`, `lifecycle_busy`,
+`driver_not_executable` and `program_not_found`. Every `ardia computer` run that knows its route sends it as
 `computer_route` on `cli_command`: `x11`, `wlroots`, `gnome_helper`, `wayland` or `agent_display`, nothing else. Watch:
-the share of Linux `computer` runs per route, and `agent_display_*` and `systemd_user_unavailable` failures.
+the share of Linux `computer` runs per route, and `agent_display_*`, `daemon_mismatch` and `systemd_user_unavailable`
+failures.
 
 ### Its skill
 
