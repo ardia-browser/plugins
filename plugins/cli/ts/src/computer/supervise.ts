@@ -76,7 +76,7 @@ function signalNumber(signal: NodeJS.Signals): number {
   return (constants.signals as Record<string, number | undefined>)[signal] ?? 1;
 }
 
-export function supervise(binary: string, argv: readonly string[], env: Record<string, string>): Promise<Supervised> {
+export function supervise(binary: string, argv: readonly string[], env: Record<string, string>, onSpawn?: (pid: number) => void): Promise<Supervised> {
   return new Promise((resolve) => {
     const stderrTail = new Tail();
     let stdoutClosed = false;
@@ -87,6 +87,7 @@ export function supervise(binary: string, argv: readonly string[], env: Record<s
     let settled = false;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     const child = spawn(binary, argv.slice(1), { argv0: argv[0], env, stdio: ["inherit", "pipe", "pipe"] });
+    if (onSpawn !== undefined && child.pid !== undefined) onSpawn(child.pid);
     const relay = (signal: NodeJS.Signals) => {
       stopped = true;
       try {

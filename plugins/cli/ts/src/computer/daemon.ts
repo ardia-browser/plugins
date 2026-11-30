@@ -18,7 +18,7 @@ export const daemonTiming = { startTimeoutMs: 15_000, stopTimeoutMs: 5_000 };
 export class DaemonFailure extends Error {
   constructor(
     message: string,
-    readonly code: "daemon_start_failed" | "daemon_timeout",
+    readonly code: "daemon_start_failed" | "daemon_timeout" | "daemon_mismatch",
   ) {
     super(message);
   }
@@ -93,21 +93,34 @@ export async function startDaemon(app: string, signal?: AbortSignal): Promise<vo
   throw new DaemonFailure(`Cua Driver's background service didn't start within ${Math.ceil(daemonTiming.startTimeoutMs / 1000)} s`, "daemon_timeout");
 }
 
-export function serviceAnswers(socket: string = defaultSocket()): boolean {
+export type Probe = { state: "absent" } | { state: "present" } | { state: "ambiguous"; why: string };
+
+export function probeService(socket: string = defaultSocket(), waitMs: number = CONNECT_TIMEOUT_MS): Probe {
   let dir: number;
   try {
     dir = openSync(dirname(socket), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? { state: "absent" } : { state: "ambiguous", why: code ?? String(error) };
   }
   try {
-    closeSync(connectAt(dir, basename(socket), CONNECT_TIMEOUT_MS));
-    return true;
-  } catch {
-    return false;
+    closeSync(connectAt(dir, basename(socket), waitMs));
+    return { state: "present" };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ECONNREFUSED") return { state: "absent" };
+    return { state: "ambiguous", why: code === "ETIMEDOUT" || code === "EAGAIN" ? `it didn't accept a connection within ${waitMs} ms` : (code ?? String(error)) };
   } finally {
     closeSync(dir);
   }
+}
+
+export function serviceAnswers(socket: string = defaultSocket()): boolean {
+  return probeService(socket).state === "present";
+}
+
+export function unreachable(why: string): Refused {
+  return new Refused(`something is on ${defaultSocket()} that ardia can't reach (${why}), so ardia won't start a service over it; check that path and run the command again`, "daemon_unreachable");
 }
 
 export function daemonLog(): string {
@@ -123,7 +136,125 @@ function lastLogLine(path: string): string {
   }
 }
 
-export async function startLinuxDaemon(binary: string, env: Record<string, string>, signal?: AbortSignal): Promise<void> {
+export const DAEMON_ENV_KEYS = ["DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK"];
+
+export type DaemonIdentity = { pid: number; uid: number; exe: string | undefined; env: Record<string, string> | undefined };
+
+const S_IFMT = 0o170000;
+const S_IFSOCK = 0o140000;
+const REAP_TIMEOUT_MS = 2000;
+const ANCESTRY_DEPTH = 32;
+
+function procEnv(pid: number): Record<string, string> | undefined {
+  try {
+    const env: Record<string, string> = {};
+    for (const entry of readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")) {
+      const at = entry.indexOf("=");
+      if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    return env;
+  } catch {
+    return undefined;
+  }
+}
+
+function procParent(pid: number): number | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const parent = Number.parseInt(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] ?? "", 10);
+    return Number.isInteger(parent) ? parent : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function identifyDaemon(socket: string): DaemonIdentity | undefined {
+  let dir: number;
+  try {
+    dir = openSync(dirname(socket), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  } catch {
+    return undefined;
+  }
+  let pid: number;
+  let owner: number;
+  try {
+    const name = basename(socket);
+    const info = socketInfoAt(dir, name);
+    if ((info.mode & S_IFMT) !== S_IFSOCK) return undefined;
+    const fd = connectAt(dir, name, CONNECT_TIMEOUT_MS);
+    try {
+      pid = peerPid(fd);
+      owner = peerUid(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(dir);
+  }
+  let procOwner: number;
+  try {
+    procOwner = statSync(`/proc/${pid}`).uid;
+  } catch {
+    procOwner = owner;
+  }
+  if (procOwner !== owner) return undefined;
+  let exe: string | undefined;
+  try {
+    exe = readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    exe = undefined;
+  }
+  return { pid, uid: owner, exe, env: procEnv(pid) };
+}
+
+export const daemonTools: { identify: (socket: string) => DaemonIdentity | undefined; parentOf: (pid: number) => number | undefined } = {
+  identify: identifyDaemon,
+  parentOf: procParent,
+};
+
+export function descendsFrom(pid: number, ancestor: number): boolean {
+  let current: number | undefined = pid;
+  for (let step = 0; step < ANCESTRY_DEPTH && current !== undefined && current > 1; step += 1) {
+    if (current === ancestor) return true;
+    current = daemonTools.parentOf(current);
+  }
+  return false;
+}
+
+function realOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+export function ownedBy(found: DaemonIdentity, binary: string): boolean {
+  return found.uid === uid() && found.exe !== undefined && found.exe === realOr(binary);
+}
+
+export function waylandSocketOf(env: Record<string, string>): string | undefined {
+  const name = env.WAYLAND_DISPLAY;
+  if (name === undefined || name === "") return undefined;
+  if (name.startsWith("/")) return name;
+  return env.XDG_RUNTIME_DIR === undefined ? name : join(env.XDG_RUNTIME_DIR, name);
+}
+
+export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
+  if (!ownedBy(found, binary) || found.env === undefined) return false;
+  const theirs = found.env;
+  if (waylandSocketOf(theirs) !== waylandSocketOf(env) || (theirs.WAYLAND_DISPLAY === undefined) !== (env.WAYLAND_DISPLAY === undefined)) return false;
+  return DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key]);
+}
+
+async function reaped(isGone: () => boolean): Promise<void> {
+  const deadline = performance.now() + REAP_TIMEOUT_MS;
+  while (!isGone() && performance.now() < deadline) await pause(20, undefined);
+}
+
+export async function startLinuxDaemon(binary: string, env: Record<string, string>, signal?: AbortSignal): Promise<DaemonIdentity> {
   if (signal?.aborted) throw new Stopped();
   const log = daemonLog();
   mkdirSync(dirname(log), { recursive: true });
@@ -140,8 +271,8 @@ export async function startLinuxDaemon(binary: string, env: Record<string, strin
   } finally {
     closeSync(fd);
   }
-  const abandon = () => {
-    if (exited !== undefined || child.pid === undefined) return;
+  const abandon = async () => {
+    if (exited !== undefined || failed !== undefined || child.pid === undefined) return;
     try {
       process.kill(-child.pid, "SIGKILL");
     } catch {
@@ -149,129 +280,77 @@ export async function startLinuxDaemon(binary: string, env: Record<string, strin
         child.kill("SIGKILL");
       } catch {}
     }
+    await reaped(() => exited !== undefined);
   };
-  const deadline = performance.now() + daemonTiming.startTimeoutMs;
   try {
-    while (performance.now() < deadline) {
-      if (signal?.aborted) throw new Stopped();
-      if (failed !== undefined) throw new DaemonFailure(`couldn't start ${binary} serve: ${failed.message}`, "daemon_start_failed");
-      if (exited !== undefined) {
-        const why = lastLogLine(log);
-        throw new DaemonFailure(`cua-driver serve exited (${exited})${why === "" ? "" : `: ${why}`}`, "daemon_start_failed");
-      }
-      if (serviceAnswers()) return;
-      await pause(POLL_MS, signal);
-    }
-    if (signal?.aborted) throw new Stopped();
-    throw new DaemonFailure(`Cua Driver's background service didn't start within ${Math.ceil(daemonTiming.startTimeoutMs / 1000)} s (its log: ${log})`, "daemon_timeout");
+    return await readyChild(child, binary, env, log, () => (failed === undefined ? undefined : `couldn't start ${binary} serve: ${failed.message}`), () => exited, signal);
   } catch (error) {
-    abandon();
+    await abandon();
     throw error;
   }
 }
 
-export const DAEMON_ENV_KEYS = ["WAYLAND_DISPLAY", "DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK"];
-
-export type DaemonIdentity = { pid: number; uid: number; exe: string | undefined; env: Record<string, string> | undefined };
-
-const S_IFMT = 0o170000;
-const S_IFSOCK = 0o140000;
-
-function procEnv(pid: number): Record<string, string> | undefined {
-  try {
-    const env: Record<string, string> = {};
-    for (const entry of readFileSync(`/proc/${pid}/environ`, "latin1").split("\0")) {
-      const at = entry.indexOf("=");
-      if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+export async function readyChild(
+  child: { pid?: number | undefined },
+  binary: string,
+  env: Record<string, string>,
+  log: string | undefined,
+  spawnFailure: () => string | undefined,
+  exitStatus: () => number | undefined,
+  signal?: AbortSignal,
+): Promise<DaemonIdentity> {
+  const deadline = performance.now() + daemonTiming.startTimeoutMs;
+  while (performance.now() < deadline) {
+    if (signal?.aborted) throw new Stopped();
+    const failure = spawnFailure();
+    if (failure !== undefined) throw new DaemonFailure(failure, "daemon_start_failed");
+    const status = exitStatus();
+    if (status !== undefined) {
+      const why = log === undefined ? "" : lastLogLine(log);
+      throw new DaemonFailure(`cua-driver serve exited (${status})${why === "" ? "" : `: ${why}`}`, "daemon_start_failed");
     }
-    return env;
-  } catch {
-    return undefined;
-  }
-}
-
-function identifyDaemon(socket: string): DaemonIdentity | undefined {
-  let dir: number;
-  try {
-    dir = openSync(dirname(socket), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
-  } catch {
-    return undefined;
-  }
-  let pid: number;
-  let uid: number;
-  try {
-    const name = basename(socket);
-    const info = socketInfoAt(dir, name);
-    if ((info.mode & S_IFMT) !== S_IFSOCK) return undefined;
-    const fd = connectAt(dir, name, CONNECT_TIMEOUT_MS);
-    try {
-      pid = peerPid(fd);
-      uid = peerUid(fd);
-    } finally {
-      closeSync(fd);
+    if (probeService().state === "present") {
+      const found = daemonTools.identify(defaultSocket());
+      if (found !== undefined && child.pid !== undefined && descendsFrom(found.pid, child.pid)) {
+        if (daemonMatches(found, binary, env)) return found;
+        throw new DaemonFailure(`the service that started on ${defaultSocket()} (pid ${found.pid}) doesn't serve this route's display`, "daemon_mismatch");
+      }
     }
-  } catch {
-    return undefined;
-  } finally {
-    closeSync(dir);
+    await pause(POLL_MS, signal);
   }
-  let owner: number;
-  try {
-    owner = statSync(`/proc/${pid}`).uid;
-  } catch {
-    owner = uid;
-  }
-  if (owner !== uid) return undefined;
-  let exe: string | undefined;
-  try {
-    exe = readlinkSync(`/proc/${pid}/exe`);
-  } catch {
-    exe = undefined;
-  }
-  return { pid, uid, exe, env: procEnv(pid) };
-}
-
-export const daemonTools: { identify: (socket: string) => DaemonIdentity | undefined } = { identify: identifyDaemon };
-
-function realOr(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
-  if (found.uid !== uid() || found.exe === undefined || found.env === undefined) return false;
-  if (found.exe !== realOr(binary)) return false;
-  return DAEMON_ENV_KEYS.every((key) => (found.env as Record<string, string>)[key] === env[key]);
+  if (signal?.aborted) throw new Stopped();
+  throw new DaemonFailure(`Cua Driver's background service didn't start within ${Math.ceil(daemonTiming.startTimeoutMs / 1000)} s${log === undefined ? "" : ` (its log: ${log})`}`, "daemon_timeout");
 }
 
 export async function stopIdentified(binary: string, env: Record<string, string>, pid: number): Promise<boolean> {
+  let stopped;
   try {
-    await runTool([binary, "stop", "--expected-pid", String(pid), "--socket", defaultSocket()], STATUS_TIMEOUT_S, env);
+    stopped = await runTool([binary, "stop", "--expected-pid", String(pid), "--socket", defaultSocket()], STATUS_TIMEOUT_S, env);
   } catch {
     return false;
   }
+  if (stopped.code !== 0) return false;
   const deadline = performance.now() + daemonTiming.stopTimeoutMs;
   while (performance.now() < deadline) {
-    if (!serviceAnswers()) return true;
+    if (probeService().state === "absent") return true;
     await pause(POLL_MS, undefined);
   }
   return false;
 }
 
-export type Settled = "none" | "kept" | "stopped";
+export type Settled = { outcome: "none" | "stopped" } | { outcome: "kept"; found: DaemonIdentity };
 
-export async function settleLinuxDaemon(binary: string, env: Record<string, string>, keep: (found: DaemonIdentity) => boolean = (found) => daemonMatches(found, binary, env)): Promise<Settled> {
-  if (!serviceAnswers()) return "none";
+export async function settleLinuxDaemon(binary: string, env: Record<string, string>): Promise<Settled> {
+  const probe = probeService();
+  if (probe.state === "absent") return { outcome: "none" };
+  if (probe.state === "ambiguous") throw unreachable(probe.why);
   const found = daemonTools.identify(defaultSocket());
   if (found === undefined) {
     throw new Refused(`a cua-driver service ardia can't identify is listening on ${defaultSocket()}, so ardia won't use or stop it; stop it yourself and run the command again`, "daemon_mismatch");
   }
-  if (keep(found)) return "kept";
+  if (daemonMatches(found, binary, env)) return { outcome: "kept", found };
   if (found.uid !== uid()) throw new Refused(`another user's process (pid ${found.pid}) is listening on ${defaultSocket()}`, "daemon_mismatch");
-  if (await stopIdentified(binary, env, found.pid)) return "stopped";
+  if (await stopIdentified(binary, env, found.pid)) return { outcome: "stopped" };
   throw new Refused(`the cua-driver service on ${defaultSocket()} (pid ${found.pid}) doesn't match this route and didn't stop; stop it (kill ${found.pid}) and run the command again`, "daemon_mismatch");
 }
 

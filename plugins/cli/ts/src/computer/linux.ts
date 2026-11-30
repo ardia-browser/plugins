@@ -1,7 +1,9 @@
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
+import { probeService } from "./daemon.ts";
 import { join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { spawnErrorText } from "../pyerr.ts";
@@ -35,6 +37,8 @@ const AGENT_VALUES: Record<string, (value: string, runtime: string) => boolean> 
   XDG_SESSION_TYPE: (value) => value === "wayland",
 };
 const ENV_FILE_LIMIT = 16 * 1024;
+const OPTIONAL_AGENT_KEYS = ["DISPLAY", "SWAYSOCK"];
+const WAYLAND_PROBE_MS = 200;
 const OFF_MESSAGE = "the agent display is off; run ardia computer display on to start it, or ardia computer setup --route desktop to drive your own desktop";
 const LOCK_FILE = "ardia-cua-driver.lock";
 const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, e: 27, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "'": 39, '"': 34, "?": 63 };
@@ -275,8 +279,58 @@ function writeAtomically(path: string, text: string, mode = 0o644): boolean {
   return true;
 }
 
+type RouteState = Record<string, unknown>;
+
+function readState(): RouteState {
+  try {
+    const data = JSON.parse(readFileSync(routePath(), "utf8")) as unknown;
+    return typeof data === "object" && data !== null && !Array.isArray(data) ? (data as RouteState) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeState(state: RouteState): void {
+  writeAtomically(routePath(), `${JSON.stringify(state, null, 2)}\n`, 0o600);
+}
+
 export function saveRoute(route: Route): void {
-  writeAtomically(routePath(), `${JSON.stringify({ route: route.route, kind: route.kind, why: route.why, chosen: route.chosen }, null, 2)}\n`, 0o600);
+  writeState({ ...readState(), route: route.route, kind: route.kind, why: route.why, chosen: route.chosen });
+}
+
+export type DaemonRecord = { pid: number; exe: string; socket: string; wayland: string | null };
+
+export function recordDaemon(record: DaemonRecord | undefined): void {
+  const state = readState();
+  if (record === undefined) delete state.daemon;
+  else state.daemon = record;
+  writeState(state);
+}
+
+export function recordedDaemon(): DaemonRecord | undefined {
+  const found = readState().daemon as Record<string, unknown> | undefined;
+  if (typeof found !== "object" || found === null || typeof found.pid !== "number" || typeof found.exe !== "string" || typeof found.socket !== "string") return undefined;
+  return { pid: found.pid, exe: found.exe, socket: found.socket, wayland: typeof found.wayland === "string" ? found.wayland : null };
+}
+
+function displayHash(): string | undefined {
+  try {
+    return createHash("sha256").update(readFileSync(swayConfigPath())).update("\0").update(readFileSync(unitPath())).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+function recordStartedDisplay(): void {
+  writeState({ ...readState(), display: displayHash() ?? null });
+}
+
+function forgetDisplay(): void {
+  const state = readState();
+  if (!("display" in state) && !("daemon" in state)) return;
+  delete state.display;
+  delete state.daemon;
+  writeState(state);
 }
 
 export function unitPath(): string {
@@ -287,20 +341,42 @@ export function swayConfigPath(): string {
   return join(cuaHome(), "agent-display", "sway.conf");
 }
 
-export async function withLifecycleLock<T>(work: () => Promise<T>, env: Env = driverEnv()): Promise<T> {
+export type LifecycleLock = { share: () => Promise<void>; release: () => void };
+
+async function acquire(fd: number, exclusive: boolean, path: string): Promise<void> {
+  const deadline = performance.now() + displayTiming.lockTimeoutMs;
+  while (!flock(fd, exclusive, false)) {
+    if (performance.now() >= deadline) {
+      throw new Refused(`another ardia computer command is starting, stopping or switching Cua Driver's service (waited ${Math.ceil(displayTiming.lockTimeoutMs / 1000)} s for ${path})`, "lifecycle_busy");
+    }
+    await pause(50);
+  }
+}
+
+export async function takeLifecycleLock(exclusive: boolean, env: Env = driverEnv()): Promise<LifecycleLock> {
   const path = join(runtimeDir(env), LOCK_FILE);
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  let open = true;
+  const release = () => {
+    if (!open) return;
+    open = false;
+    closeSync(fd);
+  };
   try {
-    const deadline = performance.now() + displayTiming.lockTimeoutMs;
-    while (!flock(fd, true, false)) {
-      if (performance.now() >= deadline) {
-        throw new Refused(`another ardia computer command is starting, stopping or switching Cua Driver's service (waited ${Math.ceil(displayTiming.lockTimeoutMs / 1000)} s for ${path})`, "lifecycle_busy");
-      }
-      await pause(50);
-    }
+    await acquire(fd, exclusive, path);
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return { share: () => acquire(fd, false, path), release };
+}
+
+export async function withLifecycleLock<T>(work: () => Promise<T>, env: Env = driverEnv()): Promise<T> {
+  const lock = await takeLifecycleLock(true, env);
+  try {
     return await work();
   } finally {
-    closeSync(fd);
+    lock.release();
   }
 }
 
@@ -309,8 +385,14 @@ export function envFilePath(env: Env = driverEnv()): string {
 }
 
 export function swayConfig(size: string): string {
-  const keys = AGENT_KEYS.map((key) => `${key}=%s`).join("\\n");
-  const printed = `printf "${keys}\\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" "$DISPLAY" sway wayland > "$XDG_RUNTIME_DIR/${ENV_FILE}.new" && mv -f "$XDG_RUNTIME_DIR/${ENV_FILE}.new" "$XDG_RUNTIME_DIR/${ENV_FILE}"`;
+  const file = `"$XDG_RUNTIME_DIR/${ENV_FILE}`;
+  const optional = (key: string) => `(test -z "$${key}" || printf "${key}=%s\\n" "$${key}" >> ${file}.new")`;
+  const printed = [
+    `printf "WAYLAND_DISPLAY=%s\\nXDG_CURRENT_DESKTOP=sway\\nXDG_SESSION_TYPE=wayland\\n" "$WAYLAND_DISPLAY" > ${file}.new"`,
+    optional("SWAYSOCK"),
+    optional("DISPLAY"),
+    `mv -f ${file}.new" ${file}"`,
+  ].join(" && ");
   return `output HEADLESS-1 resolution ${size} position 0 0 scale 1
 xwayland enable
 focus_follows_mouse no
@@ -405,7 +487,9 @@ export function parseAgentEnv(text: string, runtime: string): Env | undefined {
     const key = line.slice(0, at);
     const value = line.slice(at + 1);
     const valid = Object.hasOwn(AGENT_VALUES, key) ? AGENT_VALUES[key] : undefined;
-    if (valid === undefined || Object.hasOwn(out, key) || !valid(value, runtime)) return undefined;
+    if (valid === undefined || Object.hasOwn(out, key)) return undefined;
+    if (value === "" && OPTIONAL_AGENT_KEYS.includes(key)) continue;
+    if (!valid(value, runtime)) return undefined;
     out[key] = value;
   }
   return out.WAYLAND_DISPLAY === undefined ? undefined : out;
@@ -425,14 +509,17 @@ export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
   if (runtime === undefined) return undefined;
   const text = readPrivateFile(join(runtime, ENV_FILE));
   const found = text === undefined ? undefined : parseAgentEnv(text, runtime);
-  if (found === undefined || !ownSocket(join(runtime, found.WAYLAND_DISPLAY as string))) return undefined;
+  if (found === undefined) return undefined;
+  const socket = join(runtime, found.WAYLAND_DISPLAY as string);
+  if (!ownSocket(socket) || probeService(socket, WAYLAND_PROBE_MS).state !== "present") return undefined;
   return found;
 }
 
-export function agentDisplayEnv(env: Env, agent: Env): Env {
+export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefined): Env {
   const out = withUserBus(env);
   for (const key of DESKTOP_ONLY_KEYS) delete out[key];
   Object.assign(out, agent);
+  if (runtime !== undefined) out.XDG_RUNTIME_DIR = runtime;
   out.CUA_DRIVER_RS_ENABLE_WAYLAND = "1";
   return out;
 }
@@ -528,16 +615,17 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   await systemctlOk(["daemon-reload"], env);
   await systemctlOk(["enable", UNIT], env);
   const state = await unitState(env);
-  const running = state?.active === "active" && readAgentEnv(env) !== undefined;
-  if (configChanged || unitChanged || !running) {
+  const snapshot = state?.active === "active" ? readAgentEnv(env) : undefined;
+  const startedWith = readState().display;
+  if (configChanged || unitChanged || snapshot === undefined || startedWith !== displayHash()) {
     await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
     const agent = await waitForAgentEnv(env);
+    recordStartedDisplay();
     speak(`started ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
     return agent;
   }
-  const agent = readAgentEnv(env) as Env;
-  speak(`current ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
-  return agent;
+  speak(`current ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${snapshot.WAYLAND_DISPLAY})`);
+  return snapshot;
 }
 
 export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
@@ -547,7 +635,9 @@ export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
   if (!existsSync(unitPath())) throw new Refused(OFF_MESSAGE, "agent_display_off");
   const state = await unitState(env);
   await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
-  return waitForAgentEnv(env);
+  const agent = await waitForAgentEnv(env);
+  recordStartedDisplay();
+  return agent;
 }
 
 export async function displayOff(env: Env = driverEnv()): Promise<boolean> {
@@ -558,6 +648,7 @@ export async function displayOff(env: Env = driverEnv()): Promise<boolean> {
   }
   rmSync(unitPath(), { force: true });
   rmSync(dirname(swayConfigPath()), { recursive: true, force: true });
+  forgetDisplay();
   if (installed) await systemctlOk(["daemon-reload"], env);
   return installed;
 }
@@ -596,5 +687,5 @@ export async function installGnomeHelper(env: Env, speak: Speaker): Promise<void
 export async function routeEnv(route: Route, needsDisplay: boolean, env: Env = driverEnv()): Promise<Env> {
   if (route.route === "desktop") return desktopEnv(await desktopSession(env), route.kind);
   const agent = needsDisplay ? await startAgentDisplay(env) : readAgentEnv(env);
-  return agentDisplayEnv(env, agent ?? {});
+  return agentDisplayEnv(env, agent ?? {}, needsDisplay ? runtimeDir(env) : privateRuntimeDir(env));
 }

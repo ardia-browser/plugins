@@ -505,7 +505,8 @@ export function checkLinuxDriver(repair = false): string {
 
 export async function ensureLinuxDriver(speak: Speaker, repair: boolean): Promise<{ binary: string; installed: boolean }> {
   const folder = linuxHome();
-  if (lexists(folder)) {
+  const replacing = lexists(folder);
+  if (replacing) {
     try {
       const binary = checkLinuxDriver(repair);
       if (repair) checkHelperIn(folder);
@@ -513,7 +514,6 @@ export async function ensureLinuxDriver(speak: Speaker, repair: boolean): Promis
     } catch (error) {
       if (!repair || !(error instanceof Refused)) throw error;
       speak(`ardia computer: the cached cua-driver failed verification (${error.message}); fetching it again`);
-      removePath(folder);
     }
   }
   const pin = pins.linux;
@@ -534,9 +534,12 @@ export async function ensureLinuxDriver(speak: Speaker, repair: boolean): Promis
     checkHelperIn(staged);
     chmodSync(binary, 0o755);
     stopPoint();
+    const aside = join(work, "replaced");
+    if (replacing && lexists(folder)) renameSync(folder, aside);
     try {
       renameSync(staged, folder);
     } catch (error) {
+      if (lexists(aside) && !lexists(folder)) renameSync(aside, folder);
       if (!isRegular(linuxBinary())) throw error;
       return { binary: checkLinuxDriver(), installed: false };
     }
