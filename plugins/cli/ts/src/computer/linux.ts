@@ -1,0 +1,456 @@
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { join, xdgDir } from "../paths.ts";
+import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
+import { systemdQuote } from "../hooks/agent.ts";
+import { cuaHome, driverEnv, Refused, runTool, type Speaker } from "./driver.ts";
+
+export type RouteName = "desktop" | "agent-display";
+export type RouteKind = "x11" | "wlroots" | "gnome_helper" | "wayland" | "agent_display";
+export type Route = { route: RouteName; kind: RouteKind; why: string; chosen: "detected" | "override" };
+export type Env = Record<string, string>;
+
+export const UNIT = "ardia-agent-display.service";
+export const ENV_FILE = "ardia-agent-display.env";
+export const DEFAULT_SIZE = "1920x1080";
+const WLROOTS = ["sway", "labwc", "hyprland", "river", "wayfire", "niri"];
+const WLROOTS_SOCKETS = ["SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"];
+const GNOME_HELPER_VERSIONS = [45, 49];
+const SESSION_KEYS = [
+  "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
+  "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET",
+];
+const DESKTOP_ONLY_KEYS = [
+  "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "GNOME_SETUP_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET",
+  "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
+];
+const AGENT_KEYS = ["WAYLAND_DISPLAY", "SWAYSOCK", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+const TOOL_TIMEOUT_S = 20;
+const SIZE = /^([0-9]{3,5})x([0-9]{3,5})$/;
+
+export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined } = {
+  systemctl: "systemctl",
+  sway: "sway",
+  gnomeShell: "gnome-shell",
+  loginctl: "loginctl",
+  bash: "/bin/bash",
+  path: undefined,
+};
+
+export const displayTiming = { startTimeoutMs: 10_000 };
+
+export function runtimeDir(env: Env = driverEnv()): string {
+  const given = env.XDG_RUNTIME_DIR;
+  if (given !== undefined && given.startsWith("/")) return given;
+  return `/run/user/${process.getuid?.() ?? 0}`;
+}
+
+export function withUserBus(env: Env): Env {
+  const out = { ...env };
+  out.XDG_RUNTIME_DIR ??= runtimeDir(env);
+  if (out.DBUS_SESSION_BUS_ADDRESS === undefined && existsSync(join(out.XDG_RUNTIME_DIR, "bus"))) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(out.XDG_RUNTIME_DIR, "bus")}`;
+  return out;
+}
+
+export function parseEnvironment(text: string): Env {
+  const env: Env = {};
+  for (const line of text.split("\n")) {
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const name = line.slice(0, at);
+    const value = line.slice(at + 1);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.startsWith("$'")) continue;
+    env[name] = value;
+  }
+  return env;
+}
+
+function hasDisplay(env: Env): boolean {
+  return Boolean(env.WAYLAND_DISPLAY) || Boolean(env.DISPLAY);
+}
+
+export function sessionOf(env: Env, systemdEnvironment: string | undefined): Env {
+  if (hasDisplay(env) || systemdEnvironment === undefined) return env;
+  const found = parseEnvironment(systemdEnvironment);
+  if (!hasDisplay(found)) return env;
+  const out = { ...env };
+  for (const key of SESSION_KEYS) if (found[key] !== undefined) out[key] = found[key] as string;
+  return out;
+}
+
+async function tool(argv: readonly string[], env: Env): Promise<{ code: number; stdout: string; stderr: string } | undefined> {
+  try {
+    return await runTool(argv, TOOL_TIMEOUT_S, env);
+  } catch {
+    return undefined;
+  }
+}
+
+async function systemdEnvironment(env: Env): Promise<string | undefined> {
+  const ran = await tool([linuxTools.systemctl, "--user", "show-environment"], withUserBus(env));
+  return ran !== undefined && ran.code === 0 ? ran.stdout : undefined;
+}
+
+export async function desktopSession(env: Env = driverEnv()): Promise<Env> {
+  if (hasDisplay(env)) return env;
+  return sessionOf(env, await systemdEnvironment(env));
+}
+
+export function gnomeVersionOf(text: string): number | undefined {
+  const found = /GNOME Shell ([0-9]+)/.exec(text);
+  return found === null ? undefined : Number(found[1]);
+}
+
+async function gnomeShellVersion(env: Env): Promise<{ major: number; text: string } | undefined> {
+  const ran = await tool([linuxTools.gnomeShell, "--version"], env);
+  if (ran === undefined || ran.code !== 0) return undefined;
+  const major = gnomeVersionOf(ran.stdout);
+  return major === undefined ? undefined : { major, text: ran.stdout.trim() };
+}
+
+function desktops(env: Env): string[] {
+  return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").filter((name) => name !== "");
+}
+
+export function sessionType(env: Env): "wayland" | "x11" | undefined {
+  if (env.XDG_SESSION_TYPE === "x11" && env.DISPLAY) return "x11";
+  if (env.WAYLAND_DISPLAY) return "wayland";
+  if (env.DISPLAY) return "x11";
+  return undefined;
+}
+
+export function wlrootsName(env: Env): string | undefined {
+  const named = desktops(env).find((name) => WLROOTS.includes(name));
+  if (named !== undefined) return named;
+  if (env.SWAYSOCK) return "sway";
+  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
+  if (env.NIRI_SOCKET) return "niri";
+  return undefined;
+}
+
+export function isGnome(env: Env): boolean {
+  return desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
+}
+
+export function routeFor(env: Env, gnome: { major: number; text: string } | undefined): Route {
+  const type = sessionType(env);
+  if (type === undefined) return { route: "agent-display", kind: "agent_display", why: "no graphical session here", chosen: "detected" };
+  if (type === "x11") return { route: "desktop", kind: "x11", why: `an X11 session (DISPLAY=${env.DISPLAY})`, chosen: "detected" };
+  const wlroots = wlrootsName(env);
+  if (wlroots !== undefined) return { route: "desktop", kind: "wlroots", why: `${wlroots} on Wayland`, chosen: "detected" };
+  if (isGnome(env)) {
+    if (gnome === undefined) return { route: "agent-display", kind: "agent_display", why: "GNOME on Wayland, of a version ardia couldn't read", chosen: "detected" };
+    const [low, high] = GNOME_HELPER_VERSIONS as [number, number];
+    if (gnome.major >= low && gnome.major <= high) return { route: "desktop", kind: "gnome_helper", why: `${gnome.text} on Wayland, with cua's GNOME helper`, chosen: "detected" };
+    if (gnome.major > high) return { route: "agent-display", kind: "agent_display", why: `${gnome.text} on Wayland can't be driven (cua's GNOME helper stops at GNOME ${high})`, chosen: "detected" };
+    return { route: "agent-display", kind: "agent_display", why: `${gnome.text} on Wayland is older than cua's GNOME helper (${low} to ${high})`, chosen: "detected" };
+  }
+  const name = desktops(env)[0];
+  if (name === "kde" || env.KDE_FULL_SESSION === "true") return { route: "agent-display", kind: "agent_display", why: "KDE Plasma on Wayland can't be driven yet", chosen: "detected" };
+  return { route: "agent-display", kind: "agent_display", why: `${name === undefined ? "an unknown desktop" : env.XDG_CURRENT_DESKTOP} on Wayland can't be driven yet`, chosen: "detected" };
+}
+
+export async function detectRoute(env: Env = driverEnv()): Promise<Route> {
+  const session = await desktopSession(env);
+  const gnome = sessionType(session) === "wayland" && wlrootsName(session) === undefined && isGnome(session) ? await gnomeShellVersion(session) : undefined;
+  return routeFor(session, gnome);
+}
+
+export async function chooseRoute(wanted: string | undefined, env: Env = driverEnv()): Promise<Route> {
+  const detected = await detectRoute(env);
+  if (wanted === undefined || wanted === detected.route) return wanted === undefined ? detected : { ...detected, chosen: "override" };
+  if (wanted === "agent-display") return { route: "agent-display", kind: "agent_display", why: `chosen with --route (detected: ${detected.why})`, chosen: "override" };
+  const session = await desktopSession(env);
+  const type = sessionType(session);
+  if (type === undefined) {
+    throw new Refused("there's no graphical session to drive here (no DISPLAY or WAYLAND_DISPLAY, in this shell or in systemctl --user show-environment); run ardia computer setup --route agent-display instead", "desktop_not_found");
+  }
+  const kind: RouteKind = type === "x11" ? "x11" : "wayland";
+  return { route: "desktop", kind, why: `chosen with --route on ${type === "x11" ? "X11" : "Wayland"} (detected: ${detected.why})`, chosen: "override" };
+}
+
+function routePath(): string {
+  return join(cuaHome(), "linux-route.json");
+}
+
+const ROUTE_NAMES: readonly string[] = ["desktop", "agent-display"];
+const ROUTE_KINDS: readonly string[] = ["x11", "wlroots", "gnome_helper", "wayland", "agent_display"];
+
+export function readRoute(): Route | undefined {
+  try {
+    const data = JSON.parse(readFileSync(routePath(), "utf8")) as Record<string, unknown>;
+    if (typeof data.route !== "string" || !ROUTE_NAMES.includes(data.route) || typeof data.kind !== "string" || !ROUTE_KINDS.includes(data.kind)) return undefined;
+    return { route: data.route as RouteName, kind: data.kind as RouteKind, why: typeof data.why === "string" ? data.why : "", chosen: data.chosen === "override" ? "override" : "detected" };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeAtomically(path: string, text: string, mode = 0o644): boolean {
+  try {
+    if (readFileSync(path, "utf8") === text) return false;
+  } catch {}
+  mkdirSync(dirname(path), { recursive: true });
+  const staging = join(dirname(path), `.${path.slice(path.lastIndexOf("/") + 1)}.${process.pid}`);
+  writeFileSync(staging, text, { mode });
+  renameSync(staging, path);
+  return true;
+}
+
+export function saveRoute(route: Route): void {
+  writeAtomically(routePath(), `${JSON.stringify({ route: route.route, kind: route.kind, why: route.why, chosen: route.chosen }, null, 2)}\n`, 0o600);
+}
+
+export function forgetRoute(): void {
+  try {
+    unlinkSync(routePath());
+  } catch {}
+}
+
+export function unitPath(): string {
+  return join(xdgDir("XDG_CONFIG_HOME", ".config"), "systemd", "user", UNIT);
+}
+
+export function swayConfigPath(): string {
+  return join(cuaHome(), "agent-display", "sway.conf");
+}
+
+export function envFilePath(env: Env = driverEnv()): string {
+  return join(runtimeDir(env), ENV_FILE);
+}
+
+export function swayConfig(size: string): string {
+  const keys = AGENT_KEYS.map((key) => `${key}=%s`).join("\\n");
+  const printed = `printf "${keys}\\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" "$DISPLAY" sway wayland > "$XDG_RUNTIME_DIR/${ENV_FILE}.new" && mv -f "$XDG_RUNTIME_DIR/${ENV_FILE}.new" "$XDG_RUNTIME_DIR/${ENV_FILE}"`;
+  return `output HEADLESS-1 resolution ${size} position 0 0 scale 1
+xwayland enable
+focus_follows_mouse no
+default_border normal 2
+exec sh -c '${printed}'
+`;
+}
+
+export function agentDisplayUnit(sway: string, config: string): string {
+  return `[Unit]
+Description=Ardia agent display: a headless sway session for ardia computer
+
+[Service]
+Type=simple
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY
+Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
+ExecStartPre=-/bin/rm -f %t/${ENV_FILE}
+ExecStart=${systemdQuote(sway)} -c ${systemdQuote(config)}
+ExecStopPost=-/bin/rm -f %t/${ENV_FILE}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+export function sizeOf(text: string): string {
+  const found = SIZE.exec(text);
+  const width = Number(found?.[1] ?? 0);
+  const height = Number(found?.[2] ?? 0);
+  if (found === null || width < 320 || height < 240 || width > 7680 || height > 4320) {
+    throw new Refused(`--size takes WIDTHxHEIGHT between 320x240 and 7680x4320, like ${DEFAULT_SIZE}; got ${text}`, "usage_error");
+  }
+  return `${width}x${height}`;
+}
+
+export function configuredSize(): string | undefined {
+  try {
+    return /^output HEADLESS-1 resolution ([0-9]+x[0-9]+)/m.exec(readFileSync(swayConfigPath(), "utf8"))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function onPath(name: string, env: Env = driverEnv()): string | undefined {
+  if (name.includes("/")) return executable(name) ? name : undefined;
+  for (const folder of (linuxTools.path ?? env.PATH ?? "/usr/local/bin:/usr/bin:/bin").split(":")) {
+    if (folder !== "" && executable(join(folder, name))) return join(folder, name);
+  }
+  return undefined;
+}
+
+export function readAgentEnv(env: Env = driverEnv()): Env | undefined {
+  let text: string;
+  try {
+    text = readFileSync(envFilePath(env), "utf8");
+  } catch {
+    return undefined;
+  }
+  const found = parseEnvironment(text);
+  const out: Env = {};
+  for (const key of AGENT_KEYS) if (found[key]) out[key] = found[key] as string;
+  if (!out.WAYLAND_DISPLAY) return undefined;
+  const socket = out.WAYLAND_DISPLAY.startsWith("/") ? out.WAYLAND_DISPLAY : join(runtimeDir(env), out.WAYLAND_DISPLAY);
+  return existsSync(socket) ? out : undefined;
+}
+
+export function agentDisplayEnv(env: Env, agent: Env): Env {
+  const out = withUserBus(env);
+  for (const key of DESKTOP_ONLY_KEYS) delete out[key];
+  Object.assign(out, agent);
+  out.CUA_DRIVER_RS_ENABLE_WAYLAND = "1";
+  return out;
+}
+
+export function desktopEnv(session: Env, kind: RouteKind): Env {
+  const out = withUserBus(session);
+  if (kind !== "x11") out.CUA_DRIVER_RS_ENABLE_WAYLAND = "1";
+  return out;
+}
+
+function systemctlLine(argv: readonly string[]): string {
+  return `systemctl --user ${argv.join(" ")}`;
+}
+
+async function systemctl(argv: readonly string[], env: Env): Promise<{ code: number; stdout: string; stderr: string }> {
+  const full = [linuxTools.systemctl, "--user", ...argv];
+  try {
+    return await runTool(full, TOOL_TIMEOUT_S, withUserBus(env));
+  } catch (error) {
+    if (error instanceof SpawnFailed) {
+      throw new Refused(`the agent display runs as a systemd user service, and systemctl isn't installed here; run it on a Linux with systemd`, "systemd_user_unavailable");
+    }
+    if (error instanceof RunTimedOut) throw new Refused(`${systemctlLine(argv)} didn't answer within ${TOOL_TIMEOUT_S} s`, "agent_display_failed");
+    throw error;
+  }
+}
+
+function firstLine(text: string): string {
+  return text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
+}
+
+async function systemctlOk(argv: readonly string[], env: Env, code = "agent_display_failed"): Promise<string> {
+  const ran = await systemctl(argv, env);
+  if (ran.code !== 0) {
+    const why = firstLine(ran.stderr || ran.stdout);
+    throw new Refused(`${systemctlLine(argv)} failed${why === "" ? ` (exit ${ran.code})` : `: ${why}`}`, code);
+  }
+  return ran.stdout;
+}
+
+async function needUserSystemd(env: Env): Promise<void> {
+  const ran = await systemctl(["show-environment"], env);
+  if (ran.code !== 0) {
+    const why = firstLine(ran.stderr || ran.stdout);
+    throw new Refused(`the agent display runs as a systemd user service, and systemctl --user can't reach your user manager${why === "" ? "" : ` (${why})`}; run it from a login session where systemctl --user status answers`, "systemd_user_unavailable");
+  }
+}
+
+export async function unitState(env: Env = driverEnv()): Promise<{ active: string; enabled: string } | undefined> {
+  try {
+    const ran = await systemctl(["show", UNIT, "--property=ActiveState,UnitFileState,LoadState"], env);
+    if (ran.code !== 0) return undefined;
+    const values = parseEnvironment(ran.stdout);
+    if (values.LoadState !== "loaded") return { active: "not installed", enabled: "" };
+    return { active: values.ActiveState ?? "unknown", enabled: values.UnitFileState ?? "" };
+  } catch {
+    return undefined;
+  }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForAgentEnv(env: Env): Promise<Env> {
+  const deadline = performance.now() + displayTiming.startTimeoutMs;
+  for (;;) {
+    const found = readAgentEnv(env);
+    if (found !== undefined) return found;
+    if (performance.now() >= deadline) break;
+    await pause(100);
+  }
+  throw new Refused(
+    `the agent display didn't come up within ${Math.ceil(displayTiming.startTimeoutMs / 1000)} s (no ${envFilePath(env)}); journalctl --user -u ${UNIT} -n 20 says why`,
+    "agent_display_timeout",
+  );
+}
+
+export async function displayOn(size: string, speak: Speaker, env: Env = driverEnv()): Promise<Env> {
+  const sway = onPath(linuxTools.sway, env);
+  if (sway === undefined) throw new Refused("the agent display needs sway, which isn't installed here; install sway (sudo apt install sway), then run ardia computer display on", "agent_display_unavailable");
+  let unit: string;
+  try {
+    unit = agentDisplayUnit(sway, swayConfigPath());
+  } catch {
+    throw new Refused(`${sway} or ${swayConfigPath()} has control characters, which a systemd unit can't hold`, "agent_display_failed");
+  }
+  await needUserSystemd(env);
+  const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
+  const unitChanged = writeAtomically(unitPath(), unit);
+  await systemctlOk(["daemon-reload"], env);
+  await systemctlOk(["enable", UNIT], env);
+  const state = await unitState(env);
+  const running = state?.active === "active" && readAgentEnv(env) !== undefined;
+  if (configChanged || unitChanged || !running) {
+    await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
+    const agent = await waitForAgentEnv(env);
+    speak(`started ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
+    return agent;
+  }
+  const agent = readAgentEnv(env) as Env;
+  speak(`current ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
+  return agent;
+}
+
+export async function startAgentDisplay(env: Env = driverEnv()): Promise<Env> {
+  const ready = readAgentEnv(env);
+  if (ready !== undefined) return ready;
+  if (!existsSync(unitPath())) throw new Refused("the agent display is off; run ardia computer display on (or ardia computer setup) to start it", "agent_display_off");
+  await systemctlOk(["start", UNIT], env);
+  return waitForAgentEnv(env);
+}
+
+export async function displayOff(env: Env = driverEnv()): Promise<boolean> {
+  const installed = existsSync(unitPath());
+  if (installed) {
+    await needUserSystemd(env);
+    await systemctlOk(["disable", "--now", UNIT], env);
+  }
+  rmSync(unitPath(), { force: true });
+  rmSync(dirname(swayConfigPath()), { recursive: true, force: true });
+  if (installed) await systemctlOk(["daemon-reload"], env);
+  return installed;
+}
+
+export async function lingerOff(env: Env = driverEnv()): Promise<boolean> {
+  const user = env.USER ?? env.LOGNAME;
+  if (user === undefined) return false;
+  const ran = await tool([linuxTools.loginctl, "show-user", user, "--property=Linger", "--value"], env);
+  return ran !== undefined && ran.code === 0 && ran.stdout.trim() === "no";
+}
+
+export async function installGnomeHelper(script: string, env: Env, speak: Speaker): Promise<void> {
+  let ran;
+  try {
+    ran = await runTool([linuxTools.bash, script], 60, env);
+  } catch {
+    throw new Refused(`couldn't run cua's GNOME helper installer (${script})`, "gnome_helper_failed");
+  }
+  for (const line of ran.stdout.split("\n")) if (line.trim() !== "") speak(`  ${line}`);
+  if (ran.code !== 0) {
+    const why = firstLine(ran.stderr) || `exit ${ran.code}`;
+    throw new Refused(`cua's GNOME helper installer failed: ${why}`, "gnome_helper_failed");
+  }
+}
+
+export async function routeEnv(route: Route, needsDisplay: boolean, env: Env = driverEnv()): Promise<Env> {
+  if (route.route === "desktop") return desktopEnv(await desktopSession(env), route.kind);
+  const agent = needsDisplay ? await startAgentDisplay(env) : readAgentEnv(env);
+  return agentDisplayEnv(env, agent ?? {});
+}

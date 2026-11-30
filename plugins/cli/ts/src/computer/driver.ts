@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { rollbackOnStop, stopPoint } from "../after-update.ts";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { cliHome } from "../usage.ts";
 import { join } from "../paths.ts";
 import { loadPlist } from "../plist.ts";
@@ -25,6 +25,21 @@ export const APP_NAME = "CuaDriver.app";
 export const APP_BINARY = "Contents/MacOS/cua-driver";
 const DRIVER_NOTICES = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
 const OTHER_PLATFORM_DOCS = ["LINUX.md", "WINDOWS.md"];
+const LINUX_OTHER_PLATFORM_DOCS = ["MACOS.md", "WINDOWS.md"];
+export type Pin = { asset: string; top: string; sha256: string; binarySha256: string };
+export const pins: { linux: Pin } = {
+  linux: {
+    asset: `cua-driver-rs-${VERSION}-linux-x86_64.tar.gz`,
+    top: `cua-driver-rs-${VERSION}-linux-x86_64`,
+    sha256: "a305cbd531f94d6413c5db300c33df68e3adbe8b92b9604cf8e645c5f6cb1fa3",
+    binarySha256: "bf57b2f3778a0a7daa9388e241f20ce948b32a7a2f4dd102e497f34e54137934",
+  },
+};
+export const LINUX_BINARY = "cua-driver";
+const LINUX_KEPT = ["cua-driver", "cua-cursor-theme", ...DRIVER_NOTICES];
+const LINUX_HELPER = "wayland-helper";
+const STAMP_NAME = ".verified.json";
+export const SUPPORTED_PLATFORMS = "macOS or Linux on x86_64";
 const VERSION_DIR = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const DOWNLOAD_TIMEOUT_S = 60;
 const MAX_REDIRECTS = 10;
@@ -38,6 +53,8 @@ export const tools: {
   applications: string;
   releaseUrl: string;
   socket: string | undefined;
+  platform: string;
+  fetch: (input: string, init: RequestInit) => Promise<Response>;
 } = {
   codesign: "/usr/bin/codesign",
   ditto: "/usr/bin/ditto",
@@ -46,7 +63,17 @@ export const tools: {
   applications: "/Applications",
   releaseUrl: RELEASE_URL,
   socket: undefined,
+  platform: `${process.platform}-${process.arch}`,
+  fetch: (input, init) => fetch(input, init),
 };
+
+export type Host = "macos" | "linux";
+
+export function host(): Host | undefined {
+  if (tools.platform.startsWith("darwin-")) return "macos";
+  if (tools.platform === "linux-x64") return "linux";
+  return undefined;
+}
 
 export class Refused extends Error {
   constructor(
@@ -140,7 +167,7 @@ async function download(url: string, dest: string): Promise<void> {
   try {
     for (let hop = 0; ; hop += 1) {
       try {
-        response = await fetch(current, { redirect: "manual", headers: { "User-Agent": `ardia/${cliVersion()}` }, signal: controller.signal });
+        response = await tools.fetch(current, { redirect: "manual", headers: { "User-Agent": `ardia/${cliVersion()}` }, signal: controller.signal });
       } catch (error) {
         throw new DownloadFailed(controller.signal.aborted ? "<urlopen error timed out>" : `<urlopen error ${error instanceof Error ? error.message : String(error)}>`);
       }
@@ -247,7 +274,12 @@ export function keepsDriverFile(inner: string): boolean {
 }
 
 export function keepsSkillFile(inner: string): boolean {
-  return !inner.includes("/") && inner.endsWith(".md") && !OTHER_PLATFORM_DOCS.includes(inner);
+  const others = host() === "linux" ? LINUX_OTHER_PLATFORM_DOCS : OTHER_PLATFORM_DOCS;
+  return !inner.includes("/") && inner.endsWith(".md") && !others.includes(inner);
+}
+
+export function keepsLinuxDriverFile(inner: string): boolean {
+  return LINUX_KEPT.includes(inner) || inner === LINUX_HELPER || inner.startsWith(`${LINUX_HELPER}/`);
 }
 
 function infoValue(app: string, key: string): string | null {
@@ -361,6 +393,104 @@ export async function ensureDriver(speak: Speaker): Promise<string> {
   speak(`step installed ${app}`);
   pruneVersions(cuaHome());
   return app;
+}
+
+export function linuxHome(): string {
+  return join(versionHome(), "linux");
+}
+
+export function linuxBinary(): string {
+  return join(linuxHome(), LINUX_BINARY);
+}
+
+export function linuxHelper(): string {
+  return join(linuxHome(), LINUX_HELPER, "install.sh");
+}
+
+function stampPath(): string {
+  return join(linuxHome(), STAMP_NAME);
+}
+
+function identity(path: string): string {
+  const info = statSync(path, { bigint: true });
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+function writeStamp(binary: string, sha256: string): void {
+  const staging = join(linuxHome(), `.verified.${process.pid}.json`);
+  writeFileSync(staging, `${JSON.stringify({ identity: identity(binary), sha256 })}\n`);
+  renameSync(staging, stampPath());
+}
+
+function stampMatches(binary: string, expected: string): boolean {
+  try {
+    const stamp = JSON.parse(readFileSync(stampPath(), "utf8")) as { identity?: unknown; sha256?: unknown };
+    return stamp.sha256 === expected && stamp.identity === identity(binary);
+  } catch {
+    return false;
+  }
+}
+
+export const linuxStats = { rehashed: 0 };
+
+export function checkLinuxDriver(): string {
+  const folder = linuxHome();
+  const binary = linuxBinary();
+  const pin = pins.linux;
+  if (isSymlink(folder)) throw new Refused(`${folder} is a link`, "driver_unverified");
+  if (isSymlink(binary) || !isRegular(binary)) throw new Refused(`${binary} is missing or isn't a file`, "driver_unverified");
+  if (stampMatches(binary, pin.binarySha256)) return binary;
+  linuxStats.rehashed += 1;
+  const actual = sha256Of(binary);
+  if (actual !== pin.binarySha256) throw new Refused(`${binary} isn't the pinned cua-driver ${VERSION} (sha256 ${actual}, expected ${pin.binarySha256})`, "driver_unverified");
+  try {
+    writeStamp(binary, actual);
+  } catch {}
+  return binary;
+}
+
+export async function ensureLinuxDriver(speak: Speaker, repair: boolean): Promise<{ binary: string; installed: boolean }> {
+  const folder = linuxHome();
+  if (lexists(folder)) {
+    try {
+      return { binary: checkLinuxDriver(), installed: false };
+    } catch (error) {
+      if (!repair || !(error instanceof Refused)) throw error;
+      speak(`ardia computer: the cached cua-driver failed verification (${error.message}); fetching it again`);
+      removePath(folder);
+    }
+  }
+  const pin = pins.linux;
+  const home = versionHome();
+  mkdirSync(home, { recursive: true });
+  const work = mkdtempSync(join(home, ".driver-"));
+  const forget = rollbackOnStop(() => rmSync(work, { recursive: true, force: true }));
+  try {
+    const archive = await fetchVerified(pin.asset, pin.sha256, work, speak);
+    const staged = join(work, "linux");
+    mkdirSync(staged);
+    extract(archive, pin.top, staged, keepsLinuxDriverFile);
+    unlinkSync(archive);
+    const binary = join(staged, LINUX_BINARY);
+    if (!isRegular(binary)) throw new Refused(`${pin.asset} has no ${LINUX_BINARY}`);
+    const actual = sha256Of(binary);
+    if (actual !== pin.binarySha256) throw new Refused(`${pin.asset} holds a ${LINUX_BINARY} that isn't the pinned one (sha256 ${actual}, expected ${pin.binarySha256}); nothing was installed`, "driver_unverified");
+    chmodSync(binary, 0o755);
+    stopPoint();
+    try {
+      renameSync(staged, folder);
+    } catch (error) {
+      if (!isRegular(linuxBinary())) throw error;
+      return { binary: checkLinuxDriver(), installed: false };
+    }
+    writeStamp(linuxBinary(), actual);
+  } finally {
+    forget();
+    rmSync(work, { recursive: true, force: true });
+  }
+  speak(`step installed ${linuxBinary()}`);
+  pruneVersions(cuaHome());
+  return { binary: linuxBinary(), installed: true };
 }
 
 export async function skillPack(speak: Speaker): Promise<Map<string, Buffer>> {

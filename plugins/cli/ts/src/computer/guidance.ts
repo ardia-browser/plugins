@@ -48,3 +48,25 @@ export function daemonDownLines(ownSocket: boolean): string[] {
     "   or: ardia computer doctor              (says what's wrong with the install)",
   ];
 }
+
+export function linuxNotInstalledLine(command: string): string {
+  return `ardia computer: Cua Driver isn't set up yet. Run ardia computer setup: it downloads the pinned driver and picks how to reach a desktop (yours, or a headless agent display). \`${command}\` needs it`;
+}
+
+export function linuxDaemonLines(message: string): string[] {
+  return [
+    `ardia computer: ${message}.`,
+    "  fix: ardia computer doctor              (says what's wrong with the install)",
+    "   or: ardia computer display status      (says which display it drives and whether that's up)",
+  ];
+}
+
+export function linuxDaemonDownLines(ownSocket: boolean): string[] {
+  return [
+    ownSocket
+      ? "ardia computer: Cua Driver's background service isn't running on that socket, and ardia doesn't start one for a --socket you chose."
+      : "ardia computer: Cua Driver's background service isn't running.",
+    "  fix: run the command again (ardia starts the service when nothing listens)",
+    "   or: ardia computer doctor              (says what's wrong with the install)",
+  ];
+}

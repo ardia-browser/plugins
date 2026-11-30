@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { rollbackOnStop, stopPoint } from "./after-update.ts";
-import { join } from "./paths.ts";
+import { join, LINUX } from "./paths.ts";
 import { toStderr } from "./printable.ts";
 import { readTar, TarError } from "./tar.ts";
 import { cliHome } from "./usage.ts";
@@ -13,7 +13,7 @@ const SKILLS_SHA256 = "0fe3d607e7212d6c58072a2419163342061dcf5cb89ba1243dea593d7
 const RELEASE_URL = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}`;
 const SKILLS_ASSET = `cua-driver-rs-v${CUA_VERSION}-skills.tar.gz`;
 const SKILLS_TOP = `cua-driver-rs-v${CUA_VERSION}-skills`;
-const OTHER_PLATFORM_DOCS = ["LINUX.md", "WINDOWS.md"];
+const OTHER_PLATFORM_DOCS: Readonly<Record<"macos" | "linux", readonly string[]>> = { macos: ["LINUX.md", "WINDOWS.md"], linux: ["MACOS.md", "WINDOWS.md"] };
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 16 * 1024 * 1024;
@@ -21,6 +21,7 @@ const MAX_ENTRIES = 256;
 const CACHED_SHA256: Readonly<Record<string, string>> = {
   "BROWSER.md": "b008c6bfef08beaf030304adee72a297ddc0df436af32ee8fa643c0dff77efbf",
   "EMBEDDING.md": "c015a13bfbd6a5102a4984091824215e5e84a868c6f99e504fee794d0a5a3a17",
+  "LINUX.md": "286f3eae22b70c1dcba90ebb1d0c789546ab5f819baeb3f53c94b2b6588afa7b",
   "MACOS.md": "a02c45ab38daeb72e39ba504db2a43f8243146bcde2b957e38139cb4a525d2d4",
   "README.md": "7b561c189ec2f2c38eed3bc7981935ba45c0a3ae03db4788565e3528efc19e3b",
   "RECORDING.md": "6d1d5f8ff192f37bd9c67efcda59154f3242b0fae72e86ba7e2ba5a4899fd248",
@@ -30,6 +31,12 @@ const CACHED_SHA256: Readonly<Record<string, string>> = {
   "WORKFLOW.md": "1e3d2ed4751af6983ce0858d176db0acb977fe0cf02f3e38bcad5a3568b91be8",
 };
 const MAX_REDIRECTS = 10;
+
+export const skillHost: { platform: "macos" | "linux" } = { platform: LINUX ? "linux" : "macos" };
+
+function pinnedFiles(): string[] {
+  return Object.keys(CACHED_SHA256).filter((name) => keepsSkillFile(name));
+}
 
 export class Refused extends Error {}
 
@@ -42,7 +49,7 @@ export function versionHome(): string {
 }
 
 export function keepsSkillFile(inner: string): boolean {
-  return !inner.includes("/") && inner.endsWith(".md") && !OTHER_PLATFORM_DOCS.includes(inner);
+  return !inner.includes("/") && inner.endsWith(".md") && !OTHER_PLATFORM_DOCS[skillHost.platform].includes(inner);
 }
 
 async function download(url: string): Promise<Buffer> {
@@ -146,7 +153,7 @@ function isFile(path: string): boolean {
 
 function cacheIsIntact(folder: string): boolean {
   const kept = readdirSync(folder).filter((name) => keepsSkillFile(name));
-  if (kept.length !== Object.keys(CACHED_SHA256).length) return false;
+  if (kept.length !== pinnedFiles().length) return false;
   return kept.every((name) => {
     try {
       const info = lstatSync(join(folder, name));
