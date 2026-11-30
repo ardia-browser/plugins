@@ -6,7 +6,7 @@ import "./libc-loaded.ts";
 import { daemonTiming } from "../src/computer/daemon.ts";
 import { displayTiming } from "../src/computer/linux.ts";
 import {
-  agentSetup, alive, box, emitSignal, holdLock, run, script, serves, SLOW_MS, useFixture,
+  agentSetup, alive, box, emitSignal, holdLock, run, script, serves, SLOW_MS, strangerDaemon, useFixture,
 } from "./computer-linux-fixture.ts";
 
 useFixture();
@@ -76,4 +76,18 @@ test("r4 492 SIGTERM while a plain serve brings the display up returns 143 and t
   assert.ok(performance.now() - started < 3000);
   assert.equal(b.io.errorCode, "interrupted");
   assert.deepEqual(b.log("driver"), []);
+}, SLOW_MS);
+
+test("r4 492 SIGTERM while a plain serve waits for a stop that then fails is interrupted, not daemon_mismatch", async () => {
+  const b = box();
+  await agentSetup(b);
+  await strangerDaemon(b, { WAYLAND_DISPLAY: "wayland-0" });
+  process.env.FAKE_STOP_SLOW_FAIL = "1";
+  const pending = run(b, ["serve"]);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !b.log("driver").some((line) => line.startsWith("stop "))) await Bun.sleep(20);
+  emitSignal("SIGTERM");
+  assert.equal(await pending, 143);
+  assert.equal(b.io.errorCode, "interrupted");
+  assert.equal(serves(b), 0);
 }, SLOW_MS);

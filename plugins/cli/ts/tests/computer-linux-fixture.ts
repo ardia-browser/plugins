@@ -28,7 +28,7 @@ export const realSkillFs = { ...skillFs };
 export const realDriverWrite = driverOutput.write;
 export const SESSION_ENV = [
   "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XAUTHORITY", "FAKE_SHOW_ENV", "FAKE_GNOME", "FAKE_LINGER",
-  "FAKE_NO_USER_BUS", "FAKE_SERVE_HANG", "FAKE_STOP_IGNORE", "FAKE_DISPLAY_BROKEN", "FAKE_STOP_FAIL", "FAKE_SERVE_WRONG_ENV", "FAKE_RELOAD_FAIL", "FAKE_SERVE_EXIT_HOLD",
+  "FAKE_NO_USER_BUS", "FAKE_SERVE_HANG", "FAKE_STOP_IGNORE", "FAKE_DISPLAY_BROKEN", "FAKE_STOP_FAIL", "FAKE_SERVE_WRONG_ENV", "FAKE_RELOAD_FAIL", "FAKE_SERVE_EXIT_HOLD", "FAKE_STOP_SLOW_FAIL",
 ];
 export const savedEnv = Object.fromEntries(["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME", ...SESSION_ENV].map((name) => [name, process.env[name]]));
 export const servers: net.Server[] = [];
@@ -122,6 +122,7 @@ case "$1" in
   stop)
     [ -n "\${FAKE_STOP_IGNORE:-}" ] && exit 0
     [ -n "\${FAKE_STOP_FAIL:-}" ] && { echo "stop refused" >&2; exit 1; }
+    [ -n "\${FAKE_STOP_SLOW_FAIL:-}" ] && { sleep 1; echo "stop refused" >&2; exit 1; }
     kill "$3" 2>/dev/null
     exit 0 ;;
   call)

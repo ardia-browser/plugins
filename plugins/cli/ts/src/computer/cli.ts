@@ -294,6 +294,19 @@ function displayArgs(argv: readonly string[]): DisplayArgs | string {
   return { verb, size };
 }
 
+function serviceMayBeOnDisplay(agent: Env | undefined): boolean {
+  const probe = daemonTools.probe(defaultSocket());
+  if (probe.state === "absent") return false;
+  if (probe.state === "ambiguous") return true;
+  const found = daemonTools.identify(defaultSocket());
+  if (found?.env === undefined) return true;
+  const record = recordedDaemon();
+  if (record !== undefined && record.pid === found.pid && record.exe === found.exe) return true;
+  const runtime = privateRuntimeDir();
+  const agentSocket = agent?.WAYLAND_DISPLAY === undefined || runtime === undefined ? undefined : join(runtime, agent.WAYLAND_DISPLAY);
+  return agentSocket === undefined || waylandSocketOf(found.env) === agentSocket;
+}
+
 async function stopDisplayDaemon(io: CommandIo, agent: Env | undefined): Promise<boolean> {
   const probe = daemonTools.probe(defaultSocket());
   if (probe.state === "absent") return false;
@@ -412,8 +425,9 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
         return undefined;
       }
       const current = agentDisplayState();
-      if (current.state === "busy") throw busy(current.why);
-      if (await stopDisplayDaemon(io, current.state === "ready" ? current.agent : undefined)) io.out("stopped cua-driver's background service, which ran on the agent display");
+      const agent = current.state === "stale" ? undefined : current.agent;
+      if (current.state === "busy" && serviceMayBeOnDisplay(agent)) throw busy(current.why);
+      if (await stopDisplayDaemon(io, agent)) io.out("stopped cua-driver's background service, which ran on the agent display");
       const removed = await displayOff();
       io.out(removed ? `stopped and removed ${UNIT}` : `${UNIT} wasn't installed`);
       const route = readRoute();
@@ -805,7 +819,7 @@ async function linuxServe(io: CommandIo, binary: string, argv: readonly string[]
       throw error;
     }
   } catch (error) {
-    if (error instanceof Stopped) return fail(io, "interrupted", [], stop.status());
+    if (error instanceof Stopped || stop.signal.aborted) return fail(io, "interrupted", [], stop.status());
     throw error;
   } finally {
     lock?.release();

@@ -2747,7 +2747,9 @@ with those five keys and their exact shapes (`wayland-N`, a `sway-ipc.*.sock` in
 names a socket the user owns in the runtime dir that accepts a connection. A socket nothing listens on (left behind by
 a sway that exited) is stale and gets the one restart below; one that doesn't answer in time (a busy compositor, a full
 backlog) is probed five times over about a second and then fails with `agent_display_busy`, leaving sway and its
-apps running; `display off` fails the same way and removes nothing. `ardia computer display`:
+apps running. `display off` then still finishes when no service listens or the service is identified on another
+display, and otherwise (a service on the agent display, or one it can't place) fails the same way and removes
+nothing. `ardia computer display`:
 
 - `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
   `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
@@ -2803,7 +2805,8 @@ identify, and started again; one ardia can't identify, or that doesn't stop, fai
 `serve` runs the service as a child rather than exec'ing it, holding the lifecycle lock until the bind is verified as
 above, and watches the child's exit itself rather than the end of its output, so a child that dies while something
 else holds its stderr is reported at once; Ctrl-C or SIGTERM before it's ready (while waiting for the lock, bringing
-the display up, or waiting for the bind) stops there with `interrupted`, killing a child it already started and
+the display up, settling a running service, even when a stop it was waiting for then fails, or waiting for the bind)
+stops there with `interrupted`, killing a child it already started and
 touching no other service. When a matching service is already running it says so and exits 0 instead of starting a second one. A
 plain `stop` goes through the lock too. A plain `mcp` is handed `--direct`: cua-driver 0.38 runs MCP in-process on
 Linux unless its history preview is on, when it proxies to (and may start) the default service, which could be

@@ -539,7 +539,7 @@ function ownSocket(path: string): boolean {
   }
 }
 
-export type AgentDisplayState = { state: "ready"; agent: Env } | { state: "stale" } | { state: "busy"; why: string };
+export type AgentDisplayState = { state: "ready"; agent: Env } | { state: "stale" } | { state: "busy"; why: string; agent: Env };
 
 export const agentProbe = { attempts: 5, pauseMs: 40 };
 
@@ -563,7 +563,7 @@ export function agentDisplayState(env: Env = driverEnv()): AgentDisplayState {
     why = probe.why;
     if (attempt + 1 < agentProbe.attempts) sleepSync(agentProbe.pauseMs);
   }
-  return { state: "busy", why };
+  return { state: "busy", why, agent: found };
 }
 
 export function busy(why: string): Refused {

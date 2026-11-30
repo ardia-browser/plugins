@@ -1132,15 +1132,38 @@ test("r4 494 the desktop route keeps the session's runtime dir and only borrows 
   assert.equal(desktopEnv({ DISPLAY: ":0" }, "x11").XDG_RUNTIME_DIR, b.runtime);
 }, SLOW_MS);
 
-test("r4 489 display off with a Wayland probe that doesn't answer is busy and removes nothing", async () => {
+test("r4 489 a busy Wayland probe with no service listening still lets display off finish", async () => {
   const b = box();
   await agentSetup(b);
+  const wayland = path.join(b.runtime, "wayland-7");
+  daemonTools.probe = (socket, waitMs) => (socket === wayland ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
+  assert.equal(await run(b, ["display", "off"]), 0, b.err.join(""));
+  assert.ok(!fs.existsSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service")));
+}, SLOW_MS);
+
+test("r4 489 a busy Wayland probe with a service on another display lets display off finish and leaves that service alone", async () => {
+  const b = box();
+  await agentSetup(b);
+  const other = await strangerDaemon(b, { WAYLAND_DISPLAY: "wayland-0" });
+  const wayland = path.join(b.runtime, "wayland-7");
+  daemonTools.probe = (socket, waitMs) => (socket === wayland ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
+  assert.equal(await run(b, ["display", "off"]), 0, b.err.join(""));
+  assert.ok(!fs.existsSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service")));
+  assert.ok(alive(other));
+  assert.ok(!b.log("driver").some((line) => line.startsWith("stop")));
+}, SLOW_MS);
+
+test("r4 489 a busy Wayland probe with an unrecorded service on the agent display is agent_display_busy and removes nothing", async () => {
+  const b = box();
+  await agentSetup(b);
+  const ours = await strangerDaemon(b, { WAYLAND_DISPLAY: "wayland-7", DISPLAY: ":7", CUA_DRIVER_RS_ENABLE_WAYLAND: "1" });
   const wayland = path.join(b.runtime, "wayland-7");
   daemonTools.probe = (socket, waitMs) => (socket === wayland ? { state: "ambiguous", why: "injected" } : realProbe(socket, waitMs));
   assert.equal(await run(b, ["display", "off"]), 1);
   assert.equal(b.io.errorCode, "agent_display_busy");
   assert.ok(fs.existsSync(path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service")));
   assert.ok(!b.log("systemctl").some((line) => line.includes("disable")));
+  assert.ok(alive(ours));
 }, SLOW_MS);
 
 test("r4 484 display run of an explicit path that can't be executed is program_exec_failed 126, a missing one program_not_found", async () => {
