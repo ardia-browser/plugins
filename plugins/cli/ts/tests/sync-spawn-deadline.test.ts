@@ -17,36 +17,46 @@ function sources(folder: string): string[] {
   });
 }
 
-function callCode(source: string, open: number): string {
-  let depth = 1;
+function topLevelOptions(source: string, open: number): string {
+  let parens = 1;
+  let brackets = 0;
+  let braces = 0;
   let quote: string | null = null;
-  let code = "";
   let quoted = "";
-  for (let at = open; at < source.length && depth > 0; at += 1) {
+  let before = "";
+  let options = "";
+  const inOptions = () => parens === 1 && brackets === 0 && braces === 1;
+  for (let at = open; at < source.length && parens > 0; at += 1) {
     const char = source[at] as string;
     if (quote !== null) {
       if (char === "\\") at += 1;
       else if (char === quote) {
         quote = null;
-        if (KEY_BEFORE.test(code) && KEY_AFTER.test(source.slice(at + 1))) code += quoted;
+        if (inOptions() && KEY_BEFORE.test(before) && KEY_AFTER.test(source.slice(at + 1))) options += quoted;
       } else quoted += char;
       continue;
     }
+    const wasInOptions = inOptions();
     if (QUOTES.has(char)) {
       quote = char;
       quoted = "";
-    } else if (char === "(") depth += 1;
-    else if (char === ")") depth -= 1;
-    code += char;
+    } else if (char === "(") parens += 1;
+    else if (char === ")") parens -= 1;
+    else if (char === "[") brackets += 1;
+    else if (char === "]") brackets -= 1;
+    else if (char === "{") braces += 1;
+    else if (char === "}") braces -= 1;
+    before += char;
+    if (wasInOptions && inOptions()) options += char;
   }
-  return code;
+  return options;
 }
 
 export function withoutDeadline(source: string): number[] {
   const lines: number[] = [];
   for (const match of source.matchAll(SYNC_SPAWN)) {
     const open = (match.index as number) + match[0].length;
-    if (!TIMEOUT_OPTION.test(callCode(source, open))) lines.push(source.slice(0, match.index).split("\n").length);
+    if (!TIMEOUT_OPTION.test(topLevelOptions(source, open))) lines.push(source.slice(0, match.index).split("\n").length);
   }
   return lines;
 }
@@ -68,4 +78,8 @@ test("the deadline check reads the whole call, nested and multi-line", () => {
   expect(withoutDeadline(call("spawnSync", '"echo", [], { "timeout": 5 });'))).toEqual([]);
   expect(withoutDeadline(call("spawnSync", '"echo", [], { encoding: "utf8", \'timeout\': 5 });'))).toEqual([]);
   expect(withoutDeadline(call("spawnSync", '"echo", [ok ? "timeout" : "x"]);'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { env: { timeout: "5" } });'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [{ timeout: 5 }]);'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { env: { A: "1" }, stdio: ["ignore", "pipe"], timeout: 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("Bun.spawnSync", '{ cmd: ["echo"], timeout: 5 });'))).toEqual([]);
 });
