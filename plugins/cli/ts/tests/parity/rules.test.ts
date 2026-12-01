@@ -194,7 +194,7 @@ test("helpers log each argument whole", () => {
   try {
     const log = join(folder, "log");
     writeStubForTest(folder, "tool", log);
-    for (const argv of [["a b"], ["a", "b"], ["x\ny"], ["x\ry"], [""], []]) spawnSync(join(folder, "tool"), argv);
+    for (const argv of [["a b"], ["a", "b"], ["x\ny"], ["x\ry"], [""], []]) spawnSync(join(folder, "tool"), argv, { timeout: 20_000 });
     const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
     equal(lines.length, 6);
     equal(new Set(lines).size, 6);
@@ -229,7 +229,7 @@ test("detached children are reaped", async () => {
     const ended = new Promise<string | null>((resolve) => child.on("exit", (_, signal) => resolve(signal)));
     const deadline = Date.now() + 5000;
     if (process.platform === "darwin") {
-      while (!spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "command="]).stdout.toString().includes(box) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      while (!spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "command="], { timeout: 20_000 }).stdout.toString().includes(box) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
     }
     reap(box);
     equal(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]), "SIGKILL");
