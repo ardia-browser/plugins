@@ -8,6 +8,7 @@ const QUOTES = new Set(['"', "'", "`"]);
 const TIMEOUT_OPTION = /\btimeout\s*:/;
 const KEY_BEFORE = /[{,]\s*["'`]$/;
 const KEY_AFTER = /^\s*:/;
+const COMMENT_END: Record<string, string> = { "*": "*/", "/": "\n" };
 
 function sources(folder: string): string[] {
   return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
@@ -34,6 +35,12 @@ function topLevelOptions(source: string, open: number): string {
         quote = null;
         if (inOptions() && KEY_BEFORE.test(before) && KEY_AFTER.test(source.slice(at + 1))) options += quoted;
       } else quoted += char;
+      continue;
+    }
+    const comment = char === "/" ? COMMENT_END[source[at + 1] ?? ""] : undefined;
+    if (comment !== undefined) {
+      const end = source.indexOf(comment, at + 2);
+      at = end < 0 ? source.length : end + comment.length - 1;
       continue;
     }
     const wasInOptions = inOptions();
@@ -82,4 +89,7 @@ test("the deadline check reads the whole call, nested and multi-line", () => {
   expect(withoutDeadline(call("spawnSync", '"echo", [{ timeout: 5 }]);'))).toEqual([1]);
   expect(withoutDeadline(call("spawnSync", '"echo", [], { env: { A: "1" }, stdio: ["ignore", "pipe"], timeout: 5 });'))).toEqual([]);
   expect(withoutDeadline(call("Bun.spawnSync", '{ cmd: ["echo"], timeout: 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { /* timeout: 5, */ stdio: "pipe" });'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], {\n  // timeout: 5,\n  stdio: "pipe",\n});'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { /* five seconds */ timeout: 5 });'))).toEqual([]);
 });
