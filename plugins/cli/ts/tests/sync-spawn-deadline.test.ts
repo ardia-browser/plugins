@@ -6,6 +6,8 @@ const TESTS = import.meta.dirname;
 const SYNC_SPAWN = /\b(execFileSync|execSync|spawnSync)\(/g;
 const QUOTES = new Set(['"', "'", "`"]);
 const TIMEOUT_OPTION = /\btimeout\s*:/;
+const KEY_BEFORE = /[{,]\s*["'`]$/;
+const KEY_AFTER = /^\s*:/;
 
 function sources(folder: string): string[] {
   return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
@@ -19,15 +21,21 @@ function callCode(source: string, open: number): string {
   let depth = 1;
   let quote: string | null = null;
   let code = "";
+  let quoted = "";
   for (let at = open; at < source.length && depth > 0; at += 1) {
     const char = source[at] as string;
     if (quote !== null) {
       if (char === "\\") at += 1;
-      else if (char === quote) quote = null;
+      else if (char === quote) {
+        quote = null;
+        if (KEY_BEFORE.test(code) && KEY_AFTER.test(source.slice(at + 1))) code += quoted;
+      } else quoted += char;
       continue;
     }
-    if (QUOTES.has(char)) quote = char;
-    else if (char === "(") depth += 1;
+    if (QUOTES.has(char)) {
+      quote = char;
+      quoted = "";
+    } else if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
     code += char;
   }
@@ -57,4 +65,7 @@ test("the deadline check reads the whole call, nested and multi-line", () => {
   expect(withoutDeadline(call("spawnSync", '"echo", ["timeout"]);'))).toEqual([1]);
   expect(withoutDeadline(call("spawnSync", '"echo", ["timeout: 5"], { encoding: "utf8" });'))).toEqual([1]);
   expect(withoutDeadline(call("spawnSync", '"echo", ["timeout"], { timeout: 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { "timeout": 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [], { encoding: "utf8", \'timeout\': 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("spawnSync", '"echo", [ok ? "timeout" : "x"]);'))).toEqual([1]);
 });

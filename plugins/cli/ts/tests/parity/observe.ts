@@ -234,17 +234,23 @@ export class Install {
   }
 
   close(): void {
-    reap(this.scratch);
-    rmSync(this.scratch, { recursive: true, force: true });
+    try {
+      reap(this.scratch);
+    } finally {
+      rmSync(this.scratch, { recursive: true, force: true });
+    }
   }
 }
 
-export function marked(marker: string): number[] {
+type Listed = { pids: number[]; failure: string | undefined };
+
+function listed(marker: string): Listed {
   let listing = "";
+  let failure: string | undefined;
   if (process.platform === "darwin") {
-    const listed = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
-    if (listed.error !== undefined || listed.status !== 0) throw new Error(`ps couldn't list the processes to reap (${listed.error?.message ?? `exit ${listed.status}`}), so children of ${marker} may still be running`);
-    listing = listed.stdout.toString("utf8");
+    const ps = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
+    if (ps.error !== undefined || ps.status !== 0) failure = ps.error?.message ?? `exit ${ps.status}`;
+    listing = ps.stdout?.toString("utf8") ?? "";
   } else {
     for (const name of readdirSync("/proc")) {
       if (!/^\d+$/.test(name)) continue;
@@ -267,15 +273,27 @@ export function marked(marker: string): number[] {
     const pid = trimmed.slice(0, space < 0 ? undefined : space);
     if (/^\d+$/.test(pid) && Number(pid) !== process.pid && pattern.test(trimmed.slice(space + 1))) found.push(Number(pid));
   }
-  return found;
+  return { pids: found, failure };
+}
+
+function unlisted(marker: string, failure: string): Error {
+  return new Error(`ps couldn't list every process to reap (${failure}), so children of ${marker} may still be running`);
+}
+
+export function marked(marker: string): number[] {
+  const { pids, failure } = listed(marker);
+  if (failure !== undefined) throw unlisted(marker, failure);
+  return pids;
 }
 
 export function reap(marker: string): void {
-  for (const pid of marked(marker)) {
+  const { pids, failure } = listed(marker);
+  for (const pid of pids) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
+  if (failure !== undefined) throw unlisted(marker, failure);
 }
 
 function writeStub(directory: string, name: string, spec: Py | undefined, log: string): void {
@@ -888,8 +906,11 @@ export async function runSide(install: Install, kase: Case, box: string, spawner
     checkEffectivePaths(box, kase, env, argv, places.get("cwd")!);
     ran = await execute(install, box, argv, env, places.get("cwd")!, stdin, kase.credential, spawner);
   } finally {
-    reap(box);
-    await closeFakes();
+    try {
+      reap(box);
+    } finally {
+      await closeFakes();
+    }
   }
   const window: [number, number] = [started, Date.now() / 1000];
   const after = scrubStamps(tree(box, dataRel), window);
