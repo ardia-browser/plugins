@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 const TESTS = import.meta.dirname;
 const SYNC_SPAWN = /\b(execFileSync|execSync|spawnSync)\(/g;
 const QUOTES = new Set(['"', "'", "`"]);
+const TIMEOUT_OPTION = /\btimeout\s*:/;
 
 function sources(folder: string): string[] {
   return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
@@ -14,27 +15,30 @@ function sources(folder: string): string[] {
   });
 }
 
-function callText(source: string, open: number): string {
+function callCode(source: string, open: number): string {
   let depth = 1;
   let quote: string | null = null;
-  let at = open;
-  for (; at < source.length && depth > 0; at += 1) {
+  let code = "";
+  for (let at = open; at < source.length && depth > 0; at += 1) {
     const char = source[at] as string;
     if (quote !== null) {
       if (char === "\\") at += 1;
       else if (char === quote) quote = null;
-    } else if (QUOTES.has(char)) quote = char;
+      continue;
+    }
+    if (QUOTES.has(char)) quote = char;
     else if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
+    code += char;
   }
-  return source.slice(open, at);
+  return code;
 }
 
 export function withoutDeadline(source: string): number[] {
   const lines: number[] = [];
   for (const match of source.matchAll(SYNC_SPAWN)) {
     const open = (match.index as number) + match[0].length;
-    if (!callText(source, open).includes("timeout")) lines.push(source.slice(0, match.index).split("\n").length);
+    if (!TIMEOUT_OPTION.test(callCode(source, open))) lines.push(source.slice(0, match.index).split("\n").length);
   }
   return lines;
 }
@@ -50,4 +54,7 @@ test("the deadline check reads the whole call, nested and multi-line", () => {
   expect(withoutDeadline(call("execFileSync", '"tar", [\n  "-c",\n], {\n  timeout: 5,\n});'))).toEqual([]);
   expect(withoutDeadline(`const a = 1;\n${call("execFileSync", '"ps", [")"]);')}\nconst timeout = 2;`)).toEqual([2]);
   expect(withoutDeadline(call("Bun.spawnSync", '["mkfifo", fifo]).exitCode'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", ["timeout"]);'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", ["timeout: 5"], { encoding: "utf8" });'))).toEqual([1]);
+  expect(withoutDeadline(call("spawnSync", '"echo", ["timeout"], { timeout: 5 });'))).toEqual([]);
 });
