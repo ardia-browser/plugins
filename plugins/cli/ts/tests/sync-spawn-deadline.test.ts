@@ -1,0 +1,53 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expect, test } from "bun:test";
+
+const TESTS = import.meta.dirname;
+const SYNC_SPAWN = /\b(execFileSync|execSync|spawnSync)\(/g;
+const QUOTES = new Set(['"', "'", "`"]);
+
+function sources(folder: string): string[] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(folder, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(full);
+    return entry.name.endsWith(".ts") ? [full] : [];
+  });
+}
+
+function callText(source: string, open: number): string {
+  let depth = 1;
+  let quote: string | null = null;
+  let at = open;
+  for (; at < source.length && depth > 0; at += 1) {
+    const char = source[at] as string;
+    if (quote !== null) {
+      if (char === "\\") at += 1;
+      else if (char === quote) quote = null;
+    } else if (QUOTES.has(char)) quote = char;
+    else if (char === "(") depth += 1;
+    else if (char === ")") depth -= 1;
+  }
+  return source.slice(open, at);
+}
+
+export function withoutDeadline(source: string): number[] {
+  const lines: number[] = [];
+  for (const match of source.matchAll(SYNC_SPAWN)) {
+    const open = (match.index as number) + match[0].length;
+    if (!callText(source, open).includes("timeout")) lines.push(source.slice(0, match.index).split("\n").length);
+  }
+  return lines;
+}
+
+test("every child a test waits on synchronously has a deadline", () => {
+  const found = sources(TESTS).flatMap((file) => withoutDeadline(fs.readFileSync(file, "utf8")).map((line) => `${path.relative(TESTS, file)}:${line}`));
+  expect(found, "a synchronous spawn blocks the worker, so Bun's test timeout can't fire while it waits: give each one a timeout").toEqual([]);
+});
+
+test("the deadline check reads the whole call, nested and multi-line", () => {
+  const call = (name: string, rest: string) => `${name}(${rest}`;
+  expect(withoutDeadline(call("spawnSync", '"tar", ["-c", name(a)], { timeout: 5 });'))).toEqual([]);
+  expect(withoutDeadline(call("execFileSync", '"tar", [\n  "-c",\n], {\n  timeout: 5,\n});'))).toEqual([]);
+  expect(withoutDeadline(`const a = 1;\n${call("execFileSync", '"ps", [")"]);')}\nconst timeout = 2;`)).toEqual([2]);
+  expect(withoutDeadline(call("Bun.spawnSync", '["mkfifo", fifo]).exitCode'))).toEqual([1]);
+});

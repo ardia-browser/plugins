@@ -148,8 +148,8 @@ function signForTests(folder: string, program: string): void {
   if (process.platform !== "darwin") return;
   const entitlements = join(folder, "..", `${program}.entitlements`);
   writeFileSync(entitlements, TEST_ENTITLEMENTS);
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", join(folder, TS_LIBC)], { stdio: "pipe" });
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, join(folder, program)], { stdio: "pipe" });
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", join(folder, TS_LIBC)], { stdio: "pipe", timeout: 60_000 });
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, join(folder, program)], { stdio: "pipe", timeout: 60_000 });
   rmSync(entitlements, { force: true });
 }
 
@@ -242,7 +242,7 @@ export class Install {
 export function marked(marker: string): number[] {
   let listing = "";
   if (process.platform === "darwin") {
-    listing = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024 }).stdout?.toString("utf8") ?? "";
+    listing = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 }).stdout?.toString("utf8") ?? "";
   } else {
     for (const name of readdirSync("/proc")) {
       if (!/^\d+$/.test(name)) continue;
