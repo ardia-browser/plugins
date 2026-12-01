@@ -155,7 +155,7 @@ test("the Linux driver installs from the pinned tarball, keeps only what it need
   const speak: string[] = [];
   assert.deepEqual(await ensureLinuxDriver((line) => speak.push(line), false), { binary: linuxBinary(), installed: true });
   assert.deepEqual(speak, [`step download https://fake.test/rel/${pins.linux.asset}`, `step verify ${pins.linux.asset} sha256 ${pins.linux.sha256}`, `step installed ${linuxBinary()}`]);
-  const listing = execFileSync("find", [".", "-mindepth", "1"], { cwd: linuxHome() }).toString().trim().split("\n").sort();
+  const listing = execFileSync("find", [".", "-mindepth", "1"], { cwd: linuxHome(), timeout: 20_000 }).toString().trim().split("\n").sort();
   assert.deepEqual(listing, [
     "./.verified.json", "./LICENSE", "./THIRD_PARTY_NOTICES.md", "./cua-cursor-theme", "./cua-driver", "./wayland-helper", "./wayland-helper/install.sh", "./wayland-helper/winrects@cua",
     "./wayland-helper/winrects@cua/extension.js", "./wayland-helper/winrects@cua/metadata.json",
@@ -673,7 +673,7 @@ function skillsTarball(root: string): Buffer {
     fs.writeFileSync(path.join(folder, name), bytes);
   }
   const archive = path.join(root, "skills.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", path.join(root, "skills-tree"), top], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  execFileSync("tar", ["-czf", archive, "-C", path.join(root, "skills-tree"), top], { env: { ...process.env, COPYFILE_DISABLE: "1" }, timeout: 60_000 });
   return fs.readFileSync(archive);
 }
 
@@ -843,7 +843,7 @@ test("r2 6 a Wayland-only agent display, with no DISPLAY, is read and written", 
   const exec = /^exec sh -c '(.*)'$/m.exec(swayConfig("1280x800"))?.[1] as string;
   const target = path.join(b.root, "written");
   fs.mkdirSync(target, { mode: 0o700 });
-  execFileSync("/bin/sh", ["-c", exec], { env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: target, WAYLAND_DISPLAY: "wayland-3", SWAYSOCK: `${target}/sway-ipc.1.2.sock`, DISPLAY: "" } });
+  execFileSync("/bin/sh", ["-c", exec], { env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: target, WAYLAND_DISPLAY: "wayland-3", SWAYSOCK: `${target}/sway-ipc.1.2.sock`, DISPLAY: "" }, timeout: 20_000 });
   assert.doesNotMatch(fs.readFileSync(path.join(target, "ardia-agent-display.env"), "utf8"), /^DISPLAY=/m);
   assert.match(fs.readFileSync(path.join(target, "ardia-agent-display.env"), "utf8"), /^WAYLAND_DISPLAY=wayland-3$/m);
 }, SLOW_MS);

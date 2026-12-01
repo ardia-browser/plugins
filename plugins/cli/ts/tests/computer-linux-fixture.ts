@@ -162,7 +162,7 @@ export function tarball(root: string, driver: string, helper: Record<string, str
   fs.writeFileSync(path.join(folder, "LICENSE"), "MIT");
   fs.writeFileSync(path.join(folder, "THIRD_PARTY_NOTICES.md"), "notices");
   const archive = path.join(root, "driver.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", tree, top], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  execFileSync("tar", ["-czf", archive, "-C", tree, top], { env: { ...process.env, COPYFILE_DISABLE: "1" }, timeout: 60_000 });
   return fs.readFileSync(archive);
 }
 
