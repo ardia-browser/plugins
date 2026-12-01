@@ -242,7 +242,9 @@ export class Install {
 export function marked(marker: string): number[] {
   let listing = "";
   if (process.platform === "darwin") {
-    listing = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 }).stdout?.toString("utf8") ?? "";
+    const listed = spawnSync("/bin/ps", ["-x", "-E", "-ww", "-o", "pid=,command="], { maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
+    if (listed.error !== undefined || listed.status !== 0) throw new Error(`ps couldn't list the processes to reap (${listed.error?.message ?? `exit ${listed.status}`}), so children of ${marker} may still be running`);
+    listing = listed.stdout.toString("utf8");
   } else {
     for (const name of readdirSync("/proc")) {
       if (!/^\d+$/.test(name)) continue;
