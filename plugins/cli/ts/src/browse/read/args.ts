@@ -18,6 +18,7 @@ export function flags(): Record<string, "bool" | "value" | "multi"> {
   return {
     ...URL_FLAGS,
     "--http": "bool",
+    "--auto": "bool",
     "--stdin": "bool",
     "--links": "value",
     "--limit": "value",

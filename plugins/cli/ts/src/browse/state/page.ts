@@ -151,6 +151,7 @@ export class Page {
   pageScriptId: string | null = null;
   pageScriptUnsupported = false;
   fileChooserOpened: ((params: Json, session: string | null) => void) | null = null;
+  fetchGuarded = false;
   crashed = false;
   needsEnable = false;
   dialogAttach = false;

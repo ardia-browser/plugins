@@ -98,7 +98,7 @@ Prefer these over manual DOM scraping when they fit:
 - `p.paginateAll({ extract, next, maxPages?, dedupeBy?, waitMs?, changeTimeoutMs?, waitForSelector? })`: extracts and deduplicates structured rows across multiple pages in one turn, stopping when `next` disappears, disables, or rows stop changing.
 - `p.fetch(url, { method?, headers?, body? })`: runs `fetch()` inside the page with browser cookies and parses `.json` automatically.
 - `readUrls(urls, { selector?, concurrency?, maxChars? })`: fetches multiple same-site URLs in parallel using the tab's cookies without opening tabs.
-- `read(urls | { links, selector, limit, http })`: reads multiple pages in parallel background tabs.
+- `read(urls | { links, selector, limit, http, auto })`: reads multiple pages in parallel background tabs (`auto: true` tries HTTP first and falls back on SPA shells).
 
 ## Page Methods & DOM Evaluation
 
