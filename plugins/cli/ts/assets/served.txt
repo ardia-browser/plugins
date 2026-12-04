@@ -67,6 +67,8 @@ scripts list ts
 feedback ts
 triage ts
 triage file ts
+guide ts
+repl ts
 star ts
 notes ts
 pinned ts
