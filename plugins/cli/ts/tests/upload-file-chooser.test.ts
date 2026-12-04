@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
 import { uploadFiles } from "../src/browse/act/upload.ts";
 import { isMutation } from "../src/browse/cdp/browser.ts";
-import { BrowseError, Gated } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpError, Gated } from "../src/browse/daemon-errors.ts";
 import { Element, Page } from "../src/browse/state/page.ts";
 import type { Json } from "../src/browse/state/records.ts";
 import type { State } from "../src/browse/state/state.ts";
@@ -16,6 +16,7 @@ function makePage(opts: {
   onSend?: (method: string, params: Record<string, unknown>, session: string | null | undefined) => void;
 }) {
   const sent: Sent[] = [];
+  const refused: Sent[] = [];
   const mainSession = opts.mainSession ?? "S-MAIN";
   const frameSession = opts.frameSession ?? mainSession;
   const state = {
@@ -29,11 +30,15 @@ function makePage(opts: {
   (page as unknown as { call: (...args: unknown[]) => Promise<unknown> }).call = async () => opts.isInput ?? false;
   (page as unknown as { send: (method: string, params?: Record<string, unknown>, options?: { session?: string | null }) => Promise<Record<string, unknown>> }).send =
     async (method, params = {}, options = {}) => {
+      if (method === "DOM.setFileInputFiles" && !opts.isInput && refused.length === 0) {
+        refused.push({ method, params, session: options.session });
+        throw new CdpError(method, "Node is not a file input element");
+      }
       sent.push({ method, params, session: options.session });
       opts.onSend?.(method, params, options.session);
       return {};
     };
-  return { page, sent };
+  return { page, sent, refused };
 }
 
 describe("upload file chooser interception", () => {
@@ -52,7 +57,7 @@ describe("upload file chooser interception", () => {
   });
 
   test("clicking a non-file-input trigger intercepts Page.fileChooserOpened, sets files on the opened input, and turns interception off", async () => {
-    const { page, sent } = makePage({ isInput: false });
+    const { page, sent, refused } = makePage({ isInput: false });
     const el = new Element("F-MAIN", "obj-btn", 7, 'button "Select an image"');
 
     const outcome = await uploadFiles(page, el, ["/tmp/cover.jpg"], false, async (p) => {
@@ -60,6 +65,7 @@ describe("upload file chooser interception", () => {
     });
 
     expect(outcome).toEqual({ via: "chooser", mode: "selectSingle" });
+    expect(refused).toEqual([{ method: "DOM.setFileInputFiles", params: { files: ["/tmp/cover.jpg"], backendNodeId: 7 }, session: "S-MAIN" }]);
     expect(sent).toEqual([
       { method: "Page.setInterceptFileChooserDialog", params: { enabled: true }, session: "S-MAIN" },
       { method: "DOM.setFileInputFiles", params: { files: ["/tmp/cover.jpg"], backendNodeId: 99 }, session: "S-MAIN" },
@@ -144,6 +150,26 @@ describe("upload file chooser interception", () => {
     expect(caught).toBeInstanceOf(BrowseError);
     expect((caught as BrowseError).code).toBe("unsupported_file_chooser");
     expect(sent.at(-1)).toEqual({ method: "Page.setInterceptFileChooserDialog", params: { enabled: false }, session: "S-MAIN" });
+  });
+
+  test("an error other than a non-file-input target fails the upload without opening a chooser", async () => {
+    const { page, sent } = makePage({
+      isInput: true,
+      onSend: (method) => {
+        if (method === "DOM.setFileInputFiles") throw new CdpError(method, "No node with given id found");
+      },
+    });
+    const el = new Element("F-MAIN", "obj-gone", 8, "@e7");
+
+    let caught: unknown;
+    try {
+      await uploadFiles(page, el, ["/tmp/cover.jpg"], false);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CdpError);
+    expect(sent.map((item) => item.method)).toEqual(["DOM.setFileInputFiles"]);
   });
 
   test("turns a Gated refusal on Page.setInterceptFileChooserDialog into the upload policy_refused message", async () => {

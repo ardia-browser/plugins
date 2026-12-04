@@ -1,6 +1,6 @@
 import { shield } from "../cdp/cancel.ts";
 import { TimedOut, within } from "../changes/observe.ts";
-import { BrowseError, Gated } from "../daemon-errors.ts";
+import { BrowseError, CdpError, Gated } from "../daemon-errors.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
 import { CLEANUP_TIMEOUT, click } from "./pointer.ts";
@@ -10,15 +10,8 @@ export const FILE_CHOOSER_TIMEOUT = 3.0;
 export type UploadOutcome = { via: "input" | "chooser"; mode?: string };
 type ChooserEvent = { params: Json; session: string | null };
 
-const IS_FILE_INPUT = "(el) => Boolean(el && el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'file')";
-
-export async function isFileInput(page: Page, element: Element): Promise<boolean> {
-  try {
-    return Boolean(await page.call(IS_FILE_INPUT, [element], { frame: element.frame, read: true }));
-  } catch (error) {
-    if (error instanceof BrowseError) return false;
-    throw error;
-  }
+function notFileInput(error: unknown): boolean {
+  return error instanceof CdpError && /not a file input/i.test(error.cdpMessage);
 }
 
 async function sendFiles(page: Page, files: string[], backendNodeId: number, session: string | null): Promise<void> {
@@ -44,9 +37,11 @@ export async function uploadFiles(
   trigger: (page: Page, element: Element, humanize: boolean) => Promise<void> = (p, el, h) => click(p, el, h),
   timeoutSeconds = FILE_CHOOSER_TIMEOUT,
 ): Promise<UploadOutcome> {
-  if (await isFileInput(page, element)) {
+  try {
     await sendFiles(page, files, element.backendId, page.sessionFor(element.frame));
     return { via: "input" };
+  } catch (error) {
+    if (!notFileInput(error)) throw error;
   }
 
   const sessions = uniqueSessions(page, element.frame);
