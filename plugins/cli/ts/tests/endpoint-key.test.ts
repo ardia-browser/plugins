@@ -14,8 +14,6 @@ function wsKey(url: string): string {
   return `ws:${parts.scheme}://${parts.netloc}${parts.path}`;
 }
 
-// The key of the endpoint the daemon is handed: what daemonEnvironment() folds into its config, else the
-// ARDIA_PORT it leaves for the daemon to refuse, else the control file under the data root.
 function reachedKey(endpoint: Endpoint, environment: NodeJS.ProcessEnv): string {
   const config: JsonObject = new Map<string, Value>([["ws", endpoint.ws ?? null], ["port", endpoint.port ?? null]]);
   const { config: folded, env } = daemonEnvironment(config, environment);

@@ -140,8 +140,6 @@ export function endpointChoice(found: Found): Endpoint {
   return { ws, port: number, dataDir: found.value("data_dir") };
 }
 
-// The daemon refuses an ARDIA_PORT that isn't a port. Refuse it here instead, before a session is claimed
-// (and an idle one maybe closed to make room) for a daemon that can't start.
 export function checkEnvEndpoint(environment: NodeJS.ProcessEnv): void {
   let found: EnvEndpoint | null;
   try {
@@ -188,8 +186,6 @@ function wsKey(url: string): string {
   return `ws:${parts.scheme}://${parts.netloc}${parts.path}`;
 }
 
-// Keys the session by the endpoint its daemon will reach: the flags first, then the environment as
-// envEndpoint() reads it (ARDIA_WS, ARDIA_PORT, ARDIA_CDP_URL), the order daemonEnvironment() hands the daemon.
 export function endpointKey(endpoint: Endpoint, root: string, environment: NodeJS.ProcessEnv = process.env): string {
   if (endpoint.ws) return wsKey(endpoint.ws);
   if (endpoint.port !== undefined) return `port:${endpoint.port}`;
