@@ -892,7 +892,7 @@
       url: urlValue,
       title: () => pBrowse("get", "title").then(data("title")),
       snapshot: (options) => pBrowse("snapshot", ...(typeof options === "string" || Array.isArray(options) ? words(options)
-        : flags(options, { interactive: "-i", compact: "-c", depth: "-d", selector: "-s", urls: "-u", diff: "--diff", all: "--all", cached: "--cached" }))).then(text),
+        : flags(options, { interactive: "-i", compact: "-c", depth: "-d", selector: "-s", urls: "-u", diff: "--diff", all: "--all", cached: "--cached", fold: "--fold" }))).then(text),
       links: (pattern) => pBrowse("read", "--links", pattern == null ? "" : String(pattern), "--list").then(data("links"),
         (error) => { if (error.code === "no_links") return []; throw error; }),
       wait: pWait,
@@ -1672,6 +1672,7 @@
       selector: given.selector,
       urls: given.urls,
       all: given.all,
+      fold: given.fold,
     };
     const tree = await targetPage.snapshot(snapArg);
     const boundId = pageTargetIds.get(targetPage);

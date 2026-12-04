@@ -64,8 +64,8 @@ console.log(s2.text);
 
 - Returns `{ tree, diff, text }` (`text` is `diff` when shorter than the full tree, otherwise `tree`; printing or returning the object emits only `text`).
 - Pass `{ diff: false }` to always return the full tree.
-- Options: `interactive` (`-i`), `compact` (`-c`), `depth` (`-d`), `selector` (`-s`), `urls` (`-u`), `all` (`--all`), `cached` (`--cached`, reuses a recent snapshot when DOM, styles, scroll, viewport, focus, and form values are unchanged).
-- `page.screenshot({ format?, quality?, scale?, marks?, region?, inline? })` supports compact JPEG (`format: "jpeg", quality: 75`) and inline display.
+- Options: `interactive` (`-i`), `compact` (`-c`), `depth` (`-d`), `selector` (`-s`), `urls` (`-u`), `all` (`--all`), `cached` (`--cached`, reuses a recent snapshot when DOM, styles, scroll, viewport, focus, and form values are unchanged), `fold` (`--fold`, compacts repeated sibling subtrees into one-line rows while keeping all refs).
+- `page.screenshot({ format?, quality?, scale?, marks?, region?, inline? })` supports compact JPEG and WebP (`format: "webp", quality: 75`) and inline display.
 - `annotatedScreenshot(p?, opts?)` takes an annotated screenshot with numbered ref overlays and returns `{ path, ... }`.
 - `display(shot)` attaches a screenshot result inline when supported (transferred directly in memory over MCP).
 
