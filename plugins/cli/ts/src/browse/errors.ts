@@ -1,6 +1,6 @@
 import { crashValue } from "../crash.ts";
 import type { Crash } from "../crash.ts";
-import { ALIASES, MUTATING } from "./tables.ts";
+import { ALIASES } from "./tables.ts";
 
 export class BrowseError extends Error {
   constructor(
@@ -34,9 +34,11 @@ export function outcomeUnknown(action: string, why: string): BrowseError {
   return new BrowseError(`${why}; the outcome of ${action} is unknown, so it wasn't retried`, 1, "outcome_unknown");
 }
 
+export const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["a11y", "form", "get", "help", "is", "links", "query", "react", "snapshot", "styles", "tools", "version"]);
+
 function commandOf(command: string): { name: string; mutating: boolean } {
   const name = ALIASES[command] ?? command;
-  return { name, mutating: MUTATING.includes(name) };
+  return { name, mutating: !READ_ONLY_COMMANDS.has(name) };
 }
 
 export function mutatingCommand(command: string): boolean {

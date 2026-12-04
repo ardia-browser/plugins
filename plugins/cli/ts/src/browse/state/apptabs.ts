@@ -56,6 +56,7 @@ class ControlConn {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private held = false;
   private retired = false;
+  private socketGone = false;
 
   constructor(
     readonly key: string,
@@ -65,11 +66,17 @@ class ControlConn {
     private readonly caller: Caller | null,
     private readonly onClose: () => void,
     private readonly onSlot: () => void = () => {},
+    private readonly onSocketClosed: () => void = () => {},
   ) {
     this.socket = net.connect(file);
     this.socket.on("error", (error) => this.failAll(this.connected ? new ControlRefused("unreachable", error.message) : new NotConnected(error.message)));
     this.socket.on("end", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
-    this.socket.on("close", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
+    this.socket.on("close", () => {
+      this.failAll(new ControlRefused("unreachable", "the control socket closed"));
+      if (this.socketGone) return;
+      this.socketGone = true;
+      this.onSocketClosed();
+    });
     this.socket.once("connect", () => {
       this.connected = true;
       const fd = (this.socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
@@ -92,8 +99,8 @@ class ControlConn {
     return !this.closed && !this.retired && !this.socket.destroyed;
   }
 
-  get gone(): boolean {
-    return this.closed;
+  get socketClosed(): boolean {
+    return this.socketGone;
   }
 
   private retire(): void {
@@ -535,17 +542,19 @@ export async function controlCall(
       freshStat.ino,
       caller,
       () => {
-        if (created.gone) retiredPool.delete(created);
-        else retiredPool.set(created, pooled);
+        if (!created.socketClosed) retiredPool.set(created, pooled);
         const conns = controlPool.get(pooled);
         if (conns !== undefined) {
           const at = conns.indexOf(created);
           if (at >= 0) conns.splice(at, 1);
           if (conns.length === 0) controlPool.delete(pooled);
         }
-        wakePool(pooled);
       },
       () => wakePool(pooled),
+      () => {
+        retiredPool.delete(created);
+        wakePool(pooled);
+      },
     );
     live.push(created);
     return { conn: created, reused: false, dedicated: false, reserved: created.tryReserve() };

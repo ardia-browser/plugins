@@ -767,7 +767,7 @@ describe("P1 CodeRabbit review fixes", () => {
           if (typeof req["cancel"] === "number") continue;
           const argv = req["argv"] as string[];
           const reqId = req["req_id"] as number;
-          if (argv[0] === "abandoned") {
+          if (argv[0] === "snapshot") {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "abandoned\n", err: "" })}\n`);
             }, 120);
@@ -783,7 +783,7 @@ describe("P1 CodeRabbit review fixes", () => {
     const daemon = new SessionDaemon(new Found(), sockPath);
     try {
       const stop = new AbortController();
-      const first = daemon.run({ argv: ["abandoned"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      const first = daemon.run({ argv: ["snapshot"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
       setTimeout(() => stop.abort(), 20);
       expect((await first).code).toBe("interrupted");
       const next = await daemon.run({ argv: ["next"], stdin: null, json: false, full: false, maxOutput: null });
@@ -823,11 +823,11 @@ describe("P1 CodeRabbit review fixes", () => {
           }
           const argv = req["argv"] as string[];
           const reqId = req["req_id"] as number;
-          if (argv[0] === "wait") {
+          if (argv[0] === "a11y") {
             waitId = reqId;
             continue;
           }
-          if (argv[0] === "late" && connNo === 1) {
+          if (argv[0] === "get" && connNo === 1) {
             conn.write(`${JSON.stringify({ exit: 1, out: "", err: "closing\n", code: "session_closing", req_id: reqId })}\n`);
             continue;
           }
@@ -840,8 +840,8 @@ describe("P1 CodeRabbit review fixes", () => {
     try {
       expect((await daemon.run({ argv: ["probe"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:probe:1\n");
       const stop = new AbortController();
-      const waiting = daemon.run({ argv: ["wait"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
-      expect((await daemon.run({ argv: ["late"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:late:2\n");
+      const waiting = daemon.run({ argv: ["a11y"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      expect((await daemon.run({ argv: ["get"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:get:2\n");
       stop.abort();
       expect((await waiting).code).toBe("interrupted");
       const seen = await Promise.race([cancelSeen, new Promise<number>((resolve) => setTimeout(() => resolve(-2), 1000))]);

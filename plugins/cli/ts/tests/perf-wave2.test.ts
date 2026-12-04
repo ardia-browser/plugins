@@ -142,7 +142,7 @@ describe("Wave 2 persistent MCP daemon socket", () => {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "probed\n", err: "", req_id: reqId })}\n`);
             }, 150);
-          } else if (argv[0] === "slow") {
+          } else if (argv[0] === "styles") {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "late\n", err: "", req_id: reqId })}\n`);
             }, 400);
@@ -166,7 +166,7 @@ describe("Wave 2 persistent MCP daemon socket", () => {
       expect((await firstProbe).out).toBe("probed\n");
 
       const stop = new AbortController();
-      const slow = daemon.run({ argv: ["slow"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      const slow = daemon.run({ argv: ["styles"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
       const fast = daemon.run({ argv: ["fast"], stdin: null, json: false, full: false, maxOutput: null });
       setTimeout(() => stop.abort(), 15);
       const [slowAns, fastAns] = await Promise.all([slow, fast]);
@@ -238,7 +238,7 @@ describe("Wave 2 persistent MCP daemon socket", () => {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "waited\n", err: "", req_id: reqId })}\n`);
             }, 80);
-          } else if (argv[0] === "late" && connNo === 1) {
+          } else if (argv[0] === "get" && connNo === 1) {
             conn.write(`${JSON.stringify({ exit: 1, out: "", err: "closing\n", code: "session_closing", req_id: reqId })}\n`);
           } else {
             conn.write(`${JSON.stringify({ exit: 0, out: `ok:${argv[0]}:${connNo}\n`, err: "", req_id: reqId })}\n`);
@@ -251,10 +251,10 @@ describe("Wave 2 persistent MCP daemon socket", () => {
     try {
       expect((await daemon.run({ argv: ["probe"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:probe:1\n");
       const inFlight = daemon.run({ argv: ["wait"], stdin: null, json: false, full: false, maxOutput: null });
-      const late = daemon.run({ argv: ["late"], stdin: null, json: false, full: false, maxOutput: null });
+      const late = daemon.run({ argv: ["get"], stdin: null, json: false, full: false, maxOutput: null });
       const [waitAns, lateAns] = await Promise.all([inFlight, late]);
       expect(waitAns.out).toBe("waited\n");
-      expect(lateAns.out).toBe("ok:late:2\n");
+      expect(lateAns.out).toBe("ok:get:2\n");
       expect(connections).toBe(2);
     } finally {
       daemon.close();

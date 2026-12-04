@@ -752,11 +752,11 @@ export class SessionDaemon implements Daemon {
           const runOnce = async (id: number, bytes: Buffer): Promise<{ answer: DaemonAnswer; reused: boolean; conn: PersistentDaemonConn }> => {
             const { conn, reused } = await this.persistentConn(signal);
             const answer = await conn.request(bytes, id, request.argv[0] ?? "", seconds, isProbe || !reused, signal);
+            if (answer.code === "session_closing") conn.retire();
             return { answer, reused, conn };
           };
           try {
-            const { answer, reused, conn } = await runOnce(reqId, line);
-            if (answer.code === "session_closing") conn.retire();
+            const { answer, reused } = await runOnce(reqId, line);
             if (reused && answer.code === "session_closing" && !signal?.aborted && !mutatingCommand(request.argv[0] ?? "")) {
               const retryId = this.nextReqId++;
               const retryPayload = this.payload(request, true, retryId);

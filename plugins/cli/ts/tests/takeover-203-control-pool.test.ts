@@ -133,4 +133,35 @@ describe("pooled control calls on an engine that answers each connection seriall
     await firstHolder;
     await secondHolder;
   });
+
+  test("a retired socket keeps its slot until its own close event, so no third socket opens while two are still open", async () => {
+    const engine = await serialEngine();
+    const realConnect = net.connect;
+    const open = new Set<net.Socket>();
+    let openAtConnect = 0;
+    (net as unknown as { connect: typeof net.connect }).connect = ((...args: Parameters<typeof net.connect>) => {
+      const socket = realConnect(...args);
+      if (args[0] === engine.file) {
+        openAtConnect = Math.max(openAtConnect, open.size + 1);
+        open.add(socket);
+        socket.once("close", () => open.delete(socket));
+      }
+      return socket;
+    }) as typeof net.connect;
+    try {
+      const settle = (call: Promise<unknown>) => call.catch((error: unknown) => error);
+      const firstTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+      const firstHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.6));
+      expect(((await firstTimeout) as ControlRefused).code).toBe("timeout");
+      const secondTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+      const secondHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.6));
+      expect(((await secondTimeout) as ControlRefused).code).toBe("timeout");
+      expect(await controlCall(engine.file, null, "windows", null, 4)).toEqual({ ok: "windows" });
+      await firstHolder;
+      await secondHolder;
+      expect(openAtConnect).toBe(2);
+    } finally {
+      (net as unknown as { connect: typeof net.connect }).connect = realConnect;
+    }
+  });
 });

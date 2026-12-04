@@ -309,4 +309,29 @@ describe("a frame that may have reached the daemon is never treated as unsent", 
       await served.close();
     }
   });
+
+  test("every attempt that meets session_closing retires its socket, so a third command opens a fresh one", async () => {
+    const served = await rig((conn, connNo, frames) =>
+      answerLines(conn, connNo, frames, (req) => {
+        const argv = req["argv"] as string[];
+        if (connNo <= 2 && argv[0] !== "probe") {
+          conn.write(`${JSON.stringify({ exit: 1, out: "", err: "closing\n", code: "session_closing", req_id: req["req_id"] })}\n`);
+          return false;
+        }
+        return true;
+      }),
+    );
+    const daemon = new SessionDaemon(new Found(), served.sockPath);
+    try {
+      expect((await daemon.run(request(["probe"]))).out).toBe("ok:probe:1\n");
+      expect((await daemon.run(request(["get", "title"]))).code).toBe("session_closing");
+      expect(served.frames.filter((frame) => frame.endsWith(":get"))).toEqual(["1:get", "2:get"]);
+      expect((await daemon.run(request(["snapshot"]))).out).toBe("ok:snapshot:3\n");
+      expect(served.frames.filter((frame) => frame.endsWith(":snapshot"))).toEqual(["3:snapshot"]);
+      expect(served.connections()).toBe(3);
+    } finally {
+      daemon.close();
+      await served.close();
+    }
+  });
 });
