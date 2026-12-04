@@ -271,7 +271,7 @@ export class Daemon {
     this.exit(SHUTDOWN_EXIT);
   }
 
-  async run(onReady?: () => void): Promise<number> {
+  async run(): Promise<number> {
     if (this.lockFd === null) return 0;
     this.enterFolder();
     if (socketIsOurs(this.sock, this.dirFd)) unlinkQuietly(this.sock, this.dirFd);
@@ -294,7 +294,6 @@ export class Daemon {
     let watch: ReturnType<typeof setInterval> | null = null;
     try {
       if (!this.stopping) resetSpares();
-      onReady?.();
       if (!this.stopping) {
         void ensureCommands().catch((error: unknown) => log.exception("command preload failed", error));
         scheduleWarmSpare();
