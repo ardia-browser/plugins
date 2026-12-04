@@ -5,8 +5,9 @@ import path from "node:path";
 import { formatG, groupThousands } from "../../pylib/format.ts";
 import { joinedWords, pyFloat, pyLen } from "../../pylib/str.ts";
 import { shlexQuote } from "../../pylib/shlex.ts";
-import { click, hover, tap, TOUCH_OFF } from "../act/pointer.ts";
+import { click, hover, mouseClickAt, type Position, tap, TOUCH_OFF } from "../act/pointer.ts";
 import { drag, listAfter, listBefore } from "../act/drag.ts";
+import { hoverResult, markOverlays, revealedAfter } from "../act/reveal.ts";
 import { choose, comboKind, fieldFacts, type Filled, fill, plain, select, settledSuggestions, SUGGESTION_HINT_WAIT, setChecked, type Item, typeText, uniqueMatch, unwatchSuggestions, watchSuggestions } from "../act/fields.ts";
 import { asRecord, expectInput, mouseButton, overFrame, textInserted } from "../act/common.ts";
 import { scroll, SCROLL_DEFAULT } from "../act/scroll.ts";
@@ -21,12 +22,18 @@ import { Result } from "../daemon/render.ts";
 import { inputOf } from "../input/input.ts";
 import { COMMANDS_FETCH_BYTES, COMMANDS_PAGE_TEXT_MARK } from "../js/index.ts";
 import { flag } from "../metrics.ts";
+import { parseRef } from "../state/refs.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
+import { canUseNativeInput, nativeText } from "../state/tabtools.ts";
 import { newTab } from "./core.ts";
+import { targetScope } from "../state/state.ts";
+import * as temptabs from "../state/temptabs.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { leadingSelector, need, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
+import { resolveWithin, WITHIN_FLAG } from "./find-act.ts";
+import { tracksBorrowedNav } from "./borrowed.ts";
 
 export const APPEAR_WAIT = 3.0;
 const CHECKS_PRESENCE = new Set(["is"]);
@@ -34,10 +41,74 @@ export const NO_REACTION_HINT =
   "\n→ Nothing else on the page changed yet. Some fields only apply when you press Enter or leave them: " + "`press Enter` or `press Tab`, then check again";
 export const DOWNLOAD_FETCH_LIMIT = 50 * 1024 * 1024;
 
-export async function resolve(ctx: Ctx, selector: string): Promise<[Page, Element]> {
+export const LABEL_FALLBACK: ReadonlySet<string> = new Set(["fill", "select", "check", "uncheck"]);
+const NOT_A_LABEL = /^[#.[/(*>~+:@]|^[a-z-]+=|^-|^[a-z][\w-]*(?:\[|[.#:][a-z_-]|\s*[>~+]\s*\S)|\[[\w-]+\s*[~|^$*]?=/iu;
+const FORM_CONTROL_TAG = /^(?:input|textarea|select)$/iu;
+const FIELD_CONTROL_SELECTOR = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), textarea, select, [contenteditable=""], [contenteditable="true"], [role=textbox], [role=combobox], [role=searchbox], [role=spinbutton], [role=checkbox], [role=radio], [role=switch], [role=listbox]';
+const BY_LABEL = `(t) => { const ok = (el) => el && el.matches && el.matches(${JSON.stringify(FIELD_CONTROL_SELECTOR)}) ? el : null; return ok(ardiaBrowse.findLabel(t, true)) || ok(ardiaBrowse.findLabel(t, false)) || ok(ardiaBrowse.findAttr('placeholder', t, false)) || ok(ardiaBrowse.findAttr('name', t, true)); }`;
+
+export function labelShaped(selector: string): boolean {
+  return parseRef(selector) === null && !NOT_A_LABEL.test(selector) && /\p{L}/u.test(selector);
+}
+
+export function preferLabelFirst(selector: string, explicitSelector = false): boolean {
+  return !explicitSelector && labelShaped(selector) && !FORM_CONTROL_TAG.test(selector);
+}
+
+async function byLabel(ctx: Ctx, label: string): Promise<[Page, Element] | null> {
+  const page = await ctx.state.page();
+  const frame = (ctx.state.frameFor(page) || page.mainFrame) as string;
+  const element = await page.elementFrom(await page.call(BY_LABEL, [label], { frame, byValue: false, read: true }), frame, label);
+  if (element === null) return null;
+  flag("field_label_fallback", true);
+  return [page, element];
+}
+
+function missed(error: unknown): boolean {
+  return error instanceof BrowseError && (error.code === "not_found" || (!error.code && error.text.startsWith("Invalid selector")));
+}
+
+async function located(ctx: Ctx, selector: string, wait: number, explicitSelector = false): Promise<[Page, Element]> {
+  if (!LABEL_FALLBACK.has(ctx.command) || !labelShaped(selector)) return ctx.state.locate(selector, null, wait);
+  const labelFirst = preferLabelFirst(selector, explicitSelector);
+  if (labelFirst) {
+    const labelled = await byLabel(ctx, selector);
+    if (labelled !== null) return labelled;
+  }
+  try {
+    return await ctx.state.locate(selector, null, 0);
+  } catch (error) {
+    if (!missed(error)) throw error;
+  }
+  if (!labelFirst) {
+    const labelled = await byLabel(ctx, selector);
+    if (labelled !== null) return labelled;
+  }
+  try {
+    return await ctx.state.locate(selector, null, wait);
+  } catch (error) {
+    if (!missed(error)) throw error;
+    const late = await byLabel(ctx, selector);
+    if (late !== null) return late;
+    throw new BrowseError(
+      `Element not found: ${selector} (no CSS match, and no field is labelled, named or has the placeholder "${selector}"). Use an @ref from \`ardia browse form\` or \`snapshot -i\``,
+      null,
+      "not_found",
+    );
+  }
+}
+
+function withinOf(options: Record<string, unknown>): string | null {
+  if (options["within"] === undefined) return null;
+  const within = String(options["within"]);
+  if (!within.trim()) throw new Usage("--within takes a container: an @ref, a CSS selector, or text shown in the row, card or dialog");
+  return within;
+}
+
+export async function resolve(ctx: Ctx, selector: string, explicitSelector = false, within: string | null = null): Promise<[Page, Element]> {
   const reading = CHECKS_PRESENCE.has(ctx.command);
   if (!reading) await refuseIfDialogFor(ctx.state, selector, `\`${ctx.command}\``);
-  const [page, element] = await ctx.state.locate(selector, null, reading ? 0 : APPEAR_WAIT);
+  const [page, element] = within !== null ? await resolveWithin(ctx, selector, within) : await located(ctx, selector, reading ? 0 : APPEAR_WAIT, explicitSelector);
   if (!reading) await guardDrift(page, element, selector, ctx.command);
   return [page, element];
 }
@@ -63,19 +134,54 @@ export function consentNote(ctx: Ctx, given: Result): Result {
   return result;
 }
 
+function finiteCoord(raw: string, label: string): number {
+  let n: number;
+  try {
+    n = pyFloat(raw);
+  } catch {
+    throw new Usage(`${label} must be a finite number`);
+  }
+  if (!Number.isFinite(n)) throw new Usage(`${label} must be a finite number`);
+  return n;
+}
+
+function parsePosition(raw: unknown): Position | null {
+  if (raw === undefined || raw === null) return null;
+  const parts = String(raw).split(",");
+  if (parts.length !== 2 || !parts[0]?.trim() || !parts[1]?.trim()) {
+    throw new Usage("position must be x,y (CSS pixels from the element's top-left corner)");
+  }
+  return [finiteCoord(parts[0].trim(), "position x"), finiteCoord(parts[1].trim(), "position y")];
+}
+
+function parseClickCount(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 3) throw new Usage("--count must be 1, 2 or 3");
+  return n;
+}
+
 async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, given] = parse(argv, { "--new-tab": "bool", "--button": "value", "--no-humanize": "bool", "--touch": "bool", ...SELECTOR_FLAG }, SELECTOR_ALIAS);
+  const [options, given] = parse(
+    argv,
+    { "--new-tab": "bool", "--button": "value", "--position": "value", "--no-humanize": "bool", "--touch": "bool", ...SELECTOR_FLAG, ...WITHIN_FLAG },
+    SELECTOR_ALIAS,
+  );
   const args = withSelector(options, given, 0, 0);
-  need(args, 1, "click <selector> [--new-tab]");
+  need(args, 1, "click <selector> [--position x,y] [--new-tab]");
   const selector = args[0] as string;
-  const [page, element] = await resolve(ctx, selector);
+  const position = parsePosition(options["position"]);
+  if (position !== null && (options["new_tab"] || options["touch"])) {
+    throw new Usage("--position can't be combined with --new-tab or --touch");
+  }
+  const [page, element] = await resolve(ctx, selector, false, withinOf(options));
   const humanize = humanizing(ctx, options);
   if (options["new_tab"]) {
     const href = await page.call("(el) => { const a = el.closest('a[href]'); return a ? a.href : null; }", [element], { frame: element.frame });
     if (!href) throw new BrowseError(`--new-tab needs a link; ${selector} has no href`);
+    const bound = targetScope.getStore() !== undefined;
     const previous = ctx.state.current;
-    const tab = await newTab(ctx, String(href));
-    ctx.state.current = previous || tab.targetId;
+    const tab = await newTab(ctx, String(href), null, false, false, (late) => temptabs.mustClose(ctx.state, late, true), null, !bound);
+    if (!bound) ctx.state.current = previous || tab.targetId;
     return new Result({ clicked: selector, newTab: ctx.state.tabId(tab.targetId), url: tab.url });
   }
   if (options["touch"]) {
@@ -83,30 +189,35 @@ async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
     const done = touched ? new Result({ clicked: selector, touch: true }) : new Result({ clicked: selector, touch: false }, `✓ Done (${TOUCH_OFF})`);
     return consentNote(ctx, attach(done, report));
   }
-  const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left"));
-  return consentNote(ctx, attach(new Result({ clicked: selector }), report));
+  const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left", null, position));
+  return consentNote(ctx, attach(new Result({ clicked: selector, ...(position !== null ? { position } : {}) }), report));
 }
 
 async function cmdDblclick(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool" });
-  need(args, 1, "dblclick <selector>");
-  const [page, element] = await resolve(ctx, args[0] as string);
-  const [, report] = await observe(ctx, page, () => click(page, element, humanizing(ctx, options), 2));
-  return consentNote(ctx, attach(new Result({ clicked: args[0], count: 2 }), report));
+  const [options, args] = parse(argv, { "--position": "value", "--no-humanize": "bool", ...WITHIN_FLAG });
+  need(args, 1, "dblclick <selector> [--position x,y]");
+  const position = parsePosition(options["position"]);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
+  const [, report] = await observe(ctx, page, () => click(page, element, humanizing(ctx, options), 2, "left", null, position));
+  return consentNote(ctx, attach(new Result({ clicked: args[0], count: 2, ...(position !== null ? { position } : {}) }), report));
 }
 
 async function cmdHover(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool" });
-  need(args, 1, "hover <selector>");
-  const [page, element] = await resolve(ctx, args[0] as string);
-  const [, report] = await observe(ctx, page, () => hover(page, element, humanizing(ctx, options)));
-  return attach(new Result({ hovered: args[0] }), report);
+  const [options, args] = parse(argv, { "--position": "value", "--no-humanize": "bool", ...WITHIN_FLAG });
+  need(args, 1, "hover <selector> [--position x,y]");
+  const position = parsePosition(options["position"]);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
+  const baseline = page.loader(element.frame);
+  const marked = await markOverlays(page, element.frame);
+  const [, report] = await observe(ctx, page, () => hover(page, element, humanizing(ctx, options), position));
+  const revealed = marked ? await revealedAfter(ctx, page, element.frame, undefined, baseline) : [];
+  return attach(hoverResult(args[0] as string, revealed), report);
 }
 
 async function cmdFocus(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [, args] = parse(argv, { "--no-humanize": "bool" });
+  const [options, args] = parse(argv, { "--no-humanize": "bool", ...WITHIN_FLAG });
   need(args, 1, "focus <selector>");
-  const [page, element] = await resolve(ctx, args[0] as string);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
   const [, report] = await observe(ctx, page, () => page.focusElement(element));
   return attach(new Result({ focused: args[0] }), report);
 }
@@ -167,10 +278,11 @@ function samePair(a: unknown, b: unknown): boolean {
 }
 
 async function cmdFill(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(leadingSelector(argv), { "--no-humanize": "bool" }, {}, (positionals) => opaqueSlot("fill", positionals));
+  const explicitSelector = argv.some((token) => token === "-s" || token === "--selector" || token.startsWith("--selector="));
+  const [options, args] = parse(leadingSelector(argv), { "--no-humanize": "bool", ...WITHIN_FLAG }, {}, (positionals) => opaqueSlot("fill", positionals));
   need(args, 2, "fill <selector> <text>");
   const selector = args[0] as string;
-  const [page, element] = await resolve(ctx, selector);
+  const [page, element] = await resolve(ctx, selector, explicitSelector, withinOf(options));
   const text = args.slice(1).join(" ");
   const humanize = humanizing(ctx, options);
   const facts = await fieldFacts(page, element);
@@ -215,9 +327,9 @@ async function cmdFill(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 async function cmdType(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool", "--delay": "value" }, {}, (positionals) => opaqueSlot("type", positionals));
+  const [options, args] = parse(argv, { "--no-humanize": "bool", "--delay": "value", ...WITHIN_FLAG }, {}, (positionals) => opaqueSlot("type", positionals));
   need(args, 2, "type <selector> <text>");
-  const [page, element] = await resolve(ctx, args[0] as string);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
   const [retargeted, report] = await observe(ctx, page, () => typeText(page, element, args.slice(1).join(" "), humanizing(ctx, options)), [element, null]);
   return attach(typedResult("typed", args[0] as string, retargeted), report);
 }
@@ -242,13 +354,33 @@ async function cmdPress(ctx: Ctx, argv: string[]): Promise<Result> {
   const page = await ctx.state.page();
   const frame = ctx.state.frameFor(page) || page.mainFrame;
   const input = inputOf(page);
+  const combo = args[0] as string;
+  const allowNativePress = !humanize && !combo.includes("+") && input.heldKeys.size === 0 && (await canUseNativeInput(page));
   const [, report] = await observe(
     ctx,
     page,
-    () => expectInput(page, frame, () => input.gesture("press", () => input.pressCombo(args[0] as string, humanize)), { keydown: 1 }, "The key press"),
+    () =>
+      expectInput(
+        page,
+        frame,
+        () =>
+          input.gesture(
+            "press",
+            async () => {
+              if (allowNativePress) {
+                if (await input.tryNativeKey(combo)) return;
+                await page.requireVisible();
+              }
+              await input.pressCombo(combo, humanize, false, false, false);
+            },
+            { allowHidden: allowNativePress },
+          ),
+        { keydown: 1 },
+        "The key press",
+      ),
     [null, frame],
   );
-  return attach(new Result({ pressed: args[0] }), report);
+  return attach(new Result({ pressed: combo }), report);
 }
 
 async function cmdKeydown(ctx: Ctx, argv: string[]): Promise<Result> {
@@ -276,7 +408,8 @@ async function cmdKeyboard(ctx: Ctx, argv: string[]): Promise<Result> {
   const input = inputOf(page);
   const frame = ctx.state.frameFor(page) || page.mainFrame;
   if (args[0] === "inserttext") {
-    await page.requireVisible();
+    const allowNative = Boolean(text) && (await canUseNativeInput(page));
+    if (!allowNative) await page.requireVisible();
     const [, report] = await observe(
       ctx,
       page,
@@ -284,7 +417,16 @@ async function cmdKeyboard(ctx: Ctx, argv: string[]): Promise<Result> {
         expectInput(
           page,
           frame,
-          () => input.gesture("keyboard inserttext", () => page.send("Input.insertText", { text }, { inputEvent: true })),
+          () =>
+            input.gesture(
+              "keyboard inserttext",
+              async () => {
+                if (allowNative && (await nativeText(page, text))) return;
+                await page.requireVisible();
+                await page.send("Input.insertText", { text }, { inputEvent: true });
+              },
+              { allowHidden: allowNative },
+            ),
           text ? { "beforeinput|input": 1 } : {},
           "The text insert",
           null,
@@ -308,9 +450,9 @@ async function cmdKeyboard(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 async function cmdCheck(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool" });
+  const [options, args] = parse(argv, { "--no-humanize": "bool", ...WITHIN_FLAG });
   need(args, 1, `${ctx.command} <selector>`);
-  const [page, element] = await resolve(ctx, args[0] as string);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
   const wanted = ctx.command === "check";
   const [changed, report] = await observe(ctx, page, () => setChecked(page, element, wanted, humanizing(ctx, options)));
   return attach(checkedResult(wanted, args[0] as string, changed), report);
@@ -340,15 +482,16 @@ export async function selectIn(ctx: Ctx, page: Page, element: Element, selector:
 }
 
 async function cmdSelect(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool" });
+  const [options, args] = parse(argv, { "--no-humanize": "bool", ...WITHIN_FLAG });
   need(args, 2, "select <selector> <value...>");
-  const [page, element] = await resolve(ctx, args[0] as string);
+  const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
   return selectIn(ctx, page, element, args[0] as string, args.slice(1), humanizing(ctx, options));
 }
 
 export function dragText(outcome: Record<string, unknown>): string {
   let text: string;
-  if (!outcome["html5"]) text = "✓ Done";
+  if (outcome["synthetic"]) text = outcome["dropped"] ? "✓ Done (HTML5 drag and drop, sent as page drag events)" : "✓ Done (page drag events sent, but the target didn't accept the drop)";
+  else if (!outcome["html5"]) text = "✓ Done";
   else if (!outcome["started"]) text = "✓ Done (the page didn't start an HTML5 drag, so it was a plain mouse drag)";
   else if (outcome["dropped"] === false) text = "✓ Done (HTML5 drag; the target didn't accept the drop, so the page got no drop event)";
   else text = "✓ Done (HTML5 drag and drop)";
@@ -360,7 +503,7 @@ export function dragText(outcome: Record<string, unknown>): string {
 }
 
 async function cmdDrag(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool", "--before": "bool", "--after": "bool" });
+  const [options, args] = parse(argv, { "--no-humanize": "bool", "--before": "bool", "--after": "bool", "--synthetic": "bool" });
   need(args, 2, "drag <source> <target> [--before|--after]");
   if (options["before"] && options["after"]) throw new Usage("drag takes --before or --after, not both");
   const side = options["before"] ? "before" : options["after"] ? "after" : null;
@@ -369,7 +512,7 @@ async function cmdDrag(ctx: Ctx, argv: string[]): Promise<Result> {
   const [targetPage, target] = await resolve(ctx, args[1] as string);
   if (targetPage !== page) throw new BrowseError("Both ends of a drag must be in the same tab");
   const listed = await listBefore(page, source, target);
-  const [outcome, report] = await observe(ctx, page, () => drag(page, source, target, humanizing(ctx, options), side));
+  const [outcome, report] = await observe(ctx, page, () => drag(page, source, target, humanizing(ctx, options), side, Boolean(options["synthetic"])));
   if (listed) {
     const position = await listAfter(page, source.frame, listed);
     if (position) outcome["position"] = position;
@@ -425,17 +568,27 @@ async function cmdScrollintoview(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 async function cmdMouse(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool" });
-  need(args, 1, "mouse move <x> <y> | down [button] | up [button] | wheel <dy> [dx]");
+  const [options, args] = parse(argv, { "--no-humanize": "bool", "--button": "value", "--count": "value" });
+  need(args, 1, "mouse click <x> <y> [button] | dblclick <x> <y> [button] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx]");
   const page = await ctx.state.page();
   const input = inputOf(page);
   const mouse = input.pointer;
   const humanize = humanizing(ctx, options);
   const action = args[0];
+  if (action === "click" || action === "dblclick") {
+    need(args, 3, `mouse ${action} <x> <y> [button]`);
+    const x = finiteCoord(args[1] as string, "x");
+    const y = finiteCoord(args[2] as string, "y");
+    const button = (options["button"] as string | undefined) ?? (args.length > 3 ? (args[3] as string) : "left");
+    const count = action === "dblclick" ? 2 : options["count"] !== undefined ? parseClickCount(options["count"]) : 1;
+    flag("mouse_click", true);
+    const [, report] = await observe(ctx, page, () => mouseClickAt(page, x, y, button, count, humanize));
+    return attach(new Result({ clicked: [x, y], button: mouseButton(button), count }), report);
+  }
   if (action === "move") {
     need(args, 3, "mouse move <x> <y>");
-    const x = pyFloat(args[1] as string);
-    const y = pyFloat(args[2] as string);
+    const x = finiteCoord(args[1] as string, "x");
+    const y = finiteCoord(args[2] as string, "y");
     const needs = (await overFrame(page, x, y)) ? {} : { mousemove: 1 };
     await expectInput(page, page.mainFrame, () => input.gesture("mouse move", () => mouse.move(x, y, humanize), { keepHeld: true }), needs, "The mouse move");
     return new Result({ moved: true });
@@ -553,17 +706,17 @@ async function cmdDownload(ctx: Ctx, argv: string[]): Promise<Result> {
   return new Result({ path: args[1] }, `✓ Downloaded to ${args[1]}`);
 }
 
-register("click", cmdClick);
-register("dblclick", cmdDblclick);
+register("click", tracksBorrowedNav(cmdClick));
+register("dblclick", tracksBorrowedNav(cmdDblclick));
 register("hover", cmdHover);
 register("focus", cmdFocus);
-register("fill", cmdFill);
-register("type", cmdType);
-register("press", cmdPress);
-register(["keydown", "keyup"], cmdKeydown);
-register("keyboard", cmdKeyboard);
-register(["check", "uncheck"], cmdCheck);
-register("select", cmdSelect);
+register("fill", tracksBorrowedNav(cmdFill));
+register("type", tracksBorrowedNav(cmdType));
+register("press", tracksBorrowedNav(cmdPress));
+register(["keydown", "keyup"], tracksBorrowedNav(cmdKeydown));
+register("keyboard", tracksBorrowedNav(cmdKeyboard));
+register(["check", "uncheck"], tracksBorrowedNav(cmdCheck));
+register("select", tracksBorrowedNav(cmdSelect));
 register("drag", cmdDrag);
 register("upload", cmdUpload);
 register("scroll", cmdScroll);

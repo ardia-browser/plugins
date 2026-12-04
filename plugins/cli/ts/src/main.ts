@@ -1,6 +1,6 @@
 import { read, write, writeSync } from "node:fs";
 import { catchInterrupts } from "./control.ts";
-import type { NotesArgv } from "./browse/route.ts";
+import type { NotesArgv, ReplArgv } from "./browse/route.ts";
 import { interruptsIgnored, LIBC_UNAVAILABLE, LibcUnavailable, loadLibc, watchLifeline, writeWhole } from "./libc.ts";
 import { FLUSH_ARGUMENT, HISTORY_ARGUMENT, SCRIPT_RUNNER_ARGUMENT } from "./flush-argument.ts";
 import { bundledPython, installRoot } from "./install.ts";
@@ -26,7 +26,7 @@ function asksForVersion(argv: string[]): boolean {
 
 let browseServed = false;
 
-async function serveBrowse(argv: string[], python: string | null, notes?: NotesArgv): Promise<number | undefined> {
+async function serveBrowse(argv: string[], python: string | null, notes?: NotesArgv, repl?: ReplArgv): Promise<number | undefined> {
   const [browse, paths, { consentUnreadable }, { pluginMode }] = await Promise.all([
     import("./browse/index.ts"),
     import("./paths.ts"),
@@ -35,6 +35,7 @@ async function serveBrowse(argv: string[], python: string | null, notes?: NotesA
   ]);
   if (!paths.pathsAreText() || (!pluginMode() && consentUnreadable(argv))) return browse.refuseOrHandBack(argv, python);
   try {
+    if (repl !== undefined) return await browse.serveRepl(argv, repl, python);
     return await (notes === undefined ? browse.serveBrowse(argv, python) : browse.serveNotes(argv, notes, python));
   } catch (error) {
     if (error instanceof paths.NeedsPython) return browse.refuseOrHandBack(argv, python);
@@ -58,10 +59,15 @@ async function serve(argv: string[], python: string | null): Promise<number | un
 }
 
 async function serveOnce(argv: string[], python: string | null): Promise<number | undefined> {
-  const { invokesBrowse, notesArgv, pluginMode } = await import("./browse/route.ts");
+  const { invokesBrowse, notesArgv, pluginMode, replArgv } = await import("./browse/route.ts");
   if (pluginMode() || (invokesBrowse(argv) && servesNatively("browse"))) {
     browseServed = true;
     return serveBrowse(argv, python);
+  }
+  const repl = replArgv(argv);
+  if (repl !== undefined && servesNatively("repl")) {
+    browseServed = true;
+    return serveBrowse(argv, python, undefined, repl);
   }
   const notes = notesArgv(argv);
   if (notes !== undefined && servesNatively("notes")) {
@@ -140,12 +146,24 @@ async function main(words: string[]): Promise<number> {
     process.exit(await failWithoutAddon(failure, routed.lifeline));
   }
   if (routed !== undefined) watchLifeline(routed.lifeline);
+  if (argv.includes("mcp")) {
+    const mcp = await import("./mcp/index.ts");
+    const managed = mcp.mcpManageArgv(argv);
+    if (managed !== undefined) process.exit(mcp.mcpManageMain(managed));
+    const parsed = mcp.mcpArgv(argv);
+    if (parsed !== undefined) process.exit(await mcp.mcpMain(parsed));
+  }
   if (!interruptsIgnored()) catchInterrupts();
   const handBack = routed === undefined ? notInThisBuild : () => HAND_BACK;
   if (argv.some((word) => word.includes(LOSSY))) {
     const recovered = (await import("./argv-bytes.ts")).rawArguments(argv.length);
     if (recovered === undefined) return handBack();
     argv.splice(0, argv.length, ...recovered);
+  }
+  if (!process.env.ARDIA_BROWSE_FOR_PLUGIN) {
+    const placed = (await import("./endpoint-flags.ts")).placeEndpointFlags(argv);
+    if (placed.dropped.includes("--port")) (await import("./telemetry.ts")).noteDroppedEndpoint();
+    argv.splice(0, argv.length, ...placed.argv);
   }
   if (asksForVersion(argv) && servesNatively("--version") && !process.env.ARDIA_BROWSE_FOR_PLUGIN) {
     try {

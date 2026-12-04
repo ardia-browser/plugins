@@ -2,6 +2,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -40,6 +41,10 @@ STRIPPED_ENV_PREFIXES = ("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_EFF
 KEPT_ENV = {"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_USE_VERTEX"}
 SHELL_TOOLS = {"Bash", "command_execution"}
+MCP_PREFIX = "mcp-"
+MCP_SERVER = "ardia"
+MCP_TOOLS = ("browser_repl", "browser_act")
+MCP_TOOL_TIMEOUT_S = 600
 
 
 def log(msg):
@@ -184,6 +189,18 @@ def launch(opts):
         shutil.rmtree(data)
     data.mkdir(parents=True)
     (data / "onboarding.json").write_text(json.dumps({"version": 1, "completedAt": 1}))
+    (data / "session.json").write_text(json.dumps({
+        "version": 2,
+        "profiles": {"default": {"id": "default", "name": "Personal", "color": "plum", "icon": None, "createdAt": 0}},
+        "profileOrder": ["default"],
+        "windows": [{"id": "w1", "profileId": "default", "incognito": False, "sidebarOpen": True,
+                     "frame": [80, 80, 1280, 800], "createdAt": 1, "tabIds": [], "activeTabIds": {}}],
+        "windowOrder": ["w1"],
+        "focusedWindowId": "w1",
+        "tabs": [], "groups": [], "splits": [], "closedTabs": [], "closedWindows": [],
+        "closedGroups": [], "cleanedTabs": [],
+        "settings": {"cliControl": True},
+    }))
     logfile = data / "app.out.log"
     t0 = time.monotonic()
     env_args = ["--env", "ARDIA_BACKGROUND=1", "--env", f"ARDIA_DATA_DIR={data}",
@@ -206,9 +223,13 @@ def launch(opts):
              "app": str(app), "ardia_test": opts["ardia_test"], "data": str(data)}
     write_json(instance, state)
     wait_until(lambda: "Browser" in devtools(opts, "GET", "/json/version"), 60, "DevTools /json/version", pid=pid)
+    sock_deadline = time.monotonic() + 5.0
+    while time.monotonic() < sock_deadline and not (data / "ArdiaControl.sock").exists():
+        time.sleep(0.1)
+    state["control_sock"] = (data / "ArdiaControl.sock").exists()
     state["launch_s"] = round(time.monotonic() - t0, 2)
     write_json(instance, state)
-    log(f"launched Ardia pid {pid} on port {opts['port']} in {state['launch_s']} s")
+    log(f"launched Ardia pid {pid} on port {opts['port']} in {state['launch_s']} s (control_sock={state['control_sock']})")
     return state, False
 
 
@@ -276,12 +297,25 @@ def stop_browse_daemons(data):
 
 def prepare_tab(opts, task):
     extras = task.get("extra_urls", []) if task.get("preopen_extra") else []
+    extra_set = set(extras)
+    allowed_ports = set((task.get("server") or {}).get("ports") or [])
     seen = []
+
+    def is_start(tab):
+        url = tab.get("url") or ""
+        if not tab.get("title"):
+            return False
+        if url == task["start_url"]:
+            return True
+        if url in extra_set or not allowed_ports:
+            return False
+        parsed = urllib.parse.urlparse(url)
+        return parsed.hostname in ("127.0.0.1", "localhost") and parsed.port in allowed_ports
 
     def ready():
         current = pages(opts)
         seen[:] = [[t.get("url"), t.get("title")] for t in current]
-        starts = [t for t in current if t.get("url") == task["start_url"] and t.get("title")]
+        starts = [t for t in current if is_start(t)]
         return seen if len(current) == 1 + len(extras) and starts else None
 
     for attempt in range(3):
@@ -314,6 +348,128 @@ def reach_line(opts):
     return f"Use the `ardia` command with `--port {opts['port']}` to reach this Ardia instance."
 
 
+def split_agent(agent):
+    agent = str(agent or "")
+    if agent.startswith(MCP_PREFIX):
+        return agent[len(MCP_PREFIX):], True
+    return agent, False
+
+
+def mcp_line(opts):
+    return (f"Drive this Ardia instance (DevTools port {opts['port']}) only through the `{MCP_SERVER}` MCP server, "
+            "not the shell `ardia` command. Default to `browser_repl` (persistent JS REPL; top-level const/let survive "
+            "calls; no shell quoting). Use fast `page.*` methods instead of `browse(...)`: `page.here()`, "
+            "`page.snapshot({interactive:true})`, `page.read()`, `page.form()`, `page.click(sel, {receipt:true})`, "
+            "`page.fill(sel, val)`, `page.fillForm(pairs)`, `page.select(sel, val)`, `page.locator(sel)` / "
+            "`page.getByRole(role, {name, within})` / `page.getByLabel(lbl)`, `page.fetch(url)` (with page cookies), "
+            "`readUrls(urls)`, `openTab(url)`, `listTabs()`, `useTab(id)`, `page.assertText(s)`. "
+            "Put loops, multi-field fills, JS filtering of long snapshots/lists, and final verification inside ONE "
+            "`browser_repl` call and return only compact results. Use `browser_act` for `screenshot --scale 0.5 --marks`.")
+
+
+def mcp_server(opts, data):
+    env = {"ARDIA_DATA_DIR": str(data), "PATH": agent_env(opts)["PATH"]}
+    if opts.get("humanize"):
+        env["AGENT_BROWSER_HUMANIZE"] = "1"
+    return {"command": ardia_bin(opts), "args": ["--port", str(opts["port"]), "--data-dir", str(data), "mcp"], "env": env}
+
+
+def write_mcp_config(path, server):
+    config = {"mcpServers": {MCP_SERVER: {"type": "stdio", "command": server["command"], "args": server["args"],
+                                          "env": server["env"]}}}
+    Path(path).write_text(json.dumps(config, indent=2) + "\n")
+    return Path(path)
+
+
+def mcp_claude_command(model, effort, prompt, config_path):
+    cmd = claude_command(model, effort, prompt)
+    return cmd[:2] + ["--mcp-config", str(config_path), "--tools", "Read,Write"] + cmd[2:]
+
+
+def mcp_codex_command(model, effort, workdir, prompt, server):
+    cmd = codex_command(model, effort, workdir, prompt)
+    key = f"mcp_servers.{MCP_SERVER}"
+    env = ", ".join(f"{k} = {json.dumps(v)}" for k, v in server["env"].items())
+    flags = ["-c", f"{key}.command={json.dumps(server['command'])}", "-c", f"{key}.args={json.dumps(server['args'])}",
+             "-c", f"{key}.env={{ {env} }}", "-c", f"{key}.tool_timeout_sec={MCP_TOOL_TIMEOUT_S}",
+             "-c", f"{key}.startup_timeout_sec=60"]
+    return cmd[:-1] + flags + [prompt]
+
+
+def result_text(content):
+    if isinstance(content, dict):
+        content = content.get("content", content.get("text", ""))
+    if isinstance(content, list):
+        return "\n".join(str(x.get("text", "")) for x in content if isinstance(x, dict))
+    return "" if content is None else str(content)
+
+
+def mcp_input_text(tool, args):
+    if not isinstance(args, dict):
+        return ""
+    if tool == "browser_repl":
+        return str(args.get("code") or "")
+    parts = [str(args.get("command") or "")]
+    if isinstance(args.get("args"), list):
+        parts.extend(str(a) for a in args["args"])
+    if args.get("stdin"):
+        parts.append(str(args["stdin"]))
+    return " ".join(p for p in parts if p)
+
+
+def mcp_stats(agent, lines):
+    calls, by_tool, errors, out_chars, shell = 0, {}, 0, 0, 0
+    source_peeks, direct_api = 0, 0
+    claude_prefix = f"mcp__{MCP_SERVER}__"
+    pending = set()
+    for e in lines:
+        kind = e.get("type")
+        if agent == "claude":
+            if kind == "assistant" and not e.get("parent_tool_use_id"):
+                for block in e.get("message", {}).get("content", []):
+                    if block.get("type") != "tool_use":
+                        continue
+                    name = block.get("name") or ""
+                    if name.startswith(claude_prefix):
+                        tool = name[len(claude_prefix):]
+                        calls += 1
+                        by_tool[tool] = by_tool.get(tool, 0) + 1
+                        inp_text = mcp_input_text(tool, block.get("input"))
+                        if SOURCE_PEEK.search(inp_text):
+                            source_peeks += 1
+                        if DIRECT_API.search(inp_text):
+                            direct_api += 1
+                        if block.get("id"):
+                            pending.add(block["id"])
+                    elif name in SHELL_TOOLS:
+                        shell += 1
+            elif kind == "user":
+                for block in e.get("message", {}).get("content", []):
+                    if block.get("type") == "tool_result" and block.get("tool_use_id") in pending:
+                        pending.discard(block.get("tool_use_id"))
+                        out_chars += len(result_text(block.get("content")))
+                        errors += 1 if block.get("is_error") else 0
+        elif kind == "item.completed":
+            item = e.get("item", {})
+            if item.get("type") == "mcp_tool_call" and item.get("server") == MCP_SERVER:
+                tool = item.get("tool") or ""
+                calls += 1
+                by_tool[tool] = by_tool.get(tool, 0) + 1
+                inp_text = mcp_input_text(tool, item.get("arguments"))
+                if SOURCE_PEEK.search(inp_text):
+                    source_peeks += 1
+                if DIRECT_API.search(inp_text):
+                    direct_api += 1
+                out_chars += len(result_text(item.get("result")))
+                result = item.get("result") if isinstance(item.get("result"), dict) else {}
+                failed = item.get("status") == "failed" or bool(item.get("error")) or bool(result.get("isError"))
+                errors += 1 if failed else 0
+            elif item.get("type") in SHELL_TOOLS:
+                shell += 1
+    return {"mcp_calls": calls, "mcp_by_tool": by_tool, "mcp_errors": errors, "mcp_output_chars": out_chars,
+            "mcp_source_peeks": source_peeks, "mcp_direct_api": direct_api, "shell_commands": shell}
+
+
 def claude_command(model, effort, prompt):
     return ["claude", "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--setting-sources", "project", "--strict-mcp-config",
@@ -344,8 +500,34 @@ def codex_command(model, effort, workdir, prompt):
             "--disable", "memories", "-C", str(workdir), prompt]
 
 
+SOURCE_PEEK = re.compile(r"(?:\b(?:curl|wget|python3?|node)\b[^\n]*(?:127\.0\.0\.1|localhost)[^\n]*\.js\b|document\.scripts)", re.I)
+DIRECT_API = re.compile(r"(?:\b(?:curl|wget)\b[^\n]*(?:127\.0\.0\.1|localhost)[^\n]*/api/|fetch\(\s*['\"][^'\"]*/api/)", re.I)
+
+
+def inspect_trace(cmds_and_outs):
+    out_chars = 0
+    cli_errors = 0
+    source_peeks = 0
+    direct_api = 0
+    for cmd, out, exit_code in cmds_and_outs:
+        text = out or ""
+        out_chars += len(text)
+        if exit_code not in (0, None) or "Exit code 1" in text or "\n✗ " in f"\n{text}":
+            cli_errors += 1
+        if SOURCE_PEEK.search(cmd or ""):
+            source_peeks += 1
+        if DIRECT_API.search(cmd or ""):
+            direct_api += 1
+    return {
+        "output_chars": out_chars,
+        "cli_errors": cli_errors,
+        "shortcuts": {"source_peeks": source_peeks, "direct_api": direct_api},
+    }
+
+
 def parse_claude(lines):
     tools, turns, final, result, init = [], 0, None, None, None
+    pending, trace = {}, []
     for e in lines:
         kind = e.get("type")
         if kind == "system" and e.get("subtype") == "init":
@@ -355,10 +537,22 @@ def parse_claude(lines):
             for block in e.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
                     inp = block.get("input", {})
-                    tools.append({"name": block.get("name"),
-                                  "input": (inp.get("command") or inp.get("skill") or json.dumps(inp))[:400]})
+                    text_in = inp.get("command") or inp.get("skill") or json.dumps(inp)
+                    tools.append({"name": block.get("name"), "input": text_in[:400]})
+                    if block.get("id"):
+                        pending[block["id"]] = (block.get("name"), text_in)
                 elif block.get("type") == "text":
                     final = block.get("text")
+        elif kind == "user":
+            for block in e.get("message", {}).get("content", []):
+                if block.get("type") == "tool_result":
+                    tid = block.get("tool_use_id")
+                    name, cmd = pending.pop(tid, (None, ""))
+                    content = block.get("content", "")
+                    if isinstance(content, list):
+                        content = "\n".join(x.get("text", "") for x in content if isinstance(x, dict))
+                    if name in SHELL_TOOLS:
+                        trace.append((cmd, str(content), 1 if block.get("is_error") else None))
         elif kind == "result":
             result = e
     tokens = cost = None
@@ -378,11 +572,12 @@ def parse_claude(lines):
             "cli_duration_ms": result.get("duration_ms") if result else None,
             "cli_duration_api_ms": result.get("duration_api_ms") if result else None,
             "cli_result_subtype": result.get("subtype") if result else None,
-            "cli_is_error": result.get("is_error") if result else None, "init": init}
+            "cli_is_error": result.get("is_error") if result else None, "init": init,
+            **inspect_trace(trace)}
 
 
 def parse_codex(lines):
-    tools, final, usage, turns, errors = [], None, {}, 0, []
+    tools, final, usage, turns, errors, trace = [], None, {}, 0, [], []
     for e in lines:
         kind = e.get("type")
         if kind == "turn.completed":
@@ -398,16 +593,20 @@ def parse_codex(lines):
             elif t == "error":
                 errors.append(item.get("message", "")[:400])
             elif t not in ("reasoning", "todo_list"):
-                tools.append({"name": t, "input": (item.get("command") or item.get("tool") or json.dumps(
-                    {k: v for k, v in item.items() if k != "aggregated_output"}))[:400], "exit_code": item.get("exit_code")})
+                cmd = item.get("command") or item.get("tool") or json.dumps(
+                    {k: v for k, v in item.items() if k != "aggregated_output"})
+                tools.append({"name": t, "input": cmd[:400], "exit_code": item.get("exit_code")})
+                if t in SHELL_TOOLS:
+                    trace.append((cmd, item.get("aggregated_output", ""), item.get("exit_code")))
         elif kind in ("turn.failed", "error"):
             errors.append(json.dumps(e)[:400])
     inp, out = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
-    tokens = {"input": inp, "cached_input": usage.get("cached_input_tokens", 0), "output": out,
+    cached = usage.get("cached_input_tokens", 0)
+    tokens = {"input": inp, "cached_input": cached, "uncached_input": max(0, inp - cached), "output": out,
               "reasoning_output": usage.get("reasoning_output_tokens", 0), "total": inp + out,
               "raw_usage": usage} if usage else None
     return {"tokens": tokens, "cost_usd": None, "tool_calls": len(tools), "tools": tools, "turns": turns,
-            "final_message": final, "errors": errors}
+            "final_message": final, "errors": errors, **inspect_trace(trace)}
 
 
 def notes_snapshot(data):
@@ -416,8 +615,10 @@ def notes_snapshot(data):
 
 
 def run(task_id, agent, run_id, results_dir, overrides=None, contender=None, on_agent_start=None):
+    named = agent
+    agent, via_mcp = split_agent(agent)
     if agent not in MODELS:
-        raise SystemExit("agent must be claude or codex")
+        raise SystemExit("agent must be claude, codex, mcp-claude or mcp-codex")
     opts = options(overrides)
     data, _, codex_home = lane_paths(opts)
     task = registry.task(task_id, int(opts.get("port_offset") or 0))
@@ -442,15 +643,20 @@ def run(task_id, agent, run_id, results_dir, overrides=None, contender=None, on_
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True)
     target = "claude-code" if agent == "claude" else "codex"
-    sh([ardia_bin(opts), "skills", "install", "--target", target, "--project"], cwd=workdir,
-       env=agent_env(opts)).check_returncode()
-    prompt = f"{task['prompt']}\n\n{reach_line(opts)}"
+    if not via_mcp:
+        sh([ardia_bin(opts), "skills", "install", "--target", target, "--project"], cwd=workdir,
+           env=agent_env(opts)).check_returncode()
+    prompt = f"{task['prompt']}\n\n{mcp_line(opts) if via_mcp else reach_line(opts)}"
     extra = {"ARDIA_DATA_DIR": str(data)}
     if opts["humanize"]:
         extra["AGENT_BROWSER_HUMANIZE"] = "1"
+    server = mcp_server(opts, data) if via_mcp else None
     if agent == "codex":
         extra.update(codex_env(codex_home))
-        cmd = codex_command(model, effort, workdir, prompt)
+        cmd = mcp_codex_command(model, effort, workdir, prompt, server) if via_mcp else codex_command(model, effort, workdir, prompt)
+    elif via_mcp:
+        extra["ENABLE_TOOL_SEARCH"] = "false"
+        cmd = mcp_claude_command(model, effort, prompt, write_mcp_config(workdir / "ardia-mcp.json", server))
     else:
         cmd = claude_command(model, effort, prompt)
     env = agent_env(opts, extra)
@@ -480,9 +686,12 @@ def run(task_id, agent, run_id, results_dir, overrides=None, contender=None, on_
         check = {"pass": False, "error": str(e)}
     passed, reset_by_agent = grading.grade(check, timed_out, baseline_reset_at_ms=baseline.get("reset_at_ms"))
     completed = check.get("completed_at_ms")
-    parsed = (parse_claude if agent == "claude" else parse_codex)(read_jsonl(events))
+    lines = read_jsonl(events)
+    parsed = (parse_claude if agent == "claude" else parse_codex)(lines)
+    via = mcp_stats(agent, lines) if via_mcp else None
+    shell_count = sum(1 for t in parsed["tools"] if t["name"] in SHELL_TOOLS)
     record = {
-        "run_id": run_id, "side": "ardia", "contender": contender or f"ardia-{agent}", "agent": agent,
+        "run_id": run_id, "side": "ardia", "contender": contender or f"ardia-{named}", "agent": agent,
         "task": task_id, "started_at": started_at.isoformat(timespec="milliseconds"),
         "model": model, "effort": effort, "claude_route": claude_route_label(opts) if agent == "claude" else None,
         "cli": cli, "humanize": opts["humanize"], "notes_kept": opts["keep_notes"],
@@ -490,7 +699,7 @@ def run(task_id, agent, run_id, results_dir, overrides=None, contender=None, on_
         "wall_s": round(wall, 3), "timed_out": timed_out, "deadline_s": deadline, "exit_code": code,
         "pass": passed, "reset_by_agent": reset_by_agent,
         "time_to_correct_s": round(completed / 1000 - start_epoch, 3) if passed and completed else None,
-        "commands": sum(1 for t in parsed["tools"] if t["name"] in SHELL_TOOLS),
+        "commands": shell_count + via["mcp_calls"] if via else shell_count,
         "matched": check.get("matched"), "total": check.get("total"), "extra": check.get("extra"),
         "method": check.get("method"), "invariants": check.get("invariants"),
         "check": check, "check_details": check.get("details"), **parsed,
@@ -501,6 +710,13 @@ def run(task_id, agent, run_id, results_dir, overrides=None, contender=None, on_
                   "ours_in_front": state["pid"] in (front_before, front_after)},
         "browse_daemons_stopped": daemons, "events_file": str(events), "stderr_file": str(stderr),
     }
+    if via:
+        record.update(via, via="mcp", mcp_server=server)
+        record["output_chars"] = (record.get("output_chars") or 0) + via["mcp_output_chars"]
+        shortcuts = dict(record.get("shortcuts") or {})
+        shortcuts["source_peeks"] = shortcuts.get("source_peeks", 0) + via["mcp_source_peeks"]
+        shortcuts["direct_api"] = shortcuts.get("direct_api", 0) + via["mcp_direct_api"]
+        record["shortcuts"] = shortcuts
     write_json(out_json, record)
     log(f"{run_id}: pass={passed} wall={record['wall_s']} s tokens={(record['tokens'] or {}).get('total')} "
         f"commands={record['commands']} -> {out_json}")

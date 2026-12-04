@@ -17,7 +17,7 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
 import { readTextPy } from "./pyfile.ts";
-import { currentOrNew, frameOrMain, originOf, pyIntArg, resolve } from "./shared.ts";
+import { currentOrNew, frameOrMain, originOf, pyIntArg, refuseOnBorrowed, resolve } from "./shared.ts";
 import "../snapshot/collect.ts";
 import { siteToolsHeader } from "./tool.ts";
 
@@ -81,6 +81,14 @@ export async function cmdGet(ctx: Ctx, argv: string[]): Promise<Result> {
     if (count === 0) count = await pierce.countAll(page, frame, args[1] as string);
     return new Result({ count, selector: args[1] }, String(count));
   }
+  if (what === "texts") {
+    need(args, 2, "get texts <selector>");
+    const frame = frameOrMain(ctx, page);
+    const raw = await page.call("(s) => ardiaBrowse.queryAll(s).slice(0, 1000).map((el) => (el.innerText != null ? el.innerText : el.textContent || '').trim())", [args[1]], { frame, read: true });
+    let texts = Array.isArray(raw) ? raw.map((item) => String(item ?? "")) : [];
+    if (texts.length === 0) texts = await pierce.textsAll(page, frame, args[1] as string);
+    return new Result({ texts, selector: args[1] }, texts.join("\n"), true);
+  }
   need(args, 2, `get ${what} <selector>`);
   let element: Element;
   [page, element] = await resolve(ctx, args[1] as string);
@@ -118,19 +126,36 @@ export async function cmdGet(ctx: Ctx, argv: string[]): Promise<Result> {
   throw new Usage(`Unknown get subcommand: ${what}`);
 }
 
+export const ELEMENT_STATES = ["visible", "hidden", "enabled", "disabled", "checked", "unchecked", "editable", "required"];
+const REQUIRED = "(el) => el.required === true || el.getAttribute('aria-required') === 'true'";
+
+export function checkedState(what: string, context: string): void {
+  if (!ELEMENT_STATES.includes(what)) throw new Usage(`Unknown ${context}: ${what} (${ELEMENT_STATES.join(", ")})`);
+}
+
+export async function elementIs(page: Page, element: Element, what: string): Promise<boolean> {
+  if (what === "visible" || what === "hidden") {
+    const visible = Boolean(await page.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame }));
+    return what === "visible" ? visible : !visible;
+  }
+  if (what === "required") return Boolean(await page.call(REQUIRED, [element], { frame: element.frame }));
+  const facts = record(await page.call("(el) => ardiaBrowse.info(el)", [element], { frame: element.frame }));
+  if (what === "enabled") return !facts["disabled"];
+  if (what === "disabled") return Boolean(facts["disabled"]);
+  if (what === "checked") return Boolean(facts["checked"]);
+  if (what === "unchecked") return !facts["checked"];
+  return Boolean(facts["editable"]) && !facts["disabled"];
+}
+
 export async function cmdIs(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   need(args, 2, "is visible|enabled|checked <selector>");
   const what = args[0] as string;
+  checkedState(what, "is subcommand");
   const [page, element] = await resolve(ctx, args[1] as string);
   const origin = originOf(page, element.frame);
-  let value: unknown;
-  if (what === "visible") value = await page.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame });
-  else if (what === "enabled" || what === "checked") {
-    const info = record(await page.call("(el) => ardiaBrowse.info(el)", [element], { frame: element.frame }));
-    value = what === "enabled" ? !info["disabled"] : info["checked"];
-  } else throw new Usage(`Unknown is subcommand: ${what} (visible, enabled, checked)`);
-  return new Result({ origin: origin ? `${origin}/` : origin, [what]: Boolean(value) }, value ? "true" : "false");
+  const value = await elementIs(page, element, what);
+  return new Result({ origin: origin ? `${origin}/` : origin, [what]: value }, value ? "true" : "false");
 }
 
 function ms(value: unknown): string {
@@ -142,7 +167,10 @@ function ms(value: unknown): string {
 export async function cmdVitals(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   const page = args.length ? await currentOrNew(ctx) : await ctx.state.page();
-  if (args.length) await navigate(ctx, page, normalizeUrl(args[0] as string));
+  if (args.length) {
+    refuseOnBorrowed(ctx, page, "navigate");
+    await navigate(ctx, page, normalizeUrl(args[0] as string));
+  }
   const data = record(await page.call("() => ardiaBrowse.vitals()", [], { frame: page.mainFrame, read: true }));
   const react = [...page.initScripts.values()].includes("react");
   data["hydration"] = react ? await mediaHooks.hydration(page) : null;
@@ -198,6 +226,7 @@ export async function cmdDiff(ctx: Ctx, argv: string[]): Promise<Result> {
     );
     need(positional, 2, "diff url <url1> <url2>");
     const page = await currentOrNew(ctx);
+    refuseOnBorrowed(ctx, page, "navigate");
     const shots: Uint8Array[] = [];
     const texts: string[] = [];
     for (const url of positional.slice(0, 2)) {

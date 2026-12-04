@@ -94,8 +94,9 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
   line. `ardia skills list` prints each shipped skill's name and description (the front matter), tab-separated.
   Neither needs Ardia, writes a file or prints to stderr, and both exit 0 (141, quietly, when the reader closes the
   pipe). `ardia --help` tells an agent to run `ardia --skill` unless an ardia skill is already in its context.
-- `ardia computer <cua-driver command> [args]`, `ardia computer setup [--no-grant]` and
-  `ardia computer mcp-config [--target …]` operate native Mac apps through the pinned cua-driver (see Computer use).
+- `ardia computer <cua-driver command> [args]`, `ardia computer setup [--no-grant] [--route …]`,
+  `ardia computer display on|off|status|run` (Linux) and `ardia computer mcp-config [--target …]` operate native apps on
+  macOS and Linux through the pinned cua-driver (see Computer use).
 - `ardia scripts new|test|install|uninstall|list` writes, tests and installs userscripts (see Userscripts).
 - `ardia config path|init|get|set|unset|list|edit|check` reads, writes and checks `config.json` (see
   `docs/config.md`, The ardia command). Never needs Ardia running.
@@ -199,8 +200,14 @@ JSON (a script's result) valid JSON.
 command or after it: `ardia --port 9222 browse snapshot` and `ardia browse --port 9222 snapshot` are the same, and so
 are `ardia --json windows`, `ardia windows --json` and `ardia hooks --data-dir DIR list`. `ts/src/argv.ts` moves the ones in
 front of (or between) the command words to just after them, so a flag written after the command wins over the same
-flag before it; arguments after `on`'s `--` are never touched. A command that doesn't take a flag given before it
-says so and exits 2 (`ardia: windows doesn't take --port`). For `browse` the flags go to the front of browse's own
+flag before it; arguments after `on`'s `--` are never touched. `--port` and `--session` steer only `ardia browse` and `ardia notes`,
+so every other command takes them anywhere on the line, before or after its words, and ignores them: `ardia tabs
+--port 9371` and `ardia methods --port 9371` run as `ardia tabs` and `ardia methods` do, where they used to exit 2
+(agents put the browse session's `--port` on every call). `scripts` keeps every `--port` and reads it itself, a flag
+right before `--` is left alone, nothing after `--` is touched, and `ardia --session s browse …` hands the session to
+browse (`ts/src/endpoint-flags.ts`, before any routing; nothing changes for a plugin's `ARDIA_BROWSE_FOR_PLUGIN` run). A
+dropped `--port` still counts as a test endpoint for telemetry, so nothing is sent. A command that doesn't take another flag given before it says so and exits 2
+(`ardia: windows doesn't take --timeout`). For `browse` the flags go to the front of browse's own
 arguments, where its parser reads them; `browse` takes `--port`, `--ws`, `--data-dir` and `--json`, not `--timeout`.
 
 Each has an environment variable, and a flag wins over it: `ARDIA_PORT`, `ARDIA_WS`, `ARDIA_DATA_DIR`. The
@@ -210,8 +217,8 @@ passed as `--ws`/`--port` only when its arguments have none of `--ws`, `--port` 
 `stream` is the stream's own), so the session is keyed on the endpoint it really uses. A bad `ARDIA_PORT` exits 2.
 
 The CLI never quits Ardia: every DevTools WebSocket it opens (`browse`, `scripts test`; `ts/src/browse/cdp/guard.ts`) checks
-each outgoing message and refuses fragmented sends, so `Browser.close`, `Browser.crash` and `Browser.crashGpuProcess`
-never leave the process, whether sent one at a time, in an `execute_commands` batch (checked whole before anything is
+each outgoing message and refuses fragmented sends, so `Browser.close`, `Browser.crash`, `Browser.crashGpuProcess`,
+`Page.crash` and any `<Domain>.crash*` method never leave the process, whether sent one at a time, in an `execute_commands` batch (checked whole before anything is
 sent) or straight on the socket. Its WebSockets always connect directly, ignoring `http_proxy`, `ws_proxy` and the
 like, so no proxy sees the token.
 
@@ -687,6 +694,13 @@ token or other credentials, however it was chosen (the token path, `--ws`, `$ARD
 plain `--port`/`--ws` URL. After `frame <iframe>`, if that iframe goes away, commands fail with `frame_gone` until
 `frame main` or another `frame`, instead of falling back to the main document.
 
+`here` is `tab active` and `snapshot -i` in one call (`ts/src/browse/commands/here.ts`): it picks the user's tab the same
+way, so the session borrows it with every rule above, prints its title and address, then what can be acted on, and
+`here --read` prints the page's text (as `read`) instead. Tasks on the user's own page start with it: the skill's Start
+block leads with `ardia browse here`, where it used to be `batch "tab active" "snapshot -i"`, a line agents shortened
+to a bare `snapshot -i` and lost a call to `no_session_tab`. Telemetry: `here`, `here_read`; watch `error_code`
+`no_session_tab`, which it should lower.
+
 ### Snapshots
 
 A repeated `snapshot -i` of the same document prints only what changed since the last one this
@@ -745,6 +759,13 @@ controls whose ref wasn't in it, and text, headings, images, cells and rows that
 `StaticText "Row"` is new when two were there), each as `+ <line> (in <container path>)` under one line that says
 how many. Earlier refs stay valid. The baseline is the whole tree even when the last snapshot was `-i`. With no
 earlier snapshot, or after the main document changed, it prints the whole snapshot after a line saying so.
+
+Without `--full`, a snapshot also leaves out what only repeats its neighbours (`compactTree`'s lean pass in
+`ts/src/browse/snapshot/compact.ts`): a `LabelText` or bare text whose words are a control's name next to it (`- LabelText
+/ - StaticText "Email"` before `textbox "Email"`), a text child that repeats its control's value (`textbox "Notes": hi`
+over `StaticText "hi"`), and the nameless `MenuListPopup` and `rowgroup` wrappers, whose options and rows move up a
+level. Every control and ref stays; `-i` is unchanged. A shop page with a nine-field form went from 55 lines to 43.
+Telemetry: `snapshot_lean_trimmed` and `snapshot_lean_lines` (lines left out).
 
 #### What a snapshot leaves out, and how it fits the cap
 
@@ -1079,6 +1100,47 @@ stopped: `[2 of 200 rows match "staples"; scrolled to the end of the list]`. A h
 hidden, so the page may not have drawn every row: ardia browse tab t3 --show, then read again`. The inbox of the expenses fixture (200
 mails, 40 a page) reads in about 3 s, and its 2,682-row grid in about 16 s.
 
+### Form fields and repeated items
+
+`form [<sel>] [--all]` (`ts/src/browse/commands/extract.ts`) lists every visible field, or every one inside `<sel>`: inputs
+(not hidden, submit, button, reset or image), selects, textareas, editable elements and the checkbox, radio, switch,
+combobox, textbox, searchbox, spinbutton, slider and listbox roles, up to 200, in page order, one line each:
+
+```
+form: 7 fields, 1 required, 1 required and empty, 1 invalid
+- textbox "Full name" [required, invalid: Please fill out this field., ref=e11]: (empty)
+- textbox "Email" [type=email, ref=e12]: a@b.c
+- radio "Free" [checked=true, group=plan, ref=e14]
+- combobox "Country" [ref=e16]: Mexico (of 2)
+```
+
+The label is the first of its `aria-label`, `aria-labelledby` text, `<label>`s, placeholder, title, name and id; the
+invalid message is the browser's `validationMessage`, or the `aria-errormessage`/`aria-describedby` text of an
+`aria-invalid` field. A checkbox or radio whose box is hidden behind a visible label counts as visible. Values that
+`snapshot` masks (passwords, card numbers, one-time codes, by type, autocomplete in any case and name) show as `••••`,
+and so does any field this session already knew was secret, even after the page turned it into a text field; a secret
+field's validation message prints only as `invalid`, since a page can put the value in it. The page walk stops at 200
+fields or 5,000 candidates, and a field inside another field is skipped without comparing every pair; past 200 the first
+line says so (`; more past the first 200: narrow with -s <selector>`, `--json`: `more` and `stopped`), and so does a walk
+that hit the 5,000-candidate limit, even when it kept no field (`stopped after 5,000 candidates`). A widget role wrapped around a
+native field (`<div role="combobox"><input>`) lists the input, which holds the value (a button-type input inside doesn't
+count), and a control inside a disabled
+`fieldset` counts as disabled (`:disabled`). Each line's
+ref is a real ref (`addRef`, followed across redraws like a snapshot's), so `fill @e11 …` works next. Telemetry:
+`form`, `form_fields`.
+
+`query <sel> [--fields k=<sel>,…] [--field k=<sel>] [--limit n] [--all]` reads every visible match of `<sel>` as one
+row in one page call, instead of an `eval` loop: each field is a selector inside the match (its text, or a form
+field's value), `@attr` reads an attribute (`href` and `src` resolved), and a key without a selector (`url=@href`) reads
+the match itself. With no fields, a `table` gives one row per body row keyed by its header cells, a `tr` its cells,
+and anything else `text` and its first `link`. Rows print as JSON lines under `3 rows for .card:` (`--json`: `rows`,
+`count`, `more`); 50 by default, at most 500. The page walk stops at the first match past the limit (`1 rows for .m, and
+more match`), so `--limit 1` over 20,000 matches checks two; a row keeps at most 30 columns (and `--fields` takes at
+most 30), repeated headers get ` 2`, ` 3`, never a key already taken (`Price, Price 2, Price` reads `Price`, `Price 2`, `Price 3`), so
+no cell is lost, a table's hidden rows are skipped like other hidden
+matches, and every value, links included, is cut at 300 characters. Telemetry: `query`, `query_fields`,
+`query_rows`.
+
 ### Forms agents guess
 
 The CLI also takes the forms agents typed in the bench and got `Unknown …` for, each costing a turn:
@@ -1094,6 +1156,14 @@ The CLI also takes the forms agents typed in the bench and got `Unknown …` for
   `--out`, `--links`, `--timeout` and a second pattern are usage errors (use `read --links … --list` for those).
 - `find role … --nth <n>` picks match n of several (from 0, like `find nth`) instead of failing as ambiguous, and an
   ambiguous `find role` error mentions it; `--nth` on another locator is a usage error pointing at `find nth`.
+- `find <locator> <value> is checked|unchecked|disabled|enabled|visible|hidden|editable|required` prints `true` or
+  `false` for the found element (`--json`: `state` and the value), where `is` used to fail with `Unknown action 'is'`;
+  `is hidden` is `true` when nothing matches. `is <state> <sel>` takes the same states. Telemetry: `find_is`.
+- `fill`, `select`, `check` and `uncheck` take a field's label as the selector: when the text isn't a ref and matches no
+  element right away (or isn't valid CSS), the field labelled with it (exact, then partial), else the one with that
+  placeholder or `name`, is used (text shaped like CSS, `input[name=email]`, `div.field`, `form > input`, never falls back); when none has it either, the usual wait runs, then the error says no field has that
+  label and points at `form`. `fill "Full name" "Ana Ruiz"` and `check "Accept terms"` work. Telemetry:
+  `field_label_fallback`.
 
 A `find role … --name` that matches nothing now leads with the closest name and its ref, `closest: button "Archived · 1"
 @e700`, before the list of names, so the next command can use the ref (`--json`: `data.closest` with `ref` and
@@ -1128,6 +1198,32 @@ error and the report so far goes on the line before it. Lines with `--no-changes
 can be the last line: it ends the session once every other line ran and succeeded (else it reports `not_run` and the
 session stays); anywhere else the error points at `tab close`. For a loop the page has to run itself, `eval`
 takes JavaScript (`eval --stdin` from a heredoc) and runs it in the page's main world.
+
+A line whose ref went stale because an earlier line redrew the page runs again on the new element when the stale-ref
+check can follow it, and its answer starts with `↻ @e14→@e352` (`--json`: `healed`); a line follows up to four such
+redraws. It follows only when the old ref was the only one with its role and name in its snapshot and the new one is
+still the only one, in the same frame, the same dialog instance (the same dialog element, not one that closed and
+another with the same name opened) and the same named containers (`sameScope` in `ts/src/browse/state/refs.ts`), so a
+`Delete` removed with its dialog never turns into the page's own `Delete` behind it or one in a reopened dialog. A ref
+another command hands out (`form`, `find`) or renames keeps that verified uniqueness and scope only while its role, name
+and document stay the same (a name cleared to empty counts as a change); otherwise it starts unverified and is never
+followed. When a single command's error names a successor (`is now @e352`) that fails those checks, the batch line fails and
+says `→ not followed for you: …; on the page now: …` (telemetry `batch_ref_not_followed`). The rebinding replaces the ref only at the
+command's selector, read as the command's own parser reads it: the last `-s`/`--selector` value when there is one
+(`scroll down 300 -s @e14`, `click -s '#a' -s @e14`), else its selector arguments (`click`'s first, `drag`'s two, `get
+text`'s second), skipping the values of every flag that takes one (`--delay`, `-b`/`--baseline`, …: `VALUE_FLAGS_TAKEN` and
+`SHORT_VALUE_FLAGS`, which a test keeps in step with the commands' parsers); `fill` takes only a leading `-s`, so the
+words after it stay text. Never in text or values to type, never after `--`. When none or several match, the line fails as before and lists the refs on the page now, so no extra
+snapshot is needed: `→ 2 match it now, so nothing was picked: button "Delete" [ref=e30], button "Delete" [ref=e31]`, or
+`→ on the page now:` with up to six of the same role (`--json`: `matches`). Telemetry: `batch_ref_healed`,
+`batch_refs_healed` (lines rebound), `batch_ref_ambiguous`, `batch_ref_missing`; watch `error_code` `stale_ref` on
+`batch`, which they should lower.
+
+`--help` or `-h` on a batch line (or in a script's `browse()` call) prints that command's help as the line's answer,
+exit 0, where the daemon used to fail it as an unknown flag. It counts as help only as the first argument, or right
+after the subcommand of a command that takes one (`network requests --help`, `dialog status --help`; the list is
+`TAKES_SUBCOMMAND` in `ts/src/browse/commands/index.ts`); anywhere else it is a value (`open https://example.test --help`,
+`find role button --name --help`, `cookies set name --help`). Telemetry: `help_in_daemon`.
 
 Filling a form five times is one call:
 
@@ -1164,6 +1260,12 @@ confine itself on macOS refuses the script. Each script gets a fresh runner; the
 waiting (killed after 5 idle minutes), so a script starts without a tab or a page load. A script past its
 `--timeout`, one using more than 1 GB (polled every 200 ms: `proc_pid_rusage` on macOS, `/proc` on Linux) and one
 interrupted are killed with SIGKILL; `state` survives each, since the runner sends it as it goes.
+
+When a script fails, the error names the line and the call (`✗ line 3: Element not found: #go (in call 3, \`click\`)`) and
+then lists the calls it made, in order, with their lines and whether each worked: `calls before it stopped (2 of 3 ok):
+line 1 click ✓ · line 2 get ✓ · line 3 click ✗`, the last 12 when there were more (`--json`: `data.steps`, each with
+`call`, `command`, `line` and `ok`). It used to say only the failing line, so an agent re-ran the whole script to learn
+what had already happened. Telemetry: `script_steps_shown`.
 
 Each `page.*` call is a browse command on the session, served straight from the IPC message (no controller tab and no
 CDP hop per call). Read-only calls (`get`, `is`, `read`, `page.evaluate`, `page.$eval`, `page.$$eval`,
@@ -1448,6 +1550,27 @@ link-local, site-local, CGNAT, ULA and metadata addresses are refused). A refusa
 `unsafe_address` rather than counting as a miss, and a binary page read the usual way keeps the same rules. A directory
 URL's sibling is `<dir>/index.md`. A binary first answer (a PDF) is read the usual way. On the session's tab each
 probe has 4 s, the tab's own text is the fallback, and `tried` lists every step.
+
+### Reading many pages from the tab
+
+`read-urls <url> [url…] [--concurrency n] [--timeout s] [--max-chars n]` (`ts/src/browse/commands/read-urls.ts`)
+fetches up to 50 addresses at once from inside the session's tab (the user's active tab, picked as `tab active`, when
+the session has none, and it says so), with `fetch(url, { credentials: "include" })` in the isolated world, so the
+requests carry the tab's cookies and logins and the tab never navigates. Six run at a time (`--concurrency`, a whole
+number, at most 10), each with 15 s (`--timeout`, at most 60) and at most 2 MB of body, 8 MB in all (each chunk is cut to what is left of both right after it arrives, before decoding, so streams read at once
+never share one allowance). The whole
+run has one limit, the per-address timeout times the rounds the queue needs, at most 75 s, kept under the page call's
+own deadline: at that limit every request still running is aborted, the queue stops, and the answer keeps what
+finished, with `stopped at the … limit` or `not fetched` on the rest (telemetry `read_urls_deadline`). One address's
+text, title included (a title stops at 300 characters, or at `--max-chars` when that is smaller), is cut at 200,000 characters even with `--full` or `--json`. HTML becomes text with Markdown headings
+(scripts, styles, menus and footers left out, the title line moved into the header); text, JSON and Markdown print
+as they are; a binary body is skipped with the `read --http … --out` that saves it. Each address gets an equal share
+of the output cap (`--max-chars` sets it, `--full` lifts it) under `## [n] <title> — <url> (<status>, <type>)`, and
+says where it was cut. A failure is one `✗` line and the rest still print: an HTTP error (with the start of its
+body), a timeout, or a fetch the page's origin may not make (another site without CORS, or a network failure),
+which points at `read <url>`. Relative addresses resolve against the tab; only http and https are fetched. The whole
+answer is page content, so it is neutralized and goes inside the untrusted-content markers like `read`. It fails
+(exit 1) only when every address failed. Telemetry: `read_urls`, `read_urls_count`, `read_urls_failed`.
 
 ### Commands that need Ardia 0.2.49 or later
 
@@ -2286,7 +2409,15 @@ from a checkout), `$geoip_disable`, `$process_person_profile: false` and `$sessi
   (`page.$eval` or `page.$$eval`), `script_frames_listed`, `script_frame_eval`, `script_missing_api` (it called a
   `page` method the API doesn't have; the name isn't sent), `script_runner_unconfined` (Linux without Landlock),
   `script_runner_crashed`, `script_memory_limit` and `script_sandbox_hint` (a `require`, `fetch` or `process` the
-  sandbox lacks got a hint) (watch `total_ms` on `script` against
+  sandbox lacks got a hint), and for `script --repl` the flag `script_repl`, `script_repl_runs` (which call this is in
+  the session's scope), `script_repl_auto_tab` (a fresh REPL auto-adopted the user's active tab on first page access),
+  `script_repl_lost` (the scope was gone and a fresh one started), `script_repl_reset`,
+  `script_repl_value_spilled` and `script_repl_logs_spilled` (a result or logs over 8,192 characters went to `$outN`),
+  `tab_diagnostics_used` (`console` or `network requests` read Ardia's always-on `tabs.diagnostics` ring
+  without attaching CDP Runtime/Network), `tab_input_used` (pointer, wheel, key or text input went through
+  Ardia's `tabs.input` control-socket primitive), `click_with_position` (`click`, `dblclick` or `hover` used
+  `--position x,y`), and `mouse_click` (`mouse click` or `mouse dblclick` clicked viewport coordinates)
+  (watch `total_ms` on `script` against
   `script_calls`, and `error_code` on `script` beside `script_missing_api`), and `cdp_calls` with `cdp_ms_total` (the
   command's own DevTools calls). The daemon counts its share in `ts/src/browse/metrics.ts` and returns it as `metrics`
   in its answer.
@@ -2413,9 +2544,11 @@ URL and exits 1. Whatever happened, it records `star.done_at` so the nudge never
 
 `ardia computer` is [cua-driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) (MIT, Cua AI): an MCP server
 and CLI that operates native apps through the accessibility tree, in background windows, with a cursor of its own.
-The browser stays `ardia browse`; `ardia computer` is for everything that isn't a web page in Ardia. Code:
-`ts/src/computer/` (`cli.ts` the commands, `driver.ts` the pinned download, `apps.ts` the copy in `/Applications`) and
-`ts/src/cua-skill.ts`.
+The browser stays `ardia browse`; `ardia computer` is for everything that isn't a web page in Ardia. It runs on macOS
+and on Linux x86_64 (below, [On Linux](#on-linux)); anywhere else every command but `refresh` exits 1 with
+`unsupported_platform` and a line naming those two. Code: `ts/src/computer/` (`cli.ts` the commands, `driver.ts` the
+pinned downloads, `apps.ts` the copy in `/Applications`, `linux.ts` the Linux routes and the agent display,
+`daemon.ts` the background service) and `ts/src/cua-skill.ts`.
 
 ### What ships and where it lands
 
@@ -2545,10 +2678,162 @@ for the others.
 is ardia's (path and CDHash match the record) and older than the pin, it stops the daemon and swaps in the new one
 (staged next to it, renamed into place); otherwise it does nothing.
 
+### On Linux
+
+There is no TCC on Linux, so there's no `CuaDriver.app`, no `/Applications` copy, no codesign, no LaunchServices and
+no permission step. The pinned asset is `cua-driver-rs-<V>-linux-x86_64.tar.gz` (`pins.linux` in `driver.ts`: its
+sha256, the sha256 of the `cua-driver` binary inside, and the sha256 of each GNOME helper file ardia keeps). Downloads
+(here and on macOS) are https only, give up after 10 minutes in all or past 256 MB, and are checked against the pinned
+digest before anything is extracted, with no links, special files or entries outside the archive's folder. The driver
+goes to `$ARDIA_CLI_HOME/cua-driver/<V>/linux/`, staged in a `.driver-*` folder and renamed into place. Only
+`cua-driver`, `cua-cursor-theme`, `wayland-helper/install.sh`, `wayland-helper/winrects@cua/{metadata.json,extension.js}`,
+`LICENSE` and `THIRD_PARTY_NOTICES.md` are kept: the binary doesn't load `libcua_driver_sdk.so`, and the Node addon
+and header are for embedding. The binary's and the helper's digests are checked at install; a stamp
+(`.verified.json`: device, inode, size, mtime and ctime of the verified binary) is written beside it, and every run
+compares it with a `stat` and re-hashes the 58 MB binary only when they differ. The stamp is a cache hint, not a
+security boundary: on Linux the folder is the user's own, and whatever can write there can already replace `ardia`
+itself or `~/.bashrc`, with no TCC-holding app to protect. A binary that doesn't match is refused (`driver_unverified`,
+never run); one that lost its execute bit is refused with `driver_not_executable` and a fix line. `setup` fetches a
+mismatched copy again (the old copy stays until the new one is downloaded and verified, so a failed download keeps a
+working driver) and restores the execute bit after checking the hash. `refresh` does nothing before setup; it
+reinstalls when the pinned version's copy is missing or doesn't verify, and on every run, valid copy or not, checks the
+running service against the route under the lifecycle lock, so a half-finished earlier refresh is finished. The
+helper's files are checked again right before `install.sh` runs.
+
+`setup` downloads the driver, links the `cua-driver` shim, turns cua's telemetry off, picks a route and records it in
+`$ARDIA_CLI_HOME/cua-driver/linux-route.json`:
+
+- an X11 session: `desktop`, with the environment as it is;
+- Wayland on a wlroots compositor (sway, labwc, Hyprland, river, wayfire, niri, read from `XDG_CURRENT_DESKTOP` or
+  their sockets): `desktop`, with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (the driver's Wayland backend is opt-in);
+- GNOME 45 to 49 on Wayland (`gnome-shell --version`): `desktop`, plus cua's verified `wayland-helper/install.sh`,
+  which installs and enables the `winrects@cua` GNOME Shell extension; setup then says to log out and in once;
+- GNOME 50 and later (cua's helper stops at 49 and upstream refuses newer shells after crashes, so ardia never installs
+  it there), KDE Plasma, any other Wayland desktop, or no graphical session: `agent-display`.
+
+Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
+session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
+that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
+evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
+`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`). Only
+`setup` picks a route. Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
+route's environment: the desktop's (from show-environment when ours has no display), or the agent display's sockets
+in place of the desktop's with `XDG_RUNTIME_DIR` set to the validated runtime dir (so `wayland-N` can't resolve to
+another compositor's socket). The desktop route keeps the session's own `XDG_RUNTIME_DIR`, so its relative
+`WAYLAND_DISPLAY` resolves where the session put it. Both get `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Wayland, and the user
+bus from the validated runtime dir when the caller didn't set `DBUS_SESSION_BUS_ADDRESS`. `QUIET_ENV` is kept. Setup ends with the route and
+`next: ardia computer call list_windows '{}'`. Running it again changes nothing that's already right.
+
+ardia keeps its per-user state in the user manager's runtime dir, `/run/user/<uid>`, which must be a directory the
+user owns with mode 0700; `$XDG_RUNTIME_DIR` is used instead only when it passes the same check, and otherwise the
+command fails with `runtime_dir_unsafe`. Everything that starts, stops or switches the driver's service or the agent
+display (setup, `display on|off|run`, refresh, `serve`, `stop`, `mcp` and `permissions` while they bring the display
+up, and a `call` that has to start or replace the service) holds an exclusive `flock` on
+`~/.cache/ardia-computer/cua-driver-<hash of the service socket>.lock`, which dies with its holder. The lock belongs to
+the socket, not to a runtime dir, so every route and every `XDG_RUNTIME_DIR` a caller has share it; the folder must be
+the user's own with mode 0700 (`lock_dir_unsafe` otherwise). A `call` holds a shared lock from reading the route to the
+end of the request, so calls run side by side but a route switch waits for the calls in flight, and a waiting call
+reads the route it finds once it has the lock. A writer first takes a separate intent lock (`….lock.intent`)
+exclusively, and readers pass through it shared before taking the main lock, so new calls queue behind a waiting
+route switch or `stop` while the calls already running finish; a stream of calls can't starve it. A wait over 120 s
+fails with `lifecycle_busy`; Ctrl-C or SIGTERM while waiting stops there (`interrupted`) and starts nothing.
+
+The agent display is a headless sway session (`WLR_BACKENDS=headless`, pixman, no input devices, XWayland on) that
+ardia runs as the systemd user service `ardia-agent-display.service` (`~/.config/systemd/user/`), with its config in
+`$ARDIA_CLI_HOME/cua-driver/agent-display/sway.conf`. The unit runs sway by its absolute path (never through a
+relative `PATH` entry). Its config's `exec` writes `WAYLAND_DISPLAY`, `SWAYSOCK`, `DISPLAY`, `XDG_CURRENT_DESKTOP` and
+`XDG_SESSION_TYPE` to `/run/user/<uid>/ardia-agent-display.env` (written then renamed; the unit removes it before
+start and after stop), since sway picks its own socket name; `SWAYSOCK` and `DISPLAY` are left out when sway has none
+(no Xwayland). ardia reads that file with `O_NOFOLLOW`, only as a regular file the user owns and under 16 KB, and only
+with those five keys and their exact shapes (`wayland-N`, a `sway-ipc.*.sock` in the runtime dir, `:N`, `sway`,
+`wayland`; an empty `DISPLAY` or `SWAYSOCK` counts as absent). The display counts as up only when `WAYLAND_DISPLAY`
+names a socket the user owns in the runtime dir that accepts a connection. A socket nothing listens on (left behind by
+a sway that exited) is stale and gets the one restart below; one that doesn't answer in time (a busy compositor, a full
+backlog) is probed five times over about a second and then fails with `agent_display_busy`, leaving sway and its
+apps running. `display off` then still finishes when no service listens or the service is identified on another
+display, and otherwise (a service on the agent display, or one it can't place) fails the same way and removes
+nothing. `ardia computer display`:
+
+- `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
+  `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
+  never runs sudo. It needs a user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
+  program doesn't exist; any other startup error is reported as it is). It writes the config and unit, runs
+  `daemon-reload` and `enable`, starts the service (or restarts it, when either file changed or differs from what sway
+  last started with, recorded as a hash in the route file after each start, so a restart that failed is retried), waits
+  up to 10 s for the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the
+  route at it;
+- `off` stops the driver's service when ardia identified it on that display (by its Wayland socket, or by the pid, binary
+  and socket ardia recorded when it last verified the service, for when the env file is gone), through the verified
+  driver, then runs `disable --now` and removes the unit and config. A stop that fails (`cua-driver stop` exits
+  non-zero, or the service keeps listening) fails with `daemon_mismatch` and leaves the display up. It never switches
+  automation to the real desktop: the route stays
+  `agent-display`, so commands that need a display fail with `agent_display_off` and a line naming both
+  `ardia computer display on` and `ardia computer setup --route desktop`;
+- `status` prints the route, the service's state, the size, the sockets and whether the driver's service listens, and
+  suggests `loginctl enable-linger $USER` when lingering is off (ardia doesn't run it);
+- `run <program> [args]` (`ardia computer display run gnome-calculator`) runs the program directly (no shell, found on
+  `PATH`) with the same checked environment the driver gets, starting the display when its unit is installed. The
+  program gets ardia's own stdin, stdout and stderr (so `display run bash` is interactive and keeps the terminal), and
+  SIGINT, SIGTERM and SIGHUP are passed to it; ardia waits for the program to exit, not for output that its children
+  keep open, and exits with its status (`program_exited` when that isn't 0). It fails
+  with `agent_display_off` when the unit isn't installed, `program_not_found` when there's no such program (a path
+  with a `/` that doesn't exist, or a name not on `PATH`), or `program_exec_failed` with 126 for a path that exists
+  but isn't executable and with 127 (126 for a permission or format error) when the program can't be started, a
+  script whose interpreter is missing included, as a shell would. Single-instance D-Bus apps (gnome-calculator, gnome-text-editor) hand a new launch to an
+  instance already running on the real desktop, so close that one first or pass the app's own new-instance flag.
+
+`setup` on the agent-display route runs `display on` itself. When the display is down or its environment file is
+missing, invalid or stale, the next command that needs it (`call`, `mcp`, `serve`, `permissions`) runs `systemctl
+--user daemon-reload` (so a unit whose reload failed earlier isn't started from its old definition) and one
+`restart` (or `start`) and waits up to 10 s, then fails with `agent_display_timeout`; it doesn't keep retrying.
+`call --socket …` and `--help` don't need a display or setup. On macOS `display` exits 1 with `unsupported_platform`
+and says it's Linux only.
+
+The socket `~/.cache/cua-driver/cua-driver.sock` is probed with a synchronous connect: no such file or a refused
+connection means nothing is there; an answer means a service is there; anything else (no answer within 500 ms, a
+permission error) is ambiguous and fails with `daemon_unreachable`, because the standalone `cua-driver serve` unlinks
+the path before it binds and would take over a busy listener. When nothing is there, `call` starts the service itself:
+`cua-driver serve --socket <that>` in its own session, detached, with its output in
+`$ARDIA_CLI_HOME/cua-driver/daemon.log`, after the same argument check as on macOS. The start counts only when the
+socket's `SO_PEERCRED` pid is the child ardia spawned (or a descendant) and serves the route's display. Any other
+listener that appears meanwhile fails with `daemon_mismatch` at once, never `daemon_timeout`, and a child that exits
+first fails with `daemon_start_failed`: the message's `exited (N)` is the child's own status, and ardia itself exits 1. A cua-driver started outside ardia while ardia starts one isn't supported: upstream's
+`serve` unlinks the socket path before it binds, so one of the two loses its socket; and a start that fails, times out or is interrupted kills its child and waits (up to 2 s)
+until it's gone before releasing the lock. A service already listening is used only on a positive match: its peer
+credentials give a pid owned by the user (checked again against `/proc/<pid>`), `/proc/<pid>/exe` is the verified
+binary, its Wayland socket (its `XDG_RUNTIME_DIR` joined with its `WAYLAND_DISPLAY`) is the route's, and its
+`DISPLAY`, `SWAYSOCK` and `CUA_DRIVER_RS_ENABLE_WAYLAND` (from `/proc/<pid>/environ`, read as UTF-8) are the route's.
+A service that doesn't match is stopped with `cua-driver stop --expected-pid <pid>`, so ardia never stops one it didn't
+identify, and started again; one ardia can't identify, or that doesn't stop, fails with `daemon_mismatch`. A plain
+`serve` runs the service as a child rather than exec'ing it, holding the lifecycle lock until the bind is verified as
+above, and watches the child's exit itself rather than the end of its output, so a child that dies while something
+else holds its stderr is reported at once; Ctrl-C or SIGTERM before it's ready (while waiting for the lock, bringing
+the display up, settling a running service, even when a stop it was waiting for then fails, or waiting for the bind)
+stops there with `interrupted`, killing a child it already started and
+touching no other service. When a matching service is already running it says so and exits 0 instead of starting a second one. A
+plain `stop` goes through the lock too. A plain `mcp` is handed `--direct`: cua-driver 0.38 runs MCP in-process on
+Linux unless its history preview is on, when it proxies to (and may start) the default service, which could be
+serving another display; `--direct` always keeps the runtime in the MCP process. ardia reads the route under the lock,
+gives it that route's environment, and leaves any running service alone. `mcp --socket …` is passed through
+unchanged. `display off` with a listener on the socket that ardia can't identify fails with `daemon_mismatch` and
+leaves the display up. Setup, `display on` and refresh check
+the service the same way. `permissions` still goes to the driver. Clicks on the agent display need `delivery_mode:
+"foreground"` (background input is refused there, and nobody else uses that display), and 0.38 mints no element
+tokens on Wayland (`accessibility_window_identity_unproven`), so actions there are by pixel.
+
+The Linux failures add `agent_display_unavailable` (no sway), `agent_display_off`, `agent_display_failed` (a
+`systemctl --user` step failed), `agent_display_timeout`, `systemd_user_unavailable`, `desktop_not_found` (`--route
+desktop` with no session), `gnome_helper_failed`, `daemon_mismatch`, `runtime_dir_unsafe`, `lifecycle_busy`,
+`driver_not_executable`, `daemon_unreachable`, `agent_display_busy`, `lock_dir_unsafe`, `program_not_found`,
+`program_exec_failed` and `program_exited`. Every `ardia computer` run that knows its route sends it as
+`computer_route` on `cli_command`: `x11`, `wlroots`, `gnome_helper`, `wayland` or `agent_display`, nothing else. Watch:
+the share of Linux `computer` runs per route, and `agent_display_*`, `daemon_mismatch` and `systemd_user_unavailable`
+failures.
+
 ### Its skill
 
-`ardia skills install` puts cua-driver's own skill (`SKILL.md` plus its references, `LINUX.md` and `WINDOWS.md`
-left out) in a `cua-driver` folder next to each `ardia` folder, from the pinned skills asset (cached in
+`ardia skills install` puts cua-driver's own skill (`SKILL.md` plus its references; `LINUX.md` and `WINDOWS.md`
+left out on macOS, `MACOS.md` and `WINDOWS.md` on Linux) in a `cua-driver` folder next to each `ardia` folder, from the pinned skills asset (cached in
 `$ARDIA_CLI_HOME/cua-driver/<V>/skills`). It writes the same `.ardia-skill` marker with `"skill": "cua-driver"` and
 the upstream tag, under the same rules as ours: files written by rename, only files its marker listed removed,
 links never followed. A `cua-driver` folder or link without our marker (cua's installer links
@@ -2560,8 +2845,9 @@ records no companions. Our `SKILL.md` has one line pointing native-app work at `
 
 ### Bumping it
 
-Change `VERSION`, `DRIVER_SHA256` and `SKILLS_SHA256` at the top of `ts/src/computer/driver.ts`, taking the digests
-from the release's `SHA256SUMS` and checking them against your own download (`shasum -a 256`), then run
+Change `VERSION`, `DRIVER_SHA256`, `SKILLS_SHA256` and `pins.linux` (the Linux tarball's sha256 and its
+`cua-driver`'s) at the top of `ts/src/computer/driver.ts`, and the skill files' digests in `ts/src/cua-skill.ts`, taking
+the digests from the release's `SHA256SUMS` and checking them against your own download (`shasum -a 256`), then run
 `ardia computer --version` against a scratch `ARDIA_CLI_HOME`, the tests, and `ardia computer --help` for new or
 renamed subcommands (`DRIVER_COMMANDS`, `DAEMON_COMMANDS` in `computer/cli.ts`). Pick a release at least a week or two old: cua ships
 several a day. The bump ships with the next CLI release; `install.sh` then updates ardia's copy in `/Applications`.
@@ -2699,8 +2985,8 @@ HOME=/tmp/ardia-cli-home ARDIA_CLI_URL=file:///tmp/ardia-cli-out/ardia-cli-0.0.1
 
 Any Chromium works for `--port`: `chromium --headless=new --remote-debugging-port=<port> --user-data-dir=<scratch>`.
 
-`bun run test` in `plugins/cli/ts` runs the unit and process tests (`ts/tests`, every file but the parity runner's,
-`--parallel`). Tests that run the program need it built first (`sh scripts/build.sh`, giving `ts/dist/ardia-ts` and
+`bun run test` in `plugins/cli/ts` runs the unit and process tests (`ts/tests`, every file but the parity runner's
+and the m3 replay corpus, `--parallel`); `bun run test:replay` runs the replay corpus by itself. Tests that run the program need it built first (`sh scripts/build.sh`, giving `ts/dist/ardia-ts` and
 its addon; `ARDIA_TS_CLI` names another build). Besides the browse tests (Testing it, above) they cover config and
 theme commands, userscripts (matching, import confinement, store rollback and recovery, symlink refusal), hooks,
 plugins, skills, telemetry and feedback against local stubs, and `ts/tests/shipping/`: `build-smoke.test.ts`
@@ -2721,7 +3007,7 @@ CI (`.github/workflows/cli.yml`) runs on every pull request, where `route` skips
 | Job | What it runs |
 | --- | --- |
 | `route` | decides which jobs run from the changed paths |
-| `typescript`, macOS 15 and Ubuntu 24.04 | `tsrs` type checks (the program and `tests/m3`), `scripts/build.sh` with the addon checked against Node's headers, the plugin packaged as the release does and checked by `.github/release/check-build.sh`, `ts/dist/ardia-ts plugins check` on `plugin.json`, and `bun run test` |
+| `typescript`, macOS 15 and Ubuntu 24.04 | `tsrs` type checks (the program and `tests/m3`), `scripts/build.sh` with the addon checked against Node's headers, the plugin packaged as the release does and checked by `.github/release/check-build.sh`, `ts/dist/ardia-ts plugins check` on `plugin.json`, `bun run test`, then `bun run test:replay` |
 | `parity`, macOS 15 and Ubuntu 24.04 | `scripts/build.sh`, then `bun run test:parity` (once `ts/tests/parity` exists) |
 | `schema` | `ts/assets/plugin.schema.json` against ardia `main`'s `docs/plugin.schema.json` |
 | `main` | once `plugins/cli/main/package.json` exists, `plugins/cli/main` (manifest v2): `npm ci`, typecheck, build and test |
@@ -3419,8 +3705,11 @@ the `js/*` recordings:
   LaunchAgent, an `ARDIA_FEEDBACK_URL` with a line break, and an environment path or working directory that isn't valid
   UTF-8 (Python reads those with surrogateescape). Under `ARDIA_BROWSE_FOR_PLUGIN` the same shapes are refused with
   `plugin_refused`.
-- `plugins check` on a manifest 2 runs Ardia's own manifest checker, vendored unchanged from ardia's
-  `apps/browser/src/lib` into `ts/src/app-manifest`, after the schema, plus the manifest-only app rules driven by the
+- `plugins check` (and `plugins install`) on a manifest 2 runs Ardia's own manifest checker, vendored from ardia main's
+  `apps/browser/src/lib` into `ts/src/app-manifest` with `.ts` on its relative imports, a few helpers exported for the
+  CLI (and `networkLabel`), and `packages/core/src/idn.ts` beside it for `urlParts.ts`'s `@ardia/core` import; it reads
+  `permissions.state` (state events and tab intents) and the `siteSwitches` and `pageBar` contributions as the app does,
+  after the schema, plus the manifest-only app rules driven by the
   schema's `x-ardia-rules` (approved settings, hooks that need tabs) and `contributes.settings.defaults` against
   config.schema.json. Python checks a manifest 2 only against the schema and two rules (main or sidecar, not both;
   activationEvents only go with a main), so it can call ok a manifest Ardia refuses. Neither side checks what depends on
@@ -3532,9 +3821,10 @@ The same CLI, with these differences:
   `tab <id> --show` switch Ardia to the tab, but a tab it opened in the background stays hidden to the page, so `click`
   and typing refuse it with the hidden-tab error. `auth` stores passwords through `/usr/bin/security`, the macOS
   Keychain tool, which Linux doesn't have.
-- `ardia computer` is macOS only (cua-driver drives macOS apps): `setup` and every passthrough print `ardia computer:
-  computer use through cua-driver needs macOS here` and exit 1, and `computer refresh`, which `install.sh` starts after
-  an upgrade, does nothing. `skills refresh` works as on macOS.
+- `ardia computer` runs on x86_64 (Computer use › [On Linux](#on-linux)): no TCC step, a pinned Linux driver, and a
+  route to the desktop or to a headless sway agent display (`ardia computer display`). Linux arm64 isn't supported:
+  `setup` and every passthrough print `ardia computer: computer use through cua-driver needs macOS or Linux on x86_64
+  here` and exit 1, and `computer refresh` does nothing. `skills install` puts cua's `LINUX.md` in place of `MACOS.md`.
 - The caller name (`ts/src/caller.ts`) walks the parent processes through `/proc/<pid>/stat`, `exe` and `cmdline`
   instead of libproc and `sysctl`; app bundles don't exist here, so a process with no known agent above it is
   `ardia`. Telemetry's `startup_ms` reads the process start from `/proc/self/stat` against `CLOCK_BOOTTIME`.

@@ -139,7 +139,7 @@ describe("the script runner", () => {
         read: () => fs.readFileSync(process.env.ARDIA_PROBE_READ),
         readEtc: () => fs.readFileSync("/etc/hosts"),
         write: () => fs.writeFileSync(process.env.ARDIA_PROBE_WRITE, "x"),
-        spawn: () => { if (Bun.spawnSync(["/bin/echo", "hi"]).exitCode !== 0) throw new Error("no"); },
+        spawn: () => { if (Bun.spawnSync(["/bin/echo", "hi"], { timeout: 20_000 }).exitCode !== 0) throw new Error("no"); },
         signal: () => process.kill(Number(process.env.ARDIA_SIGNAL_TARGET), "SIGTERM"),
       })) { try { run(); tries[name] = "allowed"; } catch (e) { tries[name] = "denied"; } }
       try { const answer = await fetch(process.env.ARDIA_PROBE_URL); tries.connect = (await answer.text()) === "reached" ? "allowed" : "denied"; } catch (e) { tries.connect = "denied"; }
@@ -310,9 +310,9 @@ describe("the script runner", () => {
   });
 
   test("a page method that doesn't exist says what to use instead", async () => {
-    const { result } = await runScript("await page.locator('.row').first().click();");
+    const { result } = await runScript("await page.route('**/*', () => {});");
     expect(result).toMatchObject({ kind: "error", name: "TypeError", code: "usage", line: 1 });
-    expect(String(result?.["message"])).toContain("page.locator isn't part of ardia's script API");
+    expect(String(result?.["message"])).toContain("page.route isn't part of ardia's script API");
     expect(String(result?.["message"])).toContain("page.$$eval");
   });
 

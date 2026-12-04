@@ -6,21 +6,22 @@ import { groupThousands } from "../../pylib/format.ts";
 import { pyLen, splitlines } from "../../pylib/str.ts";
 import { shlexSplit } from "../../pylib/shlex.ts";
 import { codeLine } from "./batch-line.ts";
+import { opaqueSlot } from "../opaque.ts";
 import { redact, redactJson } from "../../redact.ts";
-import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
+import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, SUPERSEDED, Usage } from "../daemon-errors.ts";
 import type { JsonObject } from "../../json.ts";
 import { OUTPUT_CAP, pyValue, Result } from "../daemon/render.ts";
-import { content, savedBodyLine } from "../outfile.ts";
+import { AS_TEXT, content, savedBodyLine, TAKES_OUT } from "../outfile.ts";
 import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
 import { Ctx } from "./ctx.ts";
-import { ALIASES, dispatch, hooks, register } from "./index.ts";
+import { ALIASES, asksHelp, dispatch, hooks, register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { inferredCode, remedyFor, remedyLine, tagged } from "../remedies.ts";
 import { commitShown } from "../snapshot/since.ts";
 import { attach, beginBatch, endBatch, flushBatch, hasPendingReaction } from "../changes/observe.ts";
 import type { Report } from "../changes/report.ts";
-import { parseRef } from "../state/refs.ts";
+import { parseRef, type Ref } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { openDialog } from "../changes/dialogs.ts";
 import { mayRetry, noteReadRetry } from "../act/retry.ts";
@@ -28,8 +29,6 @@ import { mayRetry, noteReadRetry } from "../act/retry.ts";
 export const BATCH_DEFAULT_CAP = OUTPUT_CAP;
 const NESTED_BATCH = "batch can't run inside batch";
 const CLOSE_INSIDE = "close ends this session, so in a batch it only runs as the last line; to close this session's tab and go on, use `tab close`";
-const TAKES_OUT = ["script", "eval", "read", "snapshot", "get"];
-const AS_TEXT = ["snapshot", "get"];
 const VALUE_FLAGS = ["--cdp", "--data-dir", "--enable", "--expect-loader", "--idle-timeout", "--init-script", "--max-output", "--namespace", "--port", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--session", "--ws"];
 const BOOL_FLAGS = ["--annotate", "--capture-console", "--content-boundaries", "--debug", "--full", "--humanize", "--json", "--no-auto-dialog", "--no-changes", "--no-content-boundaries", "--no-humanize", "--no-pin-tab", "--no-text", "--pin-tab", "--show"];
 const LAUNCH_ONLY = [
@@ -218,7 +217,7 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
     if (typeof tree === "string") text = tree;
   } else if (!AS_TEXT.includes(name)) {
     const data = pyValue(result.data ?? {});
-    [text, summary] = content(name, data instanceof Map ? data : new Map(), target);
+    [text, summary] = content(name === "repl" ? "script" : name, data instanceof Map ? data : new Map(), target);
   }
   if (!strip(text, isSpace)) return [`✗ ${name} returned nothing to save, so ${target} wasn't written`, false];
   let saved: string;
@@ -233,7 +232,184 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
   return [`✓ Saved to ${saved} (${groupThousands(String(pyLen(text)))} characters): ${summary}`, true];
 }
 
-type Outcome = { command: unknown; success: boolean; result: unknown; error: string | null; code?: string | null; text?: string | null; remedy?: string };
+type Outcome = { command: unknown; success: boolean; result: unknown; error: string | null; code?: string | null; text?: string | null; remedy?: string; healed?: string[]; matches?: string[] };
+
+const MAX_HEALS = 4;
+const NOT_FOLLOWED = "it wasn't the only one with its role and name, or the new one is in another frame, dialog or container, so check it before using it";
+const SELECTOR_PREFIX = "--selector=";
+const SELECTOR_FLAGS = new Set(["-s", "--selector"]);
+export const VALUE_FLAGS_TAKEN: ReadonlySet<string> = new Set([
+  "--baseline", "--block", "--body", "--button", "--capability", "--categories", "--column", "--commit", "--concurrency", "--condition", "--content", "--content-type", "--count",
+  "--credential-provider", "--curl", "--delay", "--depth", "--description", "--domain", "--duration", "--enable", "--eval", "--expires", "--field",
+  "--fields", "--file", "--filter", "--fixture", "--fn", "--format", "--from", "--headers", "--idle", "--init-script", "--item", "--kind", "--label", "--limit",
+  "--links", "--llms", "--load", "--match", "--max-chars", "--method", "--name", "--nth", "--origin", "--out", "--output", "--param", "--params",
+  "--password", "--password-selector", "--patch", "--path", "--payload", "--port", "--position", "--prefix", "--profile", "--property", "--region", "--resource-type", "--role",
+  "--save", "--scale", "--scope", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--site", "--state", "--status", "--step",   "--submit-selector", "--tags", "--target", "--text", "--threshold", "--timeout", "--to", "--trace", "--type", "--url", "--username",
+  "--username-selector", "--wait-until", "--where", "--with-screenshot", "--within",
+]);
+export const SHORT_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  snapshot: ["-d"],
+  diff: ["-b", "-d", "-o", "-t"],
+  wait: ["-t", "-u", "-l", "-f"],
+  script: ["-c", "-e", "-f"],
+  repl: ["-c", "-e", "-f"],
+};
+
+function takesValue(command: string, word: string): boolean {
+  return VALUE_FLAGS_TAKEN.has(word) || (SHORT_VALUE_FLAGS[command] ?? []).includes(word);
+}
+
+const SELECTOR_AT: Readonly<Record<string, readonly number[]>> = {
+  click: [0], dblclick: [0], hover: [0], focus: [0], fill: [0], type: [0], check: [0], uncheck: [0], select: [0], drag: [0, 1], upload: [0],
+  download: [0], scrollintoview: [0], wait: [0], highlight: [0], screenshot: [0], styles: [0], frame: [0], get: [1], is: [1],
+};
+
+function refForms(stale: string, fresh: string): [string, string][] {
+  return [[`@${stale}`, `@${fresh}`], [`ref=${stale}`, `ref=${fresh}`], [`[ref=${stale}]`, `[ref=${fresh}]`], [stale, fresh]];
+}
+
+function fillRebound(command: readonly string[], swapped: (word: string) => string | null): string[] | null {
+  for (let index = 1; index < command.length; index += 1) {
+    const word = command[index] as string;
+    if (word === "--") return null;
+    if (SELECTOR_FLAGS.has(word)) return replacedAt(command, index + 1, swapped);
+    if (word.startsWith(SELECTOR_PREFIX)) {
+      const value = swapped(word.slice(SELECTOR_PREFIX.length));
+      return value === null ? null : command.map((item, at) => (at === index ? `${SELECTOR_PREFIX}${value}` : item));
+    }
+    if (word.startsWith("-") && word.length > 1) continue;
+    return replacedAt(command, index, swapped);
+  }
+  return null;
+}
+
+function replacedAt(command: readonly string[], index: number, swapped: (word: string) => string | null): string[] | null {
+  const word = command[index];
+  const value = word === undefined || word === "--" ? null : swapped(word);
+  return value === null ? null : command.map((item, at) => (at === index ? value : item));
+}
+
+export function rebound(command: readonly string[], stale: string, fresh: string): string[] | null {
+  const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
+  const forms = refForms(stale, fresh);
+  const swapped = (word: string): string | null => forms.find(([from]) => from === word)?.[1] ?? null;
+  if (name === "fill") return fillRebound(command, swapped);
+  const positions = new Set(SELECTOR_AT[name] ?? []);
+  const positionals: number[] = [];
+  let lastFlag: { index: number; inline: boolean } | null = null;
+  for (let index = 1; index < command.length; index += 1) {
+    const word = command[index] as string;
+    if (word === "--") break;
+    if (opaqueSlot(name, positionals.map((at) => command[at] as string))) {
+      positionals.push(index);
+      continue;
+    }
+    if (SELECTOR_FLAGS.has(word)) {
+      const next = command[index + 1];
+      if (next !== undefined && next !== "--") lastFlag = { index: index + 1, inline: false };
+      index += 1;
+      continue;
+    }
+    if (word.startsWith(SELECTOR_PREFIX)) {
+      lastFlag = { index, inline: true };
+      continue;
+    }
+    if (takesValue(name, word)) {
+      index += 1;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) continue;
+    positionals.push(index);
+  }
+  if (lastFlag !== null) {
+    if (!lastFlag.inline) return replacedAt(command, lastFlag.index, swapped);
+    const value = swapped((command[lastFlag.index] as string).slice(SELECTOR_PREFIX.length));
+    const at = lastFlag.index;
+    return value === null ? null : command.map((item, position) => (position === at ? `${SELECTOR_PREFIX}${value}` : item));
+  }
+  if (name === "press" && positionals.length >= 2) positions.add(0);
+  const out = [...command];
+  let changed = false;
+  for (const slot of positions) {
+    const index = positionals[slot];
+    if (index === undefined) continue;
+    const value = swapped(command[index] as string);
+    if (value === null) continue;
+    out[index] = value;
+    changed = true;
+  }
+  return changed ? out : null;
+}
+
+function staleMatches(state: State, error: StaleRef): string {
+  const listed = error.matches.map((id) => {
+    const ref = state.refs.get(id);
+    return ref === undefined ? `[ref=${id}]` : `${ref.role}${ref.name ? ` "${ref.name}"` : ""} [ref=${id}]`;
+  });
+  if (error.ambiguous) return `→ ${listed.length} match it now, so nothing was picked: ${listed.join(", ")}`;
+  if (error.text.includes(" is now @")) return `→ not followed for you: ${NOT_FOLLOWED}; on the page now: ${listed.join(", ")}`;
+  return `→ on the page now: ${listed.join(", ")}`;
+}
+
+const NAV_HEAL_COMMANDS = new Set(["hover", "focus", "scrollintoview", "get", "is"]);
+const NAV_HEAL_RISKY = /\b(delete|remove|erase|destroy|pay|payment|buy|purchase|order|checkout|check out|place|confirm|submit|send|transfer|subscribe|unsubscribe|cancel|sign out|log ?out|book|donate|publish|post|reset|refund|withdraw)\b/iu;
+
+export type NavOrigins = Map<string, Set<string>>;
+
+export function originOf(url: string): string {
+  try {
+    const origin = new URL(url).origin;
+    return origin === "null" ? "" : origin;
+  } catch {
+    return "";
+  }
+}
+
+type NavPage = { url: string; mainFrame: string | null };
+type NavState = {
+  navigatedRefs: ReadonlyMap<string, Ref>;
+  pages: ReadonlyMap<string, NavPage>;
+  redrawnAll(page: never, ref: Ref): Promise<{ unique: Ref | null; same: string[] }>;
+};
+
+export function noteOrigins(state: { pages?: ReadonlyMap<string, NavPage> }, origins: NavOrigins): void {
+  for (const [target, page] of state.pages ?? []) {
+    const origin = originOf(page.url);
+    if (!origin) continue;
+    let seen = origins.get(target);
+    if (seen === undefined) origins.set(target, (seen = new Set()));
+    seen.add(origin);
+  }
+}
+
+export function navHealable(command: string, old: Ref, fresh: Ref, page: NavPage, origins: NavOrigins, liveAtStart: ReadonlySet<string>): boolean {
+  if (!NAV_HEAL_COMMANDS.has(command)) return false;
+  if (!liveAtStart.has(old.id)) return false;
+  if (!old.role || !old.name || NAV_HEAL_RISKY.test(old.name)) return false;
+  if (fresh.role !== old.role || fresh.name !== old.name || fresh.target !== old.target) return false;
+  if (page.mainFrame === null || old.frame !== page.mainFrame || fresh.frame !== page.mainFrame) return false;
+  const now = originOf(page.url);
+  const seen = origins.get(old.target);
+  return Boolean(now) && seen !== undefined && seen.size === 1 && seen.has(now);
+}
+
+export async function navSuccessor(state: NavState, error: StaleRef, command: string, origins: NavOrigins, liveAtStart: ReadonlySet<string>): Promise<Ref | null> {
+  if (error.code !== SUPERSEDED || error.successor !== null) return null;
+  const old = state.navigatedRefs.get(error.staleRef);
+  if (old === undefined) return null;
+  const page = state.pages.get(old.target);
+  if (page === undefined) return null;
+  let found: { unique: Ref | null; same: string[] };
+  try {
+    found = await state.redrawnAll(page as never, old);
+  } catch (caught) {
+    if (caught instanceof BrowseError && !(caught instanceof ConnectionLost)) return null;
+    throw caught;
+  }
+  const fresh = found.unique;
+  if (fresh === null || found.same.length !== 1) return null;
+  return navHealable(command, old, fresh, page, origins, liveAtStart) ? fresh : null;
+}
 
 export function failureMeta(outcome: Outcome): { code: string | undefined; remedy: string | undefined } {
   const code = inferredCode(outcome.code ?? undefined, outcome.error ?? "");
@@ -287,7 +463,59 @@ function quoteWord(word: string): string {
   return PLAIN_WORD.test(word) ? word : JSON.stringify(word).replace(/[\u007f-￿]/gu, (char) => char);
 }
 
-function compactBatchLines(outcomes: Outcome[]): void {
+const PASS_THROUGH_INSPECT = new Set(["wait", "read", "snapshot", "form", "links", "query"]);
+const FIELD_DIFF_LINE = /^[+~] \s*(textbox|combobox|checkbox|radio|spinbutton|slider|listbox|switch|searchbox)\b/u;
+
+export function trimSupersededChanges(text: string, hasRead: boolean, hasSnapshot: boolean, hasForm: boolean): string {
+  const lines = text.split("\n");
+  const at = lines.findIndex((line) => strip(line, isSpace) === "changes:");
+  if (at < 0) return text;
+  const head = lines.slice(0, at);
+  const kept: string[] = [];
+  let inText = false;
+  for (let index = at + 1; index < lines.length; index += 1) {
+    const raw = lines[index] as string;
+    const trimmed = strip(raw, isSpace);
+    if (inText) {
+      if (raw.startsWith("  ")) continue;
+      inText = false;
+    }
+    if (trimmed === "text:" && (hasRead || hasSnapshot)) {
+      inText = true;
+      continue;
+    }
+    if (hasSnapshot && (trimmed.startsWith("new document,") || trimmed.startsWith("+ ") || trimmed.startsWith("- ") || trimmed.startsWith("~ "))) continue;
+    if (hasRead && trimmed.startsWith("- ")) continue;
+    if (hasForm && FIELD_DIFF_LINE.test(trimmed)) continue;
+    kept.push(raw);
+  }
+  const rest = kept.filter((line) => strip(line, isSpace) !== "");
+  if (rest.length === 0) return head.join("\n").replace(/\n+$/u, "");
+  return [...head, "changes:", ...kept].join("\n");
+}
+
+function inspectMatchesAllowlist(words: readonly string[], boolFlags: ReadonlySet<string>, valueFlags: ReadonlySet<string>): boolean {
+  for (let i = 1; i < words.length; i += 1) {
+    const w = words[i] as string;
+    if (boolFlags.has(w)) continue;
+    if (valueFlags.has(w)) {
+      if (i + 1 >= words.length) return false;
+      i += 1;
+      continue;
+    }
+    const eq = w.indexOf("=");
+    if (eq > 0 && valueFlags.has(w.slice(0, eq))) continue;
+    return false;
+  }
+  return true;
+}
+
+const READ_FULL_FLAGS = new Set(["--nav", "--full", "--raw"]);
+const SNAPSHOT_FULL_FLAGS = new Set(["-c", "--compact", "-u", "--urls", "--full", "--all", "--no-modal-scope", "--tools"]);
+const FORM_FULL_FLAGS = new Set(["--full"]);
+const INSPECT_VALUE_FLAGS = new Set(["--timeout"]);
+
+export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_CAP): void {
   const succeeded = outcomes.flatMap((outcome, index) => (outcome.success ? [index] : []));
   if (succeeded.length < 2) return;
   let compacted = 0;
@@ -297,9 +525,44 @@ function compactBatchLines(outcomes: Outcome[]): void {
     const words = Array.isArray(command) ? (command as string[]) : shlexSplit(String(command));
     let name = words[0] ?? "";
     if (words[0] === "find" && words.length >= 4) name = (["role", "text", "label", "placeholder", "alt", "title", "testid"].includes(words[1] as string) ? words[3] : words[2]) as string;
-    if (!COMPACTED_COMMANDS.has(name) || !valueOnly(outcome.text)) continue;
-    outcome.text = `✓ ${words.map(quoteWord).join(" ")}`;
-    compacted += 1;
+    if (COMPACTED_COMMANDS.has(name) && valueOnly(outcome.text)) {
+      outcome.text = `✓ ${words.map(quoteWord).join(" ")}`;
+      compacted += 1;
+      continue;
+    }
+    if (!outcome.text || !outcome.text.includes("changes:\n")) continue;
+    let hasRead = false;
+    let hasSnapshot = false;
+    let hasForm = false;
+    for (let next = index + 1; next < outcomes.length; next += 1) {
+      const follow = outcomes[next] as Outcome;
+      if (!follow.success) break;
+      const fWords = Array.isArray(follow.command) ? (follow.command as string[]) : shlexSplit(String(follow.command));
+      const fName = ALIASES[fWords[0] ?? ""] ?? (fWords[0] ?? "");
+      if (!PASS_THROUGH_INSPECT.has(fName)) break;
+      const scopedFlag = fWords.some((w) => w === "-s" || w === "--selector" || w.startsWith("--selector="));
+      if (scopedFlag) continue;
+      const followData = follow.result && typeof follow.result === "object" && !Array.isArray(follow.result)
+        ? (follow.result as Record<string, unknown>)
+        : null;
+      if (fName === "read") {
+        const fullRead = inspectMatchesAllowlist(fWords, READ_FULL_FLAGS, INSPECT_VALUE_FLAGS);
+        const isDelta = Boolean(follow.text && (follow.text.includes("unchanged since last read") || follow.text.includes("unchanged lines omitted")));
+        const fitsCap = batchCap <= 0 || pyLen(outcomes.map((o) => (o.success ? o.text : failedText(o)) || "").join("\n\n")) <= batchCap;
+        if (fullRead && !isDelta && !followData?.["truncated"] && fitsCap) hasRead = true;
+      } else if (fName === "snapshot") {
+        if (inspectMatchesAllowlist(fWords, SNAPSHOT_FULL_FLAGS, INSPECT_VALUE_FLAGS) && !followData?.["fit"] && !followData?.["modal"]) hasSnapshot = true;
+      } else if (fName === "form") {
+        if (inspectMatchesAllowlist(fWords, FORM_FULL_FLAGS, INSPECT_VALUE_FLAGS) && !followData?.["more"]) hasForm = true;
+      }
+    }
+    if (hasRead || hasSnapshot || hasForm) {
+      const trimmed = trimSupersededChanges(outcome.text, hasRead, hasSnapshot, hasForm);
+      if (trimmed !== outcome.text) {
+        outcome.text = trimmed;
+        compacted += 1;
+      }
+    }
   }
   if (compacted) add("batch_lines_compacted", compacted);
 }
@@ -354,12 +617,25 @@ function extras(ctx: Ctx): BatchExtras {
   return found;
 }
 
+async function lineSource(ctx: Ctx, args: string[]): Promise<string> {
+  const { SCRIPT_ALIASES, SCRIPT_FLAGS } = await import("../script/script.ts");
+  const [options, positionals] = parse(args, SCRIPT_FLAGS, SCRIPT_ALIASES);
+  const given = options["eval"] !== undefined || options["file"] !== undefined || positionals.some((word) => word !== "-");
+  if (!given) return "";
+  return (await import("../local.ts")).scriptSource(args, ctx.cwd, (file: string) => ctx.path(file));
+}
+
 export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<string, unknown> = {}): Promise<[Result | null, BrowseError | null]> {
   if (argv.length === 0) return [null, new BrowseError("No command given")];
-  const name = ALIASES[argv[0] as string] ?? (argv[0] as string);
-  const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, ctx.stdin, name);
+  const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
+  const repl = given === "repl";
+  const name = repl ? "script" : given;
+  const helping = asksHelp(name, argv.slice(1));
+  const rest = repl && !helping ? ["--repl", ...argv.slice(1)] : argv.slice(1);
   try {
-    return [await dispatch(sub, name, argv.slice(1)), null];
+    const stdin = name === "script" && !helping ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
+    const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
+    return [await dispatch(sub, name, rest), null];
   } catch (error) {
     if (error instanceof BrowseError) return [null, error];
     throw error;
@@ -407,7 +683,10 @@ async function cmdBatch(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--bail": "bool", "--out": "value" });
+  const [options, args] = parse(argv, { "--bail": "bool", "--out": "value", "--no-heal-nav": "bool" });
+  const healNav = !options["no_heal_nav"];
+  const liveAtStart: ReadonlySet<string> = new Set(healNav && ctx.state.refs instanceof Map ? ctx.state.refs.keys() : []);
+  const origins: NavOrigins = new Map();
   const lines = args.length > 0 ? args : splitlines(ctx.stdin || "").filter((line) => strip(line, isSpace) && !strip(line, isSpace).startsWith("#"));
   const runs = lines.map((line, index) => {
     try {
@@ -501,10 +780,40 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     const holding = !ctx.options["no_changes"] && heldLine(ctx.state, item, false) && heldLine(ctx.state, runs[index + 1], true);
     if (hasPendingReaction(ctx.state)) observing.current = null;
     observing.nextLine(holding);
+    if (healNav) noteOrigins(ctx.state, origins);
     let [result, error] = await runOne(ctx, command, lineOptions);
     if (error !== null && mayRetry(ran, error)) {
       noteReadRetry();
       [result, error] = await runOne(ctx, command, lineOptions);
+    }
+    const heals: string[] = [];
+    while (error instanceof StaleRef && error.successor !== null && heals.length < MAX_HEALS) {
+      const swapped = rebound(command, error.staleRef, error.successor);
+      if (swapped === null) break;
+      heals.push(`↻ @${error.staleRef}→@${error.successor}`);
+      command = swapped;
+      add("batch_refs_healed");
+      flag("batch_ref_healed", true);
+      [result, error] = await runOne(ctx, command, lineOptions);
+    }
+    if (healNav && error instanceof StaleRef && error.code === SUPERSEDED && heals.length < MAX_HEALS) {
+      let fresh: Ref | null = null;
+      try {
+        fresh = await navSuccessor(ctx.state, error, ran, origins, liveAtStart);
+      } catch (caught) {
+        if (caught instanceof ConnectionLost) error = caught;
+        else throw caught;
+      }
+      if (error instanceof StaleRef) {
+        const swapped = fresh === null ? null : rebound(command, error.staleRef, fresh.id);
+        if (fresh !== null && swapped !== null) {
+          heals.push(`↻ @${error.staleRef}→@${fresh.id} (the page reloaded; same ${fresh.role} "${fresh.name}" on the same site)`);
+          command = swapped;
+          add("batch_refs_healed");
+          flag("followed_ref_after_reload", true);
+          [result, error] = await runOne(ctx, command, lineOptions);
+        } else flag("batch_ref_not_followed", true);
+      }
     }
     observing.defer = false;
     if (observing.flushed !== null) {
@@ -523,6 +832,16 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     };
     if (error !== null && error.code) outcome.code = error.code;
     if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
+    if (heals.length > 0) {
+      outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
+      if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
+    }
+    if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
+      if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
+      outcome.matches = [...error.matches];
+      outcome.text = `${failureLine(outcome)}\n${staleMatches(ctx.state, error)}`;
+      flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
+    }
     let wrote = false;
     if (saving && outcome.success && result) {
       [outcome.text, wrote] = saveBatchLine(ctx, name, result, saving);
@@ -571,7 +890,8 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       });
     }
   }
-  compactBatchLines(outcomes);
+  const batchCap = ctx.options["full"] ? 0 : ctx.options["max_output"] === undefined || ctx.options["max_output"] === null ? OUTPUT_CAP : Number(ctx.options["max_output"]);
+  compactBatchLines(outcomes, batchCap);
   let text = outcomes.map((outcome) => (outcome.success ? outcome.text : failedText(outcome)) || "").join("\n\n");
   let savedWhole = false;
   if (options["out"]) {
@@ -582,7 +902,6 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   const result = new Result({ results: outcomes }, text, fromPage);
   result.lost = lost;
   if (notices.length > 0) result.notice = notices.join("\n");
-  const batchCap = ctx.options["full"] ? 0 : ctx.options["max_output"] === undefined || ctx.options["max_output"] === null ? OUTPUT_CAP : Number(ctx.options["max_output"]);
   const shown = ctx.state.pendingShown;
   ctx.state.pendingShown = null;
   if (shown !== null && !savedWhole && !(batchCap > 0 && pyLen(text) > batchCap)) commitShown(ctx.state, shown);
