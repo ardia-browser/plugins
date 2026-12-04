@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { Cancelled } from "../src/browse/cdp/cancel.ts";
+import { CdpLink, CommandTimeout, ConnectionLost, MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
+import { type Conn, RawPeer } from "./m3/rawpeer.ts";
+
+setDefaultTimeout(30_000);
+const peers: RawPeer[] = [];
+const links: CdpLink[] = [];
+
+afterEach(async () => {
+  for (const link of links.splice(0)) await link.close();
+  for (const one of peers.splice(0)) await one.stop();
+});
+
+async function linkedTo(onMessage: (message: Record<string, any>, conn: Conn) => void): Promise<{ on: RawPeer; link: CdpLink }> {
+  const on = await new RawPeer(onMessage).start();
+  peers.push(on);
+  const link = new CdpLink(on.url);
+  links.push(link);
+  await link.open(5);
+  return { on, link };
+}
+
+describe("the CDP link keeps a bounded number of commands in flight", () => {
+  test("thousands of pipelined commands all come back in order while the peer never sees more than the cap unanswered", async () => {
+    let unanswered = 0;
+    let peak = 0;
+    const held: (() => void)[] = [];
+    let flushing = false;
+    const { on, link } = await linkedTo((message, conn) => {
+      unanswered += 1;
+      peak = Math.max(peak, unanswered);
+      held.push(() => {
+        unanswered -= 1;
+        conn.send({ id: message["id"], result: { echo: message["params"] ?? null } });
+      });
+      if (!flushing) {
+        flushing = true;
+        setTimeout(() => {
+          flushing = false;
+          for (const reply of held.splice(0)) reply();
+        }, 1);
+      }
+    });
+    const total = 2000;
+    const replies = await Promise.all(Array.from({ length: total }, (_, index) => link.execute({ method: "Test.echo", params: { index } })));
+    expect(replies.every((reply, index) => (reply["result"] as any).echo.index === index)).toBe(true);
+    expect(on.messages.map((message) => message["params"].index)).toEqual(Array.from({ length: total }, (_, index) => index));
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(MAX_IN_FLIGHT);
+    expect(link.pending.size).toBe(0);
+  });
+
+  test("queued commands that are aborted or time out are never sent, and a close fails the rest", async () => {
+    const { on, link } = await linkedTo(() => {});
+    const sent = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
+    const stop = new AbortController();
+    const aborted = Array.from({ length: 5 }, () => link.execute({ method: "Test.queuedAbort" }, 60, undefined, stop.signal).catch((error: unknown) => error));
+    const timedOut = link.execute({ method: "Test.queuedTimeout" }, 0.05).catch((error: unknown) => error);
+    const waiting = Array.from({ length: 5 }, () => link.execute({ method: "Test.queuedClose" }).catch((error: unknown) => error));
+    await Bun.sleep(50);
+    expect(on.methods("Test.never").length).toBe(MAX_IN_FLIGHT);
+    stop.abort();
+    for (const error of await Promise.all(aborted)) expect(error).toBeInstanceOf(Cancelled);
+    expect(await timedOut).toBeInstanceOf(CommandTimeout);
+    await Bun.sleep(30);
+    expect(on.methods("Test.queuedAbort")).toEqual([]);
+    expect(on.methods("Test.queuedTimeout")).toEqual([]);
+    expect(on.methods("Test.queuedClose")).toEqual([]);
+    await link.close();
+    for (const error of await Promise.all([...waiting, ...sent])) expect(error).toBeInstanceOf(ConnectionLost);
+    expect(link.pending.size).toBe(0);
+  });
+
+  test("a slot freed by a reply sends the oldest queued command next", async () => {
+    const order: number[] = [];
+    let release: (() => void) | null = null;
+    const { link } = await linkedTo((message, conn) => {
+      if (message["method"] === "Test.block") {
+        release = () => conn.send({ id: message["id"], result: {} });
+        return;
+      }
+      order.push(message["params"].index);
+      conn.send({ id: message["id"], result: {} });
+    });
+    const blockers = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.block" }));
+    const queued = Array.from({ length: 10 }, (_, index) => link.execute({ method: "Test.after", params: { index } }));
+    await Bun.sleep(30);
+    expect(order).toEqual([]);
+    (release as unknown as () => void)();
+    await Promise.all(queued.slice(0, 1));
+    await Bun.sleep(30);
+    expect(order[0]).toBe(0);
+    link.close();
+    await Promise.allSettled([...blockers, ...queued]);
+  });
+});

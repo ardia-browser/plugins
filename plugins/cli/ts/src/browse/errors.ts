@@ -34,7 +34,7 @@ export function outcomeUnknown(action: string, why: string): BrowseError {
   return new BrowseError(`${why}; the outcome of ${action} is unknown, so it wasn't retried`, 1, "outcome_unknown");
 }
 
-export const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["a11y", "form", "get", "help", "is", "links", "query", "react", "snapshot", "styles", "tools", "version"]);
+export const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["get", "help", "is", "links", "query", "version"]);
 
 function commandOf(command: string): { name: string; mutating: boolean } {
   const name = ALIASES[command] ?? command;

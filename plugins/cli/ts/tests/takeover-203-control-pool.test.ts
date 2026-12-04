@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import "./libc-loaded.ts";
-import { ControlRefused, controlCall, resetControlPool } from "../src/browse/state/apptabs.ts";
+import { ControlRefused, controlCall, onPoolWake, resetControlPool } from "../src/browse/state/apptabs.ts";
 
 type SerialEngine = { file: string; stuck: Set<string>; stats: { connections: number; live: number; peakLive: number; refused: number }; close: () => Promise<void> };
 
@@ -161,6 +161,36 @@ describe("pooled control calls on an engine that answers each connection seriall
       await secondHolder;
       expect(openAtConnect).toBe(2);
     } finally {
+      (net as unknown as { connect: typeof net.connect }).connect = realConnect;
+    }
+  });
+
+  test("a caller waiting for a slot is woken exactly once, by a retired socket's close, never before it", async () => {
+    const engine = await serialEngine();
+    const realConnect = net.connect;
+    let closes = 0;
+    const wakes: number[] = [];
+    (net as unknown as { connect: typeof net.connect }).connect = ((...args: Parameters<typeof net.connect>) => {
+      const socket = realConnect(...args);
+      if (args[0] === engine.file) socket.once("close", () => (closes += 1));
+      return socket;
+    }) as typeof net.connect;
+    onPoolWake(() => wakes.push(closes));
+    try {
+      const settle = (call: Promise<unknown>) => call.catch((error: unknown) => error);
+      const firstTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+      const firstHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.5));
+      expect(((await firstTimeout) as ControlRefused).code).toBe("timeout");
+      const secondTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+      const secondHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 1.5));
+      expect(((await secondTimeout) as ControlRefused).code).toBe("timeout");
+      expect(closes).toBe(0);
+      expect(await controlCall(engine.file, null, "windows", null, 4)).toEqual({ ok: "windows" });
+      expect(wakes).toEqual([1]);
+      await firstHolder;
+      await secondHolder;
+    } finally {
+      onPoolWake(null);
       (net as unknown as { connect: typeof net.connect }).connect = realConnect;
     }
   });

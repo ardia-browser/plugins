@@ -3,7 +3,7 @@ import { interruptedAfterSend, mutatingCommand, READ_ONLY_COMMANDS } from "../sr
 import { MUTATING as DAEMON_MUTATING } from "../src/browse/daemon/names.ts";
 import { ALIASES, KNOWN_COMMANDS, MUTATING } from "../src/browse/tables.ts";
 
-const AUDITED_READ_ONLY = ["a11y", "form", "get", "help", "is", "links", "query", "react", "snapshot", "styles", "tools", "version"];
+const AUDITED_READ_ONLY = ["get", "help", "is", "links", "query", "version"];
 
 describe("the command classifier is a fail-closed read-only allowlist", () => {
   test("addinitscript and removeinitscript register or drop page scripts, so they are mutating", () => {
@@ -24,8 +24,8 @@ describe("the command classifier is a fail-closed read-only allowlist", () => {
       const canonical = ALIASES[command] ?? command;
       expect([command, mutatingCommand(command)]).toEqual([command, !AUDITED_READ_ONLY.includes(canonical)]);
     }
-    expect(mutatingCommand("snap")).toBe(false);
-    expect(interruptedAfterSend("snapshot")).toBeNull();
+    for (const command of ["a11y", "form", "react", "snapshot", "snap", "styles", "tools"]) expect([command, mutatingCommand(command)]).toEqual([command, true]);
+    expect(interruptedAfterSend("get")).toBeNull();
   });
 
   test("nothing either mutating list names is ever classified read-only", () => {

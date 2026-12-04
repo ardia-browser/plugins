@@ -11,6 +11,7 @@ export type EventCallback = (method: string, params: unknown, session: unknown) 
 
 const OPEN = 1;
 const CLOSE_WAIT = 3;
+export const MAX_IN_FLIGHT = 256;
 
 export const linkLog: { problem(what: string, error: unknown): void } = { problem() {} };
 
@@ -187,6 +188,8 @@ type State = "idle" | "connecting" | "open" | "closing" | "closed";
 
 export class CdpLink {
   readonly pending = new Map<number, Pending>();
+  private inFlight = 0;
+  private readonly backlog: { id: number; start: () => void }[] = [];
   readonly attaching = new Set<number>();
   private readonly unsent = new Set<number>();
   readonly listeners: EventCallback[] = [];
@@ -340,11 +343,20 @@ export class CdpLink {
     }
     return new Promise<Message>((resolve, reject) => {
       let stopTimer = () => {};
+      let sent = false;
       const stop = () => fail(new Cancelled());
       const done = () => {
         this.pending.delete(id);
         stopTimer();
         signal?.removeEventListener("abort", stop);
+        if (sent) {
+          sent = false;
+          this.inFlight -= 1;
+          this.pump();
+        } else {
+          const queued = this.backlog.findIndex((entry) => entry.id === id);
+          if (queued >= 0) this.backlog.splice(queued, 1);
+        }
       };
       const fail = (error: Error) => {
         done();
@@ -364,18 +376,29 @@ export class CdpLink {
       signal?.addEventListener("abort", stop, { once: true });
       const ms = timerMs(timeout);
       if (ms !== null) stopTimer = later(ms, () => fail(new CommandTimeout(method, timeout as number)));
-      if (socket.readyState !== OPEN || this.state !== "open") {
-        this.attaching.delete(id);
-        fail(new ConnectionLost());
-        return;
-      }
-      try {
-        socket.send(text);
-      } catch (error) {
-        fail(new ConnectionLost());
-        this.drop(error);
-      }
+      const start = () => {
+        if (!this.pending.has(id)) return;
+        if (socket.readyState !== OPEN || this.state !== "open") {
+          this.attaching.delete(id);
+          fail(new ConnectionLost());
+          return;
+        }
+        sent = true;
+        this.inFlight += 1;
+        try {
+          socket.send(text);
+        } catch (error) {
+          fail(new ConnectionLost());
+          this.drop(error);
+        }
+      };
+      if (this.inFlight < MAX_IN_FLIGHT && this.backlog.length === 0) start();
+      else this.backlog.push({ id, start });
     });
+  }
+
+  private pump(): void {
+    while (this.inFlight < MAX_IN_FLIGHT && this.backlog.length > 0) (this.backlog.shift() as { start: () => void }).start();
   }
 
   async executeNoWait(command: Command): Promise<void> {
@@ -508,8 +531,9 @@ export class CdpLink {
     this.attaching.clear();
     this.unsent.clear();
     const waiting = [...this.pending.values()];
-    this.pending.clear();
+    this.backlog.length = 0;
     for (const one of waiting) one.fail(new ConnectionLost());
+    this.pending.clear();
     this.markLost();
   }
 }

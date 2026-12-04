@@ -134,7 +134,7 @@ class ControlConn {
       this.destroy();
       return;
     }
-    this.onSlot();
+    if (!this.retired && !this.closed) this.onSlot();
     if (this.reserved === 0 && this.pending.size === 0 && this.waitingHello.length === 0) {
       this.socket.unref();
       if (this.held) return;
@@ -209,7 +209,6 @@ class ControlConn {
     }
     this.onClose();
     this.socket.destroy();
-    this.onSlot();
     const waiters = this.waitingHello.splice(0);
     for (const waiter of waiters) waiter.reject(error);
     const calls = [...this.pending.values()];
@@ -331,9 +330,16 @@ function retiredIn(pooled: string): number {
   return count;
 }
 
+let poolWakeListener: ((pooled: string) => void) | null = null;
+
+export function onPoolWake(listener: ((pooled: string) => void) | null): void {
+  poolWakeListener = listener;
+}
+
 function wakePool(key: string): void {
   const waiters = poolWaiters.get(key);
-  if (waiters === undefined) return;
+  if (waiters === undefined || waiters.size === 0) return;
+  poolWakeListener?.(key);
   for (const wake of [...waiters]) wake();
 }
 

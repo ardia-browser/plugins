@@ -142,7 +142,7 @@ describe("Wave 2 persistent MCP daemon socket", () => {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "probed\n", err: "", req_id: reqId })}\n`);
             }, 150);
-          } else if (argv[0] === "styles") {
+          } else if (argv[0] === "links") {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "late\n", err: "", req_id: reqId })}\n`);
             }, 400);
@@ -166,7 +166,7 @@ describe("Wave 2 persistent MCP daemon socket", () => {
       expect((await firstProbe).out).toBe("probed\n");
 
       const stop = new AbortController();
-      const slow = daemon.run({ argv: ["styles"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      const slow = daemon.run({ argv: ["links"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
       const fast = daemon.run({ argv: ["fast"], stdin: null, json: false, full: false, maxOutput: null });
       setTimeout(() => stop.abort(), 15);
       const [slowAns, fastAns] = await Promise.all([slow, fast]);

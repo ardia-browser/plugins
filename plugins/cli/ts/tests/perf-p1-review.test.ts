@@ -767,7 +767,7 @@ describe("P1 CodeRabbit review fixes", () => {
           if (typeof req["cancel"] === "number") continue;
           const argv = req["argv"] as string[];
           const reqId = req["req_id"] as number;
-          if (argv[0] === "snapshot") {
+          if (argv[0] === "query") {
             setTimeout(() => {
               if (!conn.destroyed) conn.write(`${JSON.stringify({ exit: 0, out: "abandoned\n", err: "" })}\n`);
             }, 120);
@@ -783,7 +783,7 @@ describe("P1 CodeRabbit review fixes", () => {
     const daemon = new SessionDaemon(new Found(), sockPath);
     try {
       const stop = new AbortController();
-      const first = daemon.run({ argv: ["snapshot"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      const first = daemon.run({ argv: ["query"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
       setTimeout(() => stop.abort(), 20);
       expect((await first).code).toBe("interrupted");
       const next = await daemon.run({ argv: ["next"], stdin: null, json: false, full: false, maxOutput: null });
@@ -823,7 +823,7 @@ describe("P1 CodeRabbit review fixes", () => {
           }
           const argv = req["argv"] as string[];
           const reqId = req["req_id"] as number;
-          if (argv[0] === "a11y") {
+          if (argv[0] === "is") {
             waitId = reqId;
             continue;
           }
@@ -840,7 +840,7 @@ describe("P1 CodeRabbit review fixes", () => {
     try {
       expect((await daemon.run({ argv: ["probe"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:probe:1\n");
       const stop = new AbortController();
-      const waiting = daemon.run({ argv: ["a11y"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
+      const waiting = daemon.run({ argv: ["is"], stdin: null, json: false, full: false, maxOutput: null }, stop.signal);
       expect((await daemon.run({ argv: ["get"], stdin: null, json: false, full: false, maxOutput: null })).out).toBe("ok:get:2\n");
       stop.abort();
       expect((await waiting).code).toBe("interrupted");
