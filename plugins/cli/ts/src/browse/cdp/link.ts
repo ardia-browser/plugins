@@ -394,6 +394,12 @@ export class CdpLink {
     });
   }
 
+  withdraw(id: number, error: Error): boolean {
+    if (!this.backlog.some((entry) => entry.id === id)) return false;
+    this.pending.get(id)?.fail(error);
+    return true;
+  }
+
   private hasRoom(): boolean {
     return this.unanswered.size < MAX_IN_FLIGHT && this.backlog.length === 0;
   }

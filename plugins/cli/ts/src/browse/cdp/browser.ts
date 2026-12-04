@@ -276,6 +276,7 @@ export async function claimedAttach(browser: Browser, method: string, params?: C
   const link = browser.link;
   if (link !== null && !link.connected) throw new ConnectionLost();
   let attaching: Promise<CdpResult>;
+  let reserved: number | null = null;
   if (link === null) {
     attaching = browser[sendReserved](method, params, { session, timeout: null, signal: null });
   } else {
@@ -288,9 +289,15 @@ export async function claimedAttach(browser: Browser, method: string, params?: C
         "attaches_unanswered",
       );
     }
+    reserved = ident;
     attaching = browser[sendReserved](method, params, { session, timeout: null, signal: null }, ident);
   }
   type Outcome = { kind: "answered"; result: CdpResult } | { kind: "failed"; error: unknown } | { kind: "late"; error: Error };
+  let unsent = false;
+  const withdrawn = (error: Error): boolean => {
+    if (!unsent && link !== null && reserved !== null) unsent = link.withdraw(reserved, error);
+    return unsent;
+  };
   let stopTimer = () => {};
   let stopListening = () => {};
   const outcome = await new Promise<Outcome>((resolve) => {
@@ -303,9 +310,10 @@ export async function claimedAttach(browser: Browser, method: string, params?: C
       stopTimer = later(ms, () =>
         resolve({
           kind: "late",
-          error: unknown
-            ? new OutcomeUnknown(`\`${method}\``, `Ardia didn't answer ${method} in ${formatG(wait)}s after it was sent`)
-            : new CdpTimeout(method, wait),
+          error:
+            unknown && !withdrawn(new CdpTimeout(method, wait))
+              ? new OutcomeUnknown(`\`${method}\``, `Ardia didn't answer ${method} in ${formatG(wait)}s after it was sent`)
+              : new CdpTimeout(method, wait),
         }),
       );
     }
@@ -319,6 +327,7 @@ export async function claimedAttach(browser: Browser, method: string, params?: C
   stopListening();
   if (outcome.kind === "answered") return outcome.result;
   if (outcome.kind === "failed") throw outcome.error;
+  if (withdrawn(outcome.error)) throw outcome.error;
   attaching.then(
     (result) => detachUnclaimed(browser, result, session),
     () => {},
