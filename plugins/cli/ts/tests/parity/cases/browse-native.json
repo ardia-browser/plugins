@@ -19775,7 +19775,7 @@
     }
    ],
    "endpoint": {
-    "ws": "ws://127.0.0.1:9/devtools/browser/abc"
+    "ws": "ws://127.0.0.1:9/devtools/browser/abc?x=1"
    },
    "session": "default",
    "namespace": ""

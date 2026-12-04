@@ -22,7 +22,7 @@ import { Input } from "../src/browse/input/input.ts";
 import { isSecret } from "../src/browse/state/secrets.ts";
 import { State } from "../src/browse/state/state.ts";
 import { dumps } from "../src/json.ts";
-import { loadLibc, pngCompareNative, pngPackRgbaNative, pngUnfilterNative } from "../src/libc.ts";
+import { loadLibc, NativePngRefused, pngCompareNative, pngPackRgbaNative, pngUnfilterNative } from "../src/libc.ts";
 import { ask, config, connectSession, keyOf, tsChoice } from "./m3/daemon-helpers.ts";
 
 const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -133,11 +133,11 @@ describe("Wave 4 native C PNG engine", () => {
   });
 
   test("rejects truncated data, huge zero-width heights, and oversized IHDR dims cleanly", () => {
-    expect(pngUnfilterNative(new Uint8Array(5), 4, 4, 4)).toBeNull();
-    expect(pngPackRgbaNative(new Uint8Array(4), 4, 4)).toBeNull();
-    expect(pngPackRgbaNative(new Uint8Array(0), 0, 300_000_000)).toBeNull();
-    expect(pngUnfilterNative(new Uint8Array(0), 0x80000000, 1, 4)).toBeNull();
-    expect(pngCompareNative(new Uint8Array(4), new Uint8Array(4), 4, 4, 1)).toBeNull();
+    expect(() => pngUnfilterNative(new Uint8Array(5), 4, 4, 4)).toThrow(NativePngRefused);
+    expect(() => pngPackRgbaNative(new Uint8Array(4), 4, 4)).toThrow(NativePngRefused);
+    expect(() => pngPackRgbaNative(new Uint8Array(0), 0, 300_000_000)).toThrow(NativePngRefused);
+    expect(() => pngUnfilterNative(new Uint8Array(0), 0x80000000, 1, 4)).toThrow(NativePngRefused);
+    expect(() => pngCompareNative(new Uint8Array(4), new Uint8Array(4), 4, 4, 1)).toThrow(NativePngRefused);
 
     const sig = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const ihdr = new Uint8Array(13);

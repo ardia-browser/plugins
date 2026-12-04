@@ -28,6 +28,7 @@ import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
 import { canUseNativeInput, nativeText } from "../state/tabtools.ts";
 import { newTab } from "./core.ts";
+import { isSecret, markSecret } from "../state/secrets.ts";
 import { targetScope, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import type { Ctx } from "./ctx.ts";
@@ -429,7 +430,9 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
         if (item.page.loader(item.element.frame) !== item.loader) continue;
         try {
           const [resolvedPage, nextEl] = await located(ctx, item.selector, 0);
-          if (resolvedPage.targetId !== item.page.targetId || resolvedPage.loader(nextEl.frame) !== item.loader) continue;
+          if (resolvedPage.targetId !== item.page.targetId || nextEl.frame !== item.element.frame || resolvedPage.loader(nextEl.frame) !== item.loader) {
+            throw new BrowseError(`${item.selector} now matches a field in a different document, so nothing more was typed into it`, null, "element_replaced");
+          }
           if (nextEl.backendId === item.element.backendId) continue;
           const nextKey = `${resolvedPage.targetId}\0${nextEl.frame}\0${nextEl.backendId}`;
           if ((lastWriteStep.get(nextKey) ?? -1) > item.stepIndex) continue;
@@ -438,10 +441,12 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
           const sameField = sameFieldGuard(item.selector, item, false);
           sameField.assert(facts);
           if (typeof facts["value"] === "string" && facts["value"].length > 0) continue;
+          const secret = item.secret || secretField(facts) || isSecret(item.page.state, item.page, item.element.frame, item.loader, item.element.backendId);
+          if (secret) markSecret(resolvedPage.state, resolvedPage, nextEl.frame, item.loader, nextEl.backendId);
           const watch = activeWatch.get(resolvedPage);
           const navBefore = resolvedPage.navigations;
           onMutate?.();
-          await fill(resolvedPage, nextEl, item.text, humanize, null, facts, item.secret, sameField);
+          await fill(resolvedPage, nextEl, item.text, humanize, null, facts, secret, sameField);
           lastWriteStep.set(nextKey, entries.length + index);
           repaired = true;
           flag("fill_form_repaired", true);
@@ -504,15 +509,16 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
               if (key === backendKey || prior.selector === selector || sameFieldIdentity(prior, facts)) trackedByBackend.delete(key);
             }
             if (text !== "" && !retargeted && !typeahead && facts["tag"] !== "select") {
+              const loader = resolvedPage.loader(element.frame);
               trackedByBackend.set(backendKey, {
                 ...identity,
                 selector,
                 text,
                 page: resolvedPage,
                 element,
-                loader: resolvedPage.loader(element.frame),
+                loader,
                 stepIndex: index,
-                secret: secretField(facts),
+                secret: secretField(facts) || isSecret(resolvedPage.state, resolvedPage, element.frame, loader, element.backendId),
               });
             }
             if (index < entries.length - 1 && watch && (watch.order.length > orderBefore || watch.busy() || resolvedPage.navigations !== navBefore)) {

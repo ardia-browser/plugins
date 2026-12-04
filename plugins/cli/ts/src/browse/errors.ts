@@ -45,6 +45,12 @@ export function gone(command: string): BrowseError {
   return unreachable("the ardia browse daemon closed the connection without answering (it may have exited; see the session log)");
 }
 
+export function cancelledAfterSend(command: string): BrowseError {
+  const { name, mutating } = commandOf(command);
+  if (mutating) return outcomeUnknown(`\`${name}\``, "the request was cancelled after the ardia browse daemon may have taken it");
+  return new BrowseError("cancelled", 130, "interrupted");
+}
+
 export function stalled(command: string, seconds: number): BrowseError {
   const { name, mutating } = commandOf(command);
   const why = `the ardia browse daemon didn't answer in ${formatG(seconds)} s (see the session log)`;

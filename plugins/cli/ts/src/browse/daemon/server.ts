@@ -108,6 +108,18 @@ export class Daemon {
   cleanupTimeout = CLEANUP_TIMEOUT;
   closeTimeout = CLEANUP_TIMEOUT;
   socketDrainTimeout = SOCKET_DRAIN_TIMEOUT;
+  responseLimits: ResponseLimits = {
+    connection: CONNECTION_RESPONSE_BUDGET,
+    daemon: DAEMON_RESPONSE_BUDGET,
+    highWater: RESPONSE_HIGH_WATER,
+    lowWater: RESPONSE_LOW_WATER,
+    progressTimeout: WRITE_PROGRESS_TIMEOUT,
+  };
+  timers: Timers = REAL_TIMERS;
+  readonly responses = new ResponseBudget(
+    () => this.responseLimits,
+    () => this.timers,
+  );
   closeWait = BEHIND_SCRIPT_WAIT;
   watchdog: { arm(dir: number, name: string, dev: bigint, ino: bigint, ms: number, code: number): number; disarm(): number } = {
     arm: armWatchdog,
@@ -494,6 +506,7 @@ export class Daemon {
     let writeChain = Promise.resolve();
     let buffer = initialTail;
     let closed = false;
+    let readPaused = false;
     let accepting = !this.stopping;
     let partialTimer: ReturnType<typeof setTimeout> | null = null;
     let resolveDone: () => void = () => {};
@@ -539,8 +552,22 @@ export class Daemon {
       },
     };
     this.persistentSockets.add(entry);
+    const outbound = this.responses.open(
+      socket,
+      (high) => {
+        readPaused = high;
+        if (high) {
+          socket.pause();
+          return;
+        }
+        if (closed) return;
+        drainBuffer();
+        if (!readPaused && !closed) socket.resume();
+      },
+      () => finish(),
+    );
     const writeSerialized = (encoded: Buffer): Promise<void> => {
-      const writing = writeChain.then(() => (closed ? undefined : writeAnswer(socket, encoded)));
+      const writing = closed ? Promise.resolve() : outbound.write(encoded);
       writeChain = writing.catch(() => undefined);
       return writing;
     };
@@ -609,7 +636,7 @@ export class Daemon {
       });
     };
     const drainBuffer = () => {
-      while (!closed) {
+      while (!closed && !readPaused) {
         const nl = buffer.indexOf(0x0a);
         if (nl < 0) {
           if (buffer.length >= MAX_REQUEST) {
@@ -647,6 +674,11 @@ export class Daemon {
     socket.on("data", (chunk: Buffer) => {
       if (closed) return;
       buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
+      if (buffer.length > MAX_REQUEST) {
+        finish();
+        socket.destroy();
+        return;
+      }
       drainBuffer();
     });
     socket.on("end", finish);
@@ -660,6 +692,7 @@ export class Daemon {
     await Promise.allSettled(tasks);
     await writeChain;
     this.persistentSockets.delete(entry);
+    outbound.close();
     socket.destroy();
   }
 
@@ -704,7 +737,12 @@ export class Daemon {
         return;
       }
       if ("error" in outcome) throw outcome.error;
-      await writeAnswer(socket, outcome.encoded);
+      const outbound = this.responses.open(socket);
+      try {
+        await outbound.write(outcome.encoded);
+      } finally {
+        outbound.close();
+      }
     } catch (error) {
       if (!(error instanceof Gone) && !(error instanceof Cancelled)) log.exception("request failed", error);
     } finally {
@@ -1123,25 +1161,161 @@ export function readRequest(socket: net.Socket): { line: Promise<Buffer>; gone: 
   return { line, gone: goneWithTail };
 }
 
-function writeAnswer(socket: net.Socket, data: Buffer): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (socket.destroyed) {
-      reject(new Gone());
+export const CONNECTION_RESPONSE_BUDGET = MAX_RESPONSE + 4 * 1024 * 1024;
+export const DAEMON_RESPONSE_BUDGET = 2 * MAX_RESPONSE;
+export const RESPONSE_HIGH_WATER = 4 * 1024 * 1024;
+export const RESPONSE_LOW_WATER = 1024 * 1024;
+export const WRITE_PROGRESS_TIMEOUT = 30.0;
+export const WRITE_SLICE = 1024 * 1024;
+
+export type ResponseLimits = { connection: number; daemon: number; highWater: number; lowWater: number; progressTimeout: number };
+export type Timers = { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void };
+
+export const REAL_TIMERS: Timers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+type Queued = { data: Buffer; offset: number; resolve: () => void; reject: (error: unknown) => void };
+
+export class ResponseBudget {
+  total = 0;
+  readonly outbounds = new Set<Outbound>();
+
+  constructor(
+    readonly limits: () => ResponseLimits,
+    readonly timers: () => Timers,
+  ) {}
+
+  open(socket: net.Socket, onPressure: (high: boolean) => void = () => {}, onDrop: () => void = () => {}): Outbound {
+    const outbound = new Outbound(this, socket, onPressure, onDrop);
+    this.outbounds.add(outbound);
+    return outbound;
+  }
+
+  enforce(): void {
+    const limit = this.limits().daemon;
+    while (this.total > limit) {
+      let largest: Outbound | null = null;
+      for (const outbound of this.outbounds) if (largest === null || outbound.queued > largest.queued) largest = outbound;
+      if (largest === null || largest.queued === 0) return;
+      largest.drop();
+    }
+  }
+}
+
+export class Outbound {
+  queued = 0;
+  dead = false;
+  pressured = false;
+  private readonly waiting: Queued[] = [];
+  private writing = false;
+  private deadline: unknown = null;
+
+  constructor(
+    private readonly budget: ResponseBudget,
+    readonly socket: net.Socket,
+    private readonly onPressure: (high: boolean) => void,
+    private readonly onDrop: () => void,
+  ) {
+    socket.once("close", () => this.drop());
+    socket.once("error", () => this.drop());
+  }
+
+  write(data: Buffer): Promise<void> {
+    if (this.dead || this.socket.destroyed) return Promise.reject(new Gone());
+    const limits = this.budget.limits();
+    this.queued += data.length;
+    this.budget.total += data.length;
+    const written = new Promise<void>((resolve, reject) => {
+      this.waiting.push({ data, offset: 0, resolve, reject });
+    });
+    if (this.queued > limits.connection) {
+      this.drop();
+      return written;
+    }
+    this.budget.enforce();
+    if (this.dead) return written;
+    if (!this.pressured && this.queued > limits.highWater) {
+      this.pressured = true;
+      this.onPressure(true);
+    }
+    if (this.deadline === null) this.arm();
+    this.pump();
+    return written;
+  }
+
+  drop(): void {
+    if (this.dead) return;
+    this.dead = true;
+    this.budget.total -= this.queued;
+    this.queued = 0;
+    this.budget.outbounds.delete(this);
+    this.disarm();
+    for (const item of this.waiting.splice(0)) item.reject(new Gone());
+    this.socket.destroy();
+    this.onDrop();
+  }
+
+  private arm(): void {
+    this.disarm();
+    const ms = Math.max(0, this.budget.limits().progressTimeout * 1000);
+    this.deadline = this.budget.timers().set(() => {
+      this.deadline = null;
+      this.drop();
+    }, ms);
+  }
+
+  private disarm(): void {
+    if (this.deadline === null) return;
+    this.budget.timers().clear(this.deadline);
+    this.deadline = null;
+  }
+
+  private release(bytes: number): void {
+    if (this.dead) return;
+    this.queued -= bytes;
+    this.budget.total -= bytes;
+    if (this.pressured && this.queued <= this.budget.limits().lowWater) {
+      this.pressured = false;
+      this.onPressure(false);
+    }
+  }
+
+  private pump(): void {
+    if (this.writing || this.dead) return;
+    const head = this.waiting[0];
+    if (head === undefined) {
+      this.disarm();
+      if (this.budget.outbounds.has(this) && this.queued === 0 && this.socket.destroyed) this.budget.outbounds.delete(this);
       return;
     }
-    let finished = false;
-    const done = (error?: Error | null) => {
-      if (finished) return;
-      finished = true;
-      socket.off("close", onGone);
-      socket.off("error", onError);
-      if (error) reject(error);
-      else resolve();
-    };
-    const onGone = () => done(new Gone());
-    const onError = (error: Error) => done(error);
-    socket.once("close", onGone);
-    socket.once("error", onError);
-    socket.write(data, (error) => done(error));
-  });
+    const slice = head.data.subarray(head.offset, head.offset + WRITE_SLICE);
+    this.writing = true;
+    this.socket.write(slice, (error) => {
+      this.writing = false;
+      if (this.dead) return;
+      if (error) {
+        this.drop();
+        return;
+      }
+      head.offset += slice.length;
+      const finished = head.offset >= head.data.length;
+      if (finished) this.waiting.shift();
+      if (this.waiting.length > 0) this.arm();
+      else this.disarm();
+      this.release(slice.length);
+      if (finished) head.resolve();
+      this.pump();
+    });
+  }
+
+  close(): void {
+    this.disarm();
+    if (!this.dead) {
+      this.budget.total -= this.queued;
+      this.queued = 0;
+    }
+    this.budget.outbounds.delete(this);
+  }
 }

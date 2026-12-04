@@ -341,30 +341,49 @@ export function footprint(pid: number): number | null {
   return bytes < 0 ? null : bytes;
 }
 
+export class NativePngRefused extends Error {
+  constructor(
+    readonly call: string,
+    readonly code: string,
+  ) {
+    super(`the native PNG ${call} refused the image (${code})`);
+  }
+}
+
 function validDim(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff;
 }
 
+function refused(call: string, result: number): NativePngRefused {
+  const errno = -result;
+  return new NativePngRefused(call, ERRNO_NAMES.get(errno) ?? `E${errno}`);
+}
+
 export function pngUnfilterNative(raw: Uint8Array, width: number, height: number, channels: number): Uint8Array | null {
-  if (loaded === undefined || !validDim(width) || !validDim(height) || (channels !== 3 && channels !== 4)) return null;
+  if (loaded === undefined) return null;
+  if (!validDim(width) || !validDim(height) || (channels !== 3 && channels !== 4)) throw refused("unfilter", -constants.errno.EINVAL);
   const view = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   const out = loaded.pngUnfilter(view, width, height, channels);
-  return typeof out === "number" ? null : new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+  if (typeof out === "number") throw refused("unfilter", out);
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
 export function pngPackRgbaNative(pixels: Uint8Array, width: number, height: number): Uint8Array | null {
-  if (loaded === undefined || !validDim(width) || !validDim(height)) return null;
+  if (loaded === undefined) return null;
+  if (!validDim(width) || !validDim(height)) throw refused("pack", -constants.errno.EINVAL);
   const view = Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength);
   const out = loaded.pngPackRgba(view, width, height);
-  return typeof out === "number" ? null : new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+  if (typeof out === "number") throw refused("pack", out);
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
 export function pngCompareNative(a: Uint8Array, b: Uint8Array, width: number, height: number, limitSq: number): [number, Uint8Array] | null {
-  if (loaded === undefined || !validDim(width) || !validDim(height) || !Number.isFinite(limitSq)) return null;
+  if (loaded === undefined) return null;
+  if (!validDim(width) || !validDim(height) || !Number.isFinite(limitSq)) throw refused("compare", -constants.errno.EINVAL);
   const viewA = Buffer.from(a.buffer, a.byteOffset, a.byteLength);
   const viewB = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
   const out = loaded.pngCompare(viewA, viewB, width, height, limitSq);
-  if (typeof out === "number") return null;
+  if (typeof out === "number") throw refused("compare", out);
   const diff = out[1];
   return [out[0], new Uint8Array(diff.buffer, diff.byteOffset, diff.byteLength)];
 }

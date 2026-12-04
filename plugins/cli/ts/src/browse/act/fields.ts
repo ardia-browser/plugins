@@ -238,6 +238,7 @@ async function fillStandard(
   await focusField(page, element, facts, humanize, true);
   let replaced: boolean;
   [element, replaced] = await settleFocus(page, element, loader);
+  if (replaced && secret) markSecret(page.state, page, element.frame, loader, element.backendId);
   if (replaced && target !== null) {
     facts = await fieldFactsWithIdent(page, element);
     secret ||= secretField(facts);
@@ -277,7 +278,7 @@ export async function fill(
   }
   if (facts["tag"] === "select" && guard === null) return [false, await pickOption(page, element, text), null];
   let retargeted = false;
-  let secret = initialSecret || secretField(facts);
+  let secret = initialSecret || secretField(facts) || isSecret(page.state, page, given.frame, page.loader(given.frame), given.backendId);
   if (!facts["editable"] || facts["disabled"]) {
     const cell = guard === null ? await cellOf(page, element) : null;
     if (cell !== null) return [false, await fillCell(page, element, cell, text, humanize), null];
@@ -407,6 +408,7 @@ async function fillPlainFast(
     let facts = known;
     let secret = initialSecret || secretField(facts);
     if (!probe["connected"]) [element, replaced] = await settleFocus(page, element, loader);
+    if (replaced && secret) markSecret(page.state, page, element.frame, loader, element.backendId);
     if (replaced && target !== null) {
       facts = await fieldFactsWithIdent(page, element);
       secret ||= secretField(facts);

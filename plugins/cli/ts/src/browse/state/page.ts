@@ -147,7 +147,6 @@ export class Page {
   url = "";
   title = "";
   dragIntercepted: ((data: Json) => void) | null = null;
-  fetchGuarded = false;
   pageScriptLoader: string | null = null;
   pageScriptId: string | null = null;
   pageScriptUnsupported = false;

@@ -17,11 +17,12 @@ export const APP_TAB_POLL = 0.15;
 const SUN_PATH_MAX = LINUX ? 107 : 104;
 const MAX_LINE = 4 * 1024 * 1024;
 const POOL_IDLE_MS = 500;
-const MAX_INFLIGHT = 24;
+const MAX_INFLIGHT = 4;
+const POOL_CONNS = 2;
+const QUICK_CONTROL = new Set(["windows", "methods"]);
 const POOLABLE_CONTROL = new Set([
   "windows",
   "methods",
-  "control.devtoolsEndpoint",
   "tabs.diagnostics",
   "devtools.styles",
   "devtools.issues",
@@ -30,7 +31,6 @@ const POOLABLE_CONTROL = new Set([
 const IDEMPOTENT_CONTROL = new Set([
   "windows",
   "methods",
-  "control.devtoolsEndpoint",
   "devtools.styles",
   "devtools.causeChainFunction",
 ]);
@@ -54,6 +54,8 @@ class ControlConn {
   private readonly pending = new Map<number, PendingCall>();
   private readonly waitingHello: { resolve: () => void; reject: (error: Error) => void }[] = [];
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private held = false;
+  private retired = false;
 
   constructor(
     readonly key: string,
@@ -62,6 +64,7 @@ class ControlConn {
     readonly ino: number,
     private readonly caller: Caller | null,
     private readonly onClose: () => void,
+    private readonly onSlot: () => void = () => {},
   ) {
     this.socket = net.connect(file);
     this.socket.on("error", (error) => this.failAll(this.connected ? new ControlRefused("unreachable", error.message) : new NotConnected(error.message)));
@@ -86,7 +89,17 @@ class ControlConn {
   }
 
   get alive(): boolean {
-    return !this.closed && !this.socket.destroyed;
+    return !this.closed && !this.retired && !this.socket.destroyed;
+  }
+
+  get gone(): boolean {
+    return this.closed;
+  }
+
+  private retire(): void {
+    if (this.retired || this.closed) return;
+    this.retired = true;
+    this.onClose();
   }
 
   tryReserve(): boolean {
@@ -100,13 +113,24 @@ class ControlConn {
     return this.greeted;
   }
 
+  hold(): void {
+    this.held = true;
+    this.bumpRef();
+  }
+
   private bumpRef(): void {
     if (this.idleTimer !== null) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    if (this.retired && this.reserved === 0 && this.serverPending.size === 0 && this.pending.size === 0 && this.waitingHello.length === 0) {
+      this.destroy();
+      return;
+    }
+    this.onSlot();
     if (this.reserved === 0 && this.pending.size === 0 && this.waitingHello.length === 0) {
       this.socket.unref();
+      if (this.held) return;
       this.idleTimer = setTimeout(() => this.destroy(), POOL_IDLE_MS);
       this.idleTimer.unref();
     } else {
@@ -178,6 +202,7 @@ class ControlConn {
     }
     this.onClose();
     this.socket.destroy();
+    this.onSlot();
     const waiters = this.waitingHello.splice(0);
     for (const waiter of waiters) waiter.reject(error);
     const calls = [...this.pending.values()];
@@ -273,6 +298,7 @@ class ControlConn {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
         signal?.removeEventListener("abort", onAbort);
+        this.retire();
         if (this.reserved === 0 && this.pending.size === 0 && this.waitingHello.length === 0) this.destroy();
         else this.bumpRef();
         reject(new ControlRefused("timeout", `the control socket didn't answer ${method} in time`));
@@ -288,12 +314,111 @@ class ControlConn {
   }
 }
 
-const controlPool = new Map<string, ControlConn>();
+const controlPool = new Map<string, ControlConn[]>();
+const poolWaiters = new Map<string, Set<() => void>>();
+const retiredPool = new Set<ControlConn>();
+
+function wakePool(key: string): void {
+  const waiters = poolWaiters.get(key);
+  if (waiters === undefined) return;
+  for (const wake of [...waiters]) wake();
+}
+
+function waitForPoolSlot(key: string, deadline: number, signal: AbortSignal | null, method: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let waiters = poolWaiters.get(key);
+    if (waiters === undefined) {
+      waiters = new Set();
+      poolWaiters.set(key, waiters);
+    }
+    const set = waiters;
+    const finish = (error: Error | null) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      set.delete(wake);
+      if (set.size === 0 && poolWaiters.get(key) === set) poolWaiters.delete(key);
+      if (error === null) resolve();
+      else reject(error);
+    };
+    const wake = () => finish(null);
+    const onAbort = () => finish(new Cancelled());
+    const timer = setTimeout(() => finish(new ControlRefused("timeout", `the control socket didn't answer ${method} in time`)), Math.max(1, deadline - performance.now()));
+    set.add(wake);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+const heldGrants = new Map<string, ControlConn>();
 
 export function resetControlPool(): void {
-  const conns = [...controlPool.values()];
+  const conns = [...controlPool.values()].flat().concat([...retiredPool]);
   controlPool.clear();
+  retiredPool.clear();
   for (const conn of conns) conn.destroy();
+  releaseControlGrants();
+}
+
+export function releaseControlGrants(): void {
+  const conns = [...heldGrants.values()];
+  heldGrants.clear();
+  for (const conn of conns) conn.destroy();
+}
+
+function controlKey(file: string, caller: Caller | null): string {
+  return `${file}\0${caller === null ? "" : JSON.stringify(wire(caller))}`;
+}
+
+function poolKey(file: string, caller: Caller | null, method: string): string {
+  return `${controlKey(file, caller)}\0${QUICK_CONTROL.has(method) ? "quick" : "devtools"}`;
+}
+
+function grantKey(file: string, caller: Caller | null, method: string): string {
+  return `${controlKey(file, caller)}\0${method}`;
+}
+
+export function heldControlGrant(file: string, caller: Caller | null, method: string): boolean {
+  return heldGrants.get(grantKey(file, caller, method))?.alive === true;
+}
+
+export function releaseControlGrant(file: string, caller: Caller | null, method: string): void {
+  const key = grantKey(file, caller, method);
+  const conn = heldGrants.get(key);
+  if (conn === undefined) return;
+  heldGrants.delete(key);
+  conn.destroy();
+}
+
+export async function controlGrant(
+  file: string,
+  caller: Caller | null,
+  method: string,
+  params: Record<string, unknown> | null,
+  timeout: number,
+  signal: AbortSignal | null = currentSignal(),
+): Promise<unknown> {
+  if (signal?.aborted) throw new Cancelled();
+  const stat = socketStat(file);
+  if (stat === "missing") throw new NotConnected("the control socket isn't there");
+  if (stat === "unsafe") throw new ControlRefused("unsafe", "the control socket isn't a socket the user owns");
+  const key = grantKey(file, caller, method);
+  const conn: ControlConn = new ControlConn(key, file, stat.dev, stat.ino, caller, () => {
+    if (heldGrants.get(key) === conn) heldGrants.delete(key);
+  });
+  let result: unknown;
+  try {
+    result = await conn.request(method, params, timeout, signal, conn.tryReserve());
+  } catch (error) {
+    conn.destroy();
+    throw error;
+  }
+  const previous = heldGrants.get(key);
+  if (conn.alive) {
+    conn.hold();
+    heldGrants.set(key, conn);
+  } else if (previous !== undefined) {
+    heldGrants.delete(key);
+  }
+  if (previous !== undefined && previous !== conn) previous.destroy();
+  return result;
 }
 
 function socketStat(file: string): { dev: number; ino: number } | "missing" | "unsafe" {
@@ -378,28 +503,56 @@ export async function controlCall(
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
   if (stat === "unsafe") throw new ControlRefused("unsafe", "the control socket isn't a socket the user owns");
-  const key = `${file}\0${caller === null ? "" : JSON.stringify(wire(caller))}`;
+  const key = controlKey(file, caller);
   const poolable = POOLABLE_CONTROL.has(method) && !(method === "tabs.diagnostics" && params?.["clear"]);
+  const pooled = poolKey(file, caller, method);
   const deadline = performance.now() + timeout * 1000;
-  const openConn = (freshStat: { dev: number; ino: number }): { conn: ControlConn; reused: boolean; dedicated: boolean; reserved: boolean } => {
+  type Opened = { conn: ControlConn; reused: boolean; dedicated: boolean; reserved: boolean };
+  const tryOpen = (freshStat: { dev: number; ino: number }): Opened | null => {
     if (!poolable) {
       const dedicated = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, () => {});
       return { conn: dedicated, reused: false, dedicated: true, reserved: dedicated.tryReserve() };
     }
-    const existing = controlPool.get(key);
-    if (existing !== undefined && existing.alive && existing.dev === freshStat.dev && existing.ino === freshStat.ino) {
-      if (existing.tryReserve()) return { conn: existing, reused: true, dedicated: false, reserved: true };
-      const overflow = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, () => {});
-      return { conn: overflow, reused: false, dedicated: true, reserved: overflow.tryReserve() };
+    const listed = controlPool.get(pooled) ?? [];
+    const live: ControlConn[] = [];
+    for (const conn of listed) {
+      if (conn.alive && conn.dev === freshStat.dev && conn.ino === freshStat.ino) live.push(conn);
+      else conn.destroy();
     }
-    if (existing !== undefined) existing.destroy();
-    const created = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, () => {
-      if (controlPool.get(key) === created) controlPool.delete(key);
-    });
-    controlPool.set(key, created);
+    controlPool.set(pooled, live);
+    for (const conn of live) if (conn.tryReserve()) return { conn, reused: true, dedicated: false, reserved: true };
+    if (live.length >= POOL_CONNS) return null;
+    const created: ControlConn = new ControlConn(
+      key,
+      file,
+      freshStat.dev,
+      freshStat.ino,
+      caller,
+      () => {
+        if (created.gone) retiredPool.delete(created);
+        else retiredPool.add(created);
+        const conns = controlPool.get(pooled);
+        if (conns === undefined) return;
+        const at = conns.indexOf(created);
+        if (at >= 0) conns.splice(at, 1);
+        if (conns.length === 0) controlPool.delete(pooled);
+        wakePool(pooled);
+      },
+      () => wakePool(pooled),
+    );
+    live.push(created);
     return { conn: created, reused: false, dedicated: false, reserved: created.tryReserve() };
   };
-  const { conn, reused, dedicated, reserved } = openConn(stat);
+  const openConn = async (freshStat: { dev: number; ino: number }): Promise<Opened> => {
+    for (;;) {
+      if (signal?.aborted) throw new Cancelled();
+      if (deadline <= performance.now()) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
+      const opened = tryOpen(freshStat);
+      if (opened !== null) return opened;
+      await waitForPoolSlot(pooled, deadline, signal, method);
+    }
+  };
+  const { conn, reused, dedicated, reserved } = await openConn(stat);
   try {
     return await conn.request(method, params, timeout, signal, reserved, deadline);
   } catch (error) {
@@ -408,7 +561,7 @@ export async function controlCall(
       const freshStat = socketStat(file);
       if (typeof freshStat === "string") throw error;
       if (deadline <= performance.now()) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
-      const next = openConn(freshStat);
+      const next = await openConn(freshStat);
       try {
         return await next.conn.request(method, params, timeout, signal, next.reserved, deadline);
       } finally {

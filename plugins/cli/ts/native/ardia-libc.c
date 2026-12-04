@@ -1297,6 +1297,7 @@ static napi_value png_unfilter(napi_env env, napi_callback_info info) {
   size_t stride = (size_t)width * (size_t)channels;
   size_t row_bytes = stride + 1;
   uint64_t needed = (uint64_t)row_bytes * (uint64_t)height;
+  if (needed > ((1ULL << 30) + (1ULL << 28))) return status(env, -ENOMEM);
   if ((uint64_t)raw_len < needed) return status(env, -ERANGE);
   size_t out_len = (size_t)pixels * 4;
   void *out_ptr = NULL;

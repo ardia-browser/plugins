@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -355,55 +356,26 @@ describe("P1 review fixes", () => {
     }
   });
 
-  test("worktreeRoot handles standard bare = false repos without spawning git and rejects malformed gitdir markers", () => {
+  test("worktreeRoot defers to git rev-parse, so git's safe.directory ownership refusal still applies", () => {
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-p1-git-")));
-    const prevPath = process.env["PATH"];
+    const git = process.platform === "darwin" ? "/usr/bin/git" : "git";
+    const session = path.resolve(import.meta.dir, "..", "src", "browse", "session.ts");
+    const rootIn = (cwd: string, env: NodeJS.ProcessEnv): string =>
+      execFileSync(process.execPath, ["-e", `import { worktreeRoot } from ${JSON.stringify(session)}; process.stdout.write(worktreeRoot(${JSON.stringify(cwd)}));`], { env, encoding: "utf8", timeout: 30_000 });
     try {
       const repo = path.join(tmp, "repo");
       const sub = path.join(repo, "sub");
-      const gitDir = path.join(repo, ".git");
-      fs.mkdirSync(path.join(gitDir, "objects"), { recursive: true });
-      fs.mkdirSync(path.join(gitDir, "refs"), { recursive: true });
       fs.mkdirSync(sub, { recursive: true });
-      fs.writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
-      fs.writeFileSync(path.join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
-      process.env["PATH"] = "";
+      execFileSync(git, ["init", "-q", repo], { timeout: 10_000 });
       expect(worktreeRoot(sub)).toBe(repo);
+      expect(rootIn(sub, { ...process.env })).toBe(repo);
+      expect(rootIn(sub, { ...process.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" })).toBe(sub);
 
       const bad = path.join(tmp, "bad-gitfile");
-      const realGit = path.join(tmp, "real-git");
-      fs.mkdirSync(path.join(realGit, "objects"), { recursive: true });
-      fs.mkdirSync(path.join(realGit, "refs"), { recursive: true });
-      fs.writeFileSync(path.join(realGit, "HEAD"), "ref: refs/heads/main\n");
       fs.mkdirSync(bad, { recursive: true });
-      fs.writeFileSync(path.join(bad, ".git"), `gitdir:${realGit}\nextra-junk\n`);
-      process.env["PATH"] = prevPath;
+      fs.writeFileSync(path.join(bad, ".git"), `gitdir: ${path.join(tmp, "missing")}\n`);
       expect(worktreeRoot(bad)).toBe(bad);
-
-      const tabBad = path.join(tmp, "tab-gitfile");
-      const tabSub = path.join(tabBad, "sub");
-      fs.mkdirSync(tabSub, { recursive: true });
-      fs.writeFileSync(path.join(tabBad, ".git"), `gitdir:\t${realGit}\n`);
-      expect(worktreeRoot(tabSub)).toBe(tabSub);
-
-      const spaceBad = path.join(tmp, "space-gitfile");
-      const spaceSub = path.join(spaceBad, "sub");
-      fs.mkdirSync(spaceSub, { recursive: true });
-      fs.writeFileSync(path.join(spaceBad, ".git"), `gitdir:  ${realGit}\n`);
-      expect(worktreeRoot(spaceSub)).toBe(spaceSub);
-
-      const wtRepo = path.join(tmp, "wt-cfg");
-      const wtGit = path.join(wtRepo, ".git");
-      const altTree = path.join(tmp, "alt-tree");
-      fs.mkdirSync(path.join(wtGit, "objects"), { recursive: true });
-      fs.mkdirSync(path.join(wtGit, "refs"), { recursive: true });
-      fs.mkdirSync(altTree, { recursive: true });
-      fs.writeFileSync(path.join(wtGit, "HEAD"), "ref: refs/heads/main\n");
-      fs.writeFileSync(path.join(wtGit, "config"), "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n");
-      fs.writeFileSync(path.join(wtGit, "config.worktree"), `[core]\n\tworktree = ${altTree}\n`);
-      expect(worktreeRoot(wtRepo)).toBe(altTree);
     } finally {
-      process.env["PATH"] = prevPath;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

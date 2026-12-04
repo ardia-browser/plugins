@@ -1,5 +1,6 @@
-import { connect as bunConnect } from "bun";
-import { lstatSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
 import { uid } from "../paths.ts";
@@ -9,8 +10,8 @@ import { cliVersion } from "../version.ts";
 import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
-import { BrowseError, gone, PythonCrash, stalled } from "../browse/errors.ts";
-import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, MAX_RESPONSE, type Withdraw } from "../browse/exchange.ts";
+import { BrowseError, cancelledAfterSend, formatG, gone, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
+import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
 import { autoSessionsOn, claimAutoSession } from "../browse/serve.ts";
@@ -113,7 +114,7 @@ function endpointLabel(endpoint: Endpoint): string {
   const url = endpoint.ws ? endpoint.ws : endpoint.port !== undefined ? undefined : process.env["ARDIA_CDP_URL"];
   if (url) {
     const parts = splitUrl(url);
-    return `${parts.netloc}${parts.path}`;
+    return `${parts.netloc.slice(parts.netloc.lastIndexOf("@") + 1)}${parts.path}`;
   }
   return endpoint.port !== undefined ? `--port ${endpoint.port}` : "Ardia";
 }
@@ -202,7 +203,7 @@ function answerOf(raw: Buffer): DaemonAnswer {
 
 type PendingMcp = {
   command: string;
-  flushed: boolean;
+  frame: OutgoingFrame | undefined;
   allowUntagged: boolean;
   resolve: (answer: DaemonAnswer) => void;
   reject: (error: unknown) => void;
@@ -323,7 +324,7 @@ class PersistentDaemonConn {
       clearTimeout(entry.timer);
       entry.cleanup();
       if (overrideError !== undefined) entry.reject(overrideError);
-      else if (!entry.flushed) entry.reject(new ReusedBeforeWriteError(entry.command));
+      else if (entry.frame?.mayHaveReachedPeer !== true) entry.reject(new ReusedBeforeWriteError(entry.command));
       else entry.reject(gone(entry.command));
     }
   }
@@ -336,10 +337,14 @@ class PersistentDaemonConn {
     if (signal?.aborted) return Promise.reject(new BrowseError("cancelled", 130, "interrupted"));
     if (!this.alive) return Promise.reject(new ReusedBeforeWriteError(command));
     return new Promise<DaemonAnswer>((resolve, reject) => {
-      let withdraw: Withdraw = () => false;
+      const frame = this.link.prepare(line);
       const abandon = () => {
-        if (withdraw()) {
+        if (frame.withdraw()) {
           this.bumpRef();
+          return;
+        }
+        if (frame.state === "partial") {
+          this.failAll();
           return;
         }
         if (this.open) this.link.send(Buffer.from(`{"cancel":${reqId}}\n`, "utf8"));
@@ -349,28 +354,28 @@ class PersistentDaemonConn {
       const onAbort = () => {
         if (!this.pending.delete(reqId)) return;
         clearTimeout(timer);
+        const reached = frame.mayHaveReachedPeer;
         abandon();
-        reject(new BrowseError("cancelled", 130, "interrupted"));
+        reject(reached ? cancelledAfterSend(command) : new BrowseError("cancelled", 130, "interrupted"));
       };
       const timer = setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         signal?.removeEventListener("abort", onAbort);
+        const reached = frame.mayHaveReachedPeer;
         abandon();
-        reject(stalled(command, seconds));
+        reject(reached ? stalled(command, seconds) : unreachable(`the ardia browse daemon didn't take the command in ${formatG(seconds)} s (see the session log)`));
       }, Math.max(1, seconds * 1000));
       const cleanup = () => signal?.removeEventListener("abort", onAbort);
-      const entry: PendingMcp = { command, flushed: false, allowUntagged, resolve, reject, timer, cleanup };
+      const entry: PendingMcp = { command, frame, allowUntagged, resolve, reject, timer, cleanup };
       this.pending.set(reqId, entry);
       signal?.addEventListener("abort", onAbort, { once: true });
       this.bumpRef();
-      withdraw = this.link.send(line, () => {
-        entry.flushed = true;
-      });
+      this.link.enqueue(frame);
     });
   }
 }
 
-async function socketLink(path: string): Promise<Link> {
+export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid): Promise<Link> {
   let info;
   try {
     info = lstatSync(path);
@@ -378,23 +383,21 @@ async function socketLink(path: string): Promise<Link> {
     throw new BrowseError(`No daemon socket at ${path}`, 1, "daemon_unreachable");
   }
   if (!info.isSocket() || info.uid !== uid()) throw new BrowseError(`Refusing ${path}: it isn't a socket owned by you`, 1, "socket_refused");
-  const link = new Link();
+  let dirFd: number;
   try {
-    link.socket = await bunConnect({
-      unix: path,
-      allowHalfOpen: true,
-      socket: {
-        data: (_socket, chunk) => link.received(chunk),
-        drain: () => link.drain(),
-        end: () => link.ended(),
-        close: () => link.ended(),
-        error: (_socket, error) => link.ended(error.message),
-      },
-    });
+    dirFd = openSync(dirname(path), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
   } catch (error) {
     throw new BrowseError(`Can't reach the daemon at ${path}: ${error instanceof Error ? error.message : String(error)}`, 1, "daemon_unreachable");
   }
-  return link;
+  let fd: number;
+  try {
+    fd = connectAt(dirFd, basename(path), CONNECT_WAIT_MS);
+  } catch (error) {
+    throw new BrowseError(`Can't reach the daemon at ${path}: ${error instanceof Error ? error.message : String(error)}`, 1, "daemon_unreachable");
+  } finally {
+    closeSync(dirFd);
+  }
+  return linkOnFd(fd, peerUidOf);
 }
 
 export type SessionClaim = (root: string, namespace: string, keySource: string, id: string, timeout: Value, signal?: AbortSignal) => Promise<{ notice: string | null }>;

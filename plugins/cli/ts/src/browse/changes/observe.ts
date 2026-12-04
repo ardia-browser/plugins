@@ -444,15 +444,55 @@ async function settledValues<T>(work: readonly Promise<T>[]): Promise<T[]> {
   return values;
 }
 
+export type PageScriptSupport = { known: "unknown" | "supported" | "unsupported"; inflight: number; unanswered: number };
+
+const PAGE_SCRIPT_SUPPORT = new WeakMap<object, PageScriptSupport>();
+const PAGE_SCRIPT_PROBE_TIMEOUT = 0.5;
+const PAGE_SCRIPT_UNANSWERED_LIMIT = 2;
+export const PAGE_SCRIPT_MAX_INFLIGHT = 2;
+
+export function pageScriptSupport(page: Page): PageScriptSupport {
+  const key: object = page.browser ?? page.state;
+  let found = PAGE_SCRIPT_SUPPORT.get(key);
+  if (found === undefined) {
+    found = { known: "unknown", inflight: 0, unanswered: 0 };
+    PAGE_SCRIPT_SUPPORT.set(key, found);
+  }
+  return found;
+}
+
+function engineLacksPageScript(error: unknown): boolean {
+  return (error instanceof CdpError && error.cdpCode === -32601) || error instanceof Gated;
+}
+
 async function pageScriptIdOf(page: Page, loader: string | null, navBefore: number, deadline: number): Promise<string | null> {
   if (page.pageScriptUnsupported) return null;
   if (loader !== null && page.pageScriptLoader === loader && page.pageScriptId !== null) return page.pageScriptId;
+  const support = pageScriptSupport(page);
+  if (support.known === "unsupported") {
+    page.pageScriptUnsupported = true;
+    return null;
+  }
+  if (support.inflight >= (support.known === "supported" ? PAGE_SCRIPT_MAX_INFLIGHT : 1)) return null;
   const sock = controlSocket(page.state);
   if (sock === null || socketProblem(sock) !== null) return null;
   const budgetLeft = deadline - monotonic();
   if (budgetLeft < 0.1) return null;
+  const wait = Math.min(PAGE_SCRIPT_PROBE_TIMEOUT, budgetLeft);
+  support.inflight += 1;
+  const sending = page.send("Ardia.pageScriptId", {}, { timeout: wait, markBusy: false });
+  sending.then(
+    () => {
+      support.inflight -= 1;
+    },
+    () => {
+      support.inflight -= 1;
+    },
+  );
   try {
-    const res = dict(await within(page.send("Ardia.pageScriptId", {}, { timeout: Math.min(0.5, budgetLeft), markBusy: false }), Math.min(0.5, budgetLeft)));
+    const res = dict(await within(sending, wait));
+    support.known = "supported";
+    support.unanswered = 0;
     const currentLoader = typeof page.loader === "function" ? page.loader(page.mainFrame) : null;
     if (page.navigations !== navBefore || (loader !== null && currentLoader !== loader)) return null;
     const id = typeof res["scriptId"] === "string" && res["scriptId"] ? res["scriptId"] : null;
@@ -463,7 +503,16 @@ async function pageScriptIdOf(page: Page, loader: string | null, navBefore: numb
     return id;
   } catch (error) {
     if (error instanceof ConnectionLost || error instanceof Cancelled) throw error;
-    if (error instanceof CdpError && error.cdpCode === -32601) page.pageScriptUnsupported = true;
+    if (engineLacksPageScript(error)) {
+      support.known = "unsupported";
+      page.pageScriptUnsupported = true;
+    } else if (support.known === "unknown" && !(error instanceof CdpError)) {
+      support.unanswered += 1;
+      if (support.unanswered >= PAGE_SCRIPT_UNANSWERED_LIMIT) {
+        support.known = "unsupported";
+        page.pageScriptUnsupported = true;
+      }
+    }
     return null;
   }
 }
