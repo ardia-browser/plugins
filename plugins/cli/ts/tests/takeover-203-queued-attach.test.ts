@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { Browser, claimedAttach } from "../src/browse/cdp/browser.ts";
+import { Browser, claimedAttach, MAX_LATE_ATTACHES } from "../src/browse/cdp/browser.ts";
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
-import { CdpTimeout, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpTimeout, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
 import { type Conn, RawPeer, until } from "./m3/rawpeer.ts";
 
 setDefaultTimeout(30_000);
@@ -65,5 +65,23 @@ describe("an attach still queued behind the in-flight cap is withdrawn when its 
     expect(sent.length).toBe(1);
     seen.find((entry) => entry.method === "Target.attachToTarget")?.conn.send({ id: sent[0]?.["id"], result: { sessionId: "S-late" } });
     await until(() => peer.methods("Target.detachFromTarget").length === 1);
+  });
+
+  test("a queued attach's reservation is free the moment its abort returns, so a replacement started in the same turn isn't refused", async () => {
+    const { browser, peer } = await full();
+    const controllers = Array.from({ length: MAX_LATE_ATTACHES }, () => new AbortController());
+    const queued = controllers.map((controller, index) => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `Q${index}` }, { wait: 30, signal: controller.signal })));
+    expect(browser.link?.attaching.size).toBe(MAX_LATE_ATTACHES);
+    const replacementStop = new AbortController();
+    (controllers[0] as AbortController).abort();
+    const replacement = caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "R" }, { wait: 30, signal: replacementStop.signal }));
+    replacementStop.abort();
+    for (const controller of controllers) controller.abort();
+    const refused = await replacement;
+    expect(refused).not.toBeInstanceOf(BrowseError);
+    expect(refused).toBeInstanceOf(Cancelled);
+    for (const outcome of await Promise.all(queued)) expect(outcome).toBeInstanceOf(Cancelled);
+    expect(browser.link?.attaching.size).toBe(0);
+    expect(peer.methods("Target.attachToTarget")).toEqual([]);
   });
 });

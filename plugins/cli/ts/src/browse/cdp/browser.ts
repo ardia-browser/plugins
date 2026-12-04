@@ -307,18 +307,18 @@ export async function claimedAttach(browser: Browser, method: string, params?: C
     );
     const ms = timerMs(wait);
     if (ms !== null) {
-      stopTimer = later(ms, () =>
-        resolve({
-          kind: "late",
-          error:
-            unknown && !withdrawn(new CdpTimeout(method, wait))
-              ? new OutcomeUnknown(`\`${method}\``, `Ardia didn't answer ${method} in ${formatG(wait)}s after it was sent`)
-              : new CdpTimeout(method, wait),
-        }),
-      );
+      stopTimer = later(ms, () => {
+        const timedOut = new CdpTimeout(method, wait);
+        const error = withdrawn(timedOut) || !unknown ? timedOut : new OutcomeUnknown(`\`${method}\``, `Ardia didn't answer ${method} in ${formatG(wait)}s after it was sent`);
+        resolve({ kind: "late", error });
+      });
     }
     if (signal !== null) {
-      const stop = () => resolve({ kind: "late", error: new Cancelled() });
+      const stop = () => {
+        const cancelled = new Cancelled();
+        withdrawn(cancelled);
+        resolve({ kind: "late", error: cancelled });
+      };
       signal.addEventListener("abort", stop, { once: true });
       stopListening = () => signal.removeEventListener("abort", stop);
     }
