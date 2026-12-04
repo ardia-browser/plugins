@@ -123,7 +123,7 @@ class ControlConn {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
-    if (this.retired && this.reserved === 0 && this.serverPending.size === 0 && this.pending.size === 0 && this.waitingHello.length === 0) {
+    if (this.retired && this.reserved === 0 && this.pending.size === 0 && this.waitingHello.length === 0) {
       this.destroy();
       return;
     }
@@ -316,7 +316,13 @@ class ControlConn {
 
 const controlPool = new Map<string, ControlConn[]>();
 const poolWaiters = new Map<string, Set<() => void>>();
-const retiredPool = new Set<ControlConn>();
+const retiredPool = new Map<ControlConn, string>();
+
+function retiredIn(pooled: string): number {
+  let count = 0;
+  for (const key of retiredPool.values()) if (key === pooled) count += 1;
+  return count;
+}
 
 function wakePool(key: string): void {
   const waiters = poolWaiters.get(key);
@@ -350,7 +356,7 @@ function waitForPoolSlot(key: string, deadline: number, signal: AbortSignal | nu
 const heldGrants = new Map<string, ControlConn>();
 
 export function resetControlPool(): void {
-  const conns = [...controlPool.values()].flat().concat([...retiredPool]);
+  const conns = [...controlPool.values()].flat().concat([...retiredPool.keys()]);
   controlPool.clear();
   retiredPool.clear();
   for (const conn of conns) conn.destroy();
@@ -521,7 +527,7 @@ export async function controlCall(
     }
     controlPool.set(pooled, live);
     for (const conn of live) if (conn.tryReserve()) return { conn, reused: true, dedicated: false, reserved: true };
-    if (live.length >= POOL_CONNS) return null;
+    if (live.length + retiredIn(pooled) >= POOL_CONNS) return null;
     const created: ControlConn = new ControlConn(
       key,
       file,
@@ -530,12 +536,13 @@ export async function controlCall(
       caller,
       () => {
         if (created.gone) retiredPool.delete(created);
-        else retiredPool.add(created);
+        else retiredPool.set(created, pooled);
         const conns = controlPool.get(pooled);
-        if (conns === undefined) return;
-        const at = conns.indexOf(created);
-        if (at >= 0) conns.splice(at, 1);
-        if (conns.length === 0) controlPool.delete(pooled);
+        if (conns !== undefined) {
+          const at = conns.indexOf(created);
+          if (at >= 0) conns.splice(at, 1);
+          if (conns.length === 0) controlPool.delete(pooled);
+        }
         wakePool(pooled);
       },
       () => wakePool(pooled),

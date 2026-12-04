@@ -3,7 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
-import { Daemon, type ResponseLimits, type Timers } from "../src/browse/daemon/server.ts";
+import { Daemon, ResponseBudget, type ResponseLimits, type Timers, WRITE_SLICE } from "../src/browse/daemon/server.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { dumps } from "../src/json.ts";
 
@@ -263,5 +263,46 @@ describe("daemon response byte budgets and backpressure", () => {
     expect(await until(() => timers.pending.size === 0)).toBe(true);
     expect(client.closed()).toBe(false);
     expect(daemon.responses.total).toBe(0);
+  });
+});
+
+describe("queued response bytes stay counted until the whole buffer is written", () => {
+  test("a partly written response still counts its full size against both budgets", async () => {
+    const callbacks: ((error?: Error | null) => void)[] = [];
+    const fake = {
+      destroyed: false,
+      once: () => fake,
+      write: (_slice: Buffer, done: (error?: Error | null) => void) => {
+        callbacks.push(done);
+        return true;
+      },
+      destroy: () => {
+        fake.destroyed = true;
+      },
+    };
+    const limits: ResponseLimits = { ...BIG, highWater: 4 * WRITE_SLICE, lowWater: WRITE_SLICE };
+    const budget = new ResponseBudget(
+      () => limits,
+      () => new FakeTimers(),
+    );
+    const outbound = budget.open(fake as unknown as net.Socket);
+    const size = 3 * WRITE_SLICE;
+    let finished = false;
+    const written = outbound.write(Buffer.alloc(size, 0x61)).then(() => {
+      finished = true;
+    });
+    expect(callbacks.length).toBe(1);
+    callbacks.shift()?.();
+    expect(callbacks.length).toBe(1);
+    expect(outbound.queued).toBe(size);
+    expect(budget.total).toBe(size);
+    callbacks.shift()?.();
+    expect(budget.total).toBe(size);
+    callbacks.shift()?.();
+    await written;
+    expect(finished).toBe(true);
+    expect(outbound.queued).toBe(0);
+    expect(budget.total).toBe(0);
+    outbound.close();
   });
 });

@@ -1304,8 +1304,10 @@ export class Outbound {
       if (finished) this.waiting.shift();
       if (this.waiting.length > 0) this.arm();
       else this.disarm();
-      this.release(slice.length);
-      if (finished) head.resolve();
+      if (finished) {
+        this.release(head.data.length);
+        head.resolve();
+      }
       this.pump();
     });
   }

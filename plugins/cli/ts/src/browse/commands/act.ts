@@ -479,6 +479,7 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
           const step = hooks.begin ? await hooks.begin(ctx, "fill", [selector, text]) : null;
           try {
             const [resolvedPage, element] = await resolve(ctx, selector, false, null);
+            const loaderBefore = resolvedPage.loader(element.frame);
             const facts = await fieldFactsWithIdent(resolvedPage, element);
             const typeahead = facts["kind"] === "typeahead";
             const watch = activeWatch.get(resolvedPage);
@@ -509,16 +510,15 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
               if (key === backendKey || prior.selector === selector || sameFieldIdentity(prior, facts)) trackedByBackend.delete(key);
             }
             if (text !== "" && !retargeted && !typeahead && facts["tag"] !== "select") {
-              const loader = resolvedPage.loader(element.frame);
               trackedByBackend.set(backendKey, {
                 ...identity,
                 selector,
                 text,
                 page: resolvedPage,
                 element,
-                loader,
+                loader: loaderBefore,
                 stepIndex: index,
-                secret: secretField(facts) || isSecret(resolvedPage.state, resolvedPage, element.frame, loader, element.backendId),
+                secret: secretField(facts) || isSecret(resolvedPage.state, resolvedPage, element.frame, loaderBefore, element.backendId),
               });
             }
             if (index < entries.length - 1 && watch && (watch.order.length > orderBefore || watch.busy() || resolvedPage.navigations !== navBefore)) {

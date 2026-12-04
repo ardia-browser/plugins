@@ -55,7 +55,7 @@ describe("PNG decode bounds", () => {
     const error = thrown(() => decodePng(png(70_000, 70_000, bomb)));
     expect(error).toBeInstanceOf(BrowseError);
     expect((error as Error).message).toContain("too large to decode");
-    const tall = thrown(() => decodePng(png(0, 0x7fffffff, bomb)));
+    const tall = thrown(() => decodePng(png(1, 0x7fffffff, bomb)));
     expect((tall as Error).message).toContain("too large to decode");
     const small = thrown(() => decodePng(png(64, 64, bomb), { inputBytes: 1 << 30, decodedBytes: 64 * 64 * 4 - 1 }));
     expect((small as Error).message).toContain("too large to decode");
@@ -76,6 +76,32 @@ describe("PNG decode bounds", () => {
     expect((thrown(() => decodePng(pastEnd)) as Error).message).toContain("runs past the end");
     const huge = Buffer.concat([SIGNATURE, chunk("IHDR", header(2, 2)), chunk("IDAT", rows, 0x80000000)]);
     expect(thrown(() => decodePng(huge))).toBeInstanceOf(PngCorrupt);
+  });
+
+  test("a zero width or height is corrupt and refused before inflate", () => {
+    const bomb = deflateSync(new Uint8Array(64 * 1024 * 1024));
+    for (const [width, height] of [
+      [70_000, 0],
+      [0, 70_000],
+      [0, 0],
+    ] as const) {
+      const started = performance.now();
+      const error = thrown(() => decodePng(png(width, height, bomb)));
+      expect(error).toBeInstanceOf(PngCorrupt);
+      expect((error as Error).message).toContain("out of range");
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
+
+  test("a chunk whose CRC runs past the end of the file is corrupt", () => {
+    const rows = deflateSync(new Uint8Array(2 * (2 * 4 + 1)));
+    const whole = Buffer.concat([SIGNATURE, chunk("IHDR", header(2, 2)), chunk("IDAT", rows)]);
+    expect(decodePng(whole).width).toBe(2);
+    for (const cut of [1, 4]) {
+      const error = thrown(() => decodePng(whole.subarray(0, whole.length - cut)));
+      expect(error).toBeInstanceOf(PngCorrupt);
+      expect((error as Error).message).toContain("IDAT chunk runs past the end");
+    }
   });
 
   test("IHDR width or height past 2^31-1 is corrupt", () => {

@@ -33,7 +33,7 @@ function readHeader(data: Uint8Array, limits: PngLimits): { width: number; heigh
     if (length > MAX_CHUNK_LENGTH) throw new PngCorrupt(`chunk length ${length} is out of range`);
     const kind = chunkType(data, offset + 4);
     const end = offset + 8 + length;
-    if (end > data.length) throw new PngCorrupt(`${kind} chunk runs past the end of the file`);
+    if (end + 4 > data.length) throw new PngCorrupt(`${kind} chunk runs past the end of the file`);
     const body = data.subarray(offset + 8, end);
     offset = end + 4;
     if (kind === "IHDR") {
@@ -47,7 +47,7 @@ function readHeader(data: Uint8Array, limits: PngLimits): { width: number; heigh
     throw new BrowseError("Only 8-bit RGB or RGBA non-interlaced PNGs are supported");
   }
   const [width, height] = header;
-  if (width > MAX_CHUNK_LENGTH || height > MAX_CHUNK_LENGTH) throw new PngCorrupt(`image size ${width}x${height} is out of range`);
+  if (width <= 0 || height <= 0 || width > MAX_CHUNK_LENGTH || height > MAX_CHUNK_LENGTH) throw new PngCorrupt(`image size ${width}x${height} is out of range`);
   const channels = header[3] === 6 ? 4 : 3;
   if (width * height * 4 > limits.decodedBytes || height * (width * channels + 1) > limits.decodedBytes) throw new BrowseError(`PNG image ${width}x${height} is too large to decode`);
   return { width: header[0], height: header[1], depth: header[2], colorType: header[3], interlace: header[4], idat };

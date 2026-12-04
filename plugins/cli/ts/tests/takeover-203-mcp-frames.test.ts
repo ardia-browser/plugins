@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -267,6 +268,45 @@ describe("explicit endpoints are keyed and checked in full", () => {
       }
     } finally {
       await server.close();
+    }
+  });
+});
+
+describe("a frame that may have reached the daemon is never treated as unsent", () => {
+  test("an interrupt after a mutating frame was sent reports an unknown outcome, a read-only one a plain interrupt", () => {
+    const probe = path.join(import.meta.dir, "interrupt-after-send-probe.ts");
+    const run = (command: string) => {
+      const done = spawnSync(process.execPath, [probe, command], { encoding: "utf8", timeout: 30_000 });
+      expect(done.status).toBe(0);
+      return JSON.parse(done.stdout) as Record<string, unknown>;
+    };
+    expect(run("click")).toMatchObject({ kind: "BrowseError", code: "outcome_unknown", exit: 130 });
+    expect(run("get")).toEqual({ kind: "Interrupted" });
+  });
+
+  test("a session_closing refusal resends a read-only command but hands a mutating one back unsent", async () => {
+    const served = await rig((conn, connNo, frames) =>
+      answerLines(conn, connNo, frames, (req) => {
+        const argv = req["argv"] as string[];
+        if (connNo === 1 && argv[0] !== "probe") {
+          conn.write(`${JSON.stringify({ exit: 1, out: "", err: "closing\n", code: "session_closing", req_id: req["req_id"] })}\n`);
+          return false;
+        }
+        return true;
+      }),
+    );
+    const daemon = new SessionDaemon(new Found(), served.sockPath);
+    try {
+      expect((await daemon.run(request(["probe"]))).out).toBe("ok:probe:1\n");
+      const clicked = await daemon.run(request(["click", "#buy"]));
+      expect(clicked.code).toBe("session_closing");
+      expect(served.frames.filter((frame) => frame.endsWith(":click"))).toEqual(["1:click"]);
+      const read = await daemon.run(request(["get", "title"]));
+      expect(read.out).toBe("ok:get:2\n");
+      expect(served.frames.filter((frame) => frame.endsWith(":get"))).toEqual(["2:get"]);
+    } finally {
+      daemon.close();
+      await served.close();
     }
   });
 });

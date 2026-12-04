@@ -3,7 +3,7 @@ import { close, type Dir } from "../privatefs.ts";
 import { interrupted, wakeOnInterrupt } from "../control.ts";
 import { connectAt, peerUid } from "../libc.ts";
 import { codeOf, errnoOf, uid } from "../paths.ts";
-import { BrowseError, formatG, gone, stalled, unreachable } from "./errors.ts";
+import { BrowseError, formatG, gone, interruptedAfterSend, stalled, unreachable } from "./errors.ts";
 
 export const MAX_RESPONSE = 256 * 1024 * 1024;
 const POLL_MS = 100;
@@ -207,7 +207,7 @@ export async function exchange(link: Link, line: Uint8Array, command: string, se
         }
         break;
       }
-      if (interrupted()) throw new Interrupted();
+      if (interrupted()) throw interruptionOf(frame, command);
       if (performance.now() >= deadline) {
         if (frame.mayHaveReachedPeer) throw stalledAnswer(command, seconds);
         throw unreachable(`the ardia browse daemon didn't take the command in ${formatG(seconds)} s (see the session log)`);
@@ -218,7 +218,7 @@ export async function exchange(link: Link, line: Uint8Array, command: string, se
       if (got.tooLarge) throw new BrowseError("The daemon's answer was too large", 1, undefined, "answer_too_large");
       if (got.lineEnded || got.ended) break;
       if (got.failure !== undefined) throw gone(command);
-      if (interrupted()) throw new Interrupted();
+      if (interrupted()) throw interruptionOf(frame, command);
       if (performance.now() >= deadline) throw stalledAnswer(command, seconds);
       await wait(link, deadline);
     }
@@ -228,6 +228,10 @@ export async function exchange(link: Link, line: Uint8Array, command: string, se
   const raw = Buffer.concat(got.chunks);
   if (raw.at(-1) !== 0x0a) throw gone(command);
   return raw;
+}
+
+function interruptionOf(frame: OutgoingFrame, command: string): Error {
+  return (frame.mayHaveReachedPeer ? interruptedAfterSend(command) : null) ?? new Interrupted();
 }
 
 export class Stalled extends BrowseError {}

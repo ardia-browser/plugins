@@ -114,4 +114,23 @@ describe("pooled control calls on an engine that answers each connection seriall
     expect(engine.stats.refused).toBe(0);
     expect(engine.stats.peakLive).toBeLessThanOrEqual(4);
   });
+
+  test("retired sockets still open count against the two sockets a class may hold", async () => {
+    const engine = await serialEngine();
+    const settle = (call: Promise<unknown>) => call.catch((error: unknown) => error);
+    const firstTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+    const firstHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 1.5));
+    expect(((await firstTimeout) as ControlRefused).code).toBe("timeout");
+    const secondTimeout = settle(controlCall(engine.file, null, "windows", { stuck: true }, 0.15));
+    const secondHolder = settle(controlCall(engine.file, null, "windows", { stuck: true }, 1.5));
+    expect(((await secondTimeout) as ControlRefused).code).toBe("timeout");
+    expect(engine.stats.live).toBe(2);
+    const waiting = controlCall(engine.file, null, "windows", null, 4);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(engine.stats.live).toBe(2);
+    expect(await waiting).toEqual({ ok: "windows" });
+    expect(engine.stats.peakLive).toBe(2);
+    await firstHolder;
+    await secondHolder;
+  });
 });

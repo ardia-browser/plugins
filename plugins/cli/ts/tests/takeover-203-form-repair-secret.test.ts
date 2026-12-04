@@ -23,6 +23,7 @@ type Scenario = {
   replacementIdent: Ident;
   postFocusSecret: boolean;
   replacedOnFocus: boolean;
+  loaderFlipsOnWrite?: boolean;
 };
 
 const FIELD_IDENT: Ident = { id: "pw", name: "pw" };
@@ -45,6 +46,7 @@ function formRig(scenario: Scenario) {
   const readSecrets: { backend: number; latched: unknown }[] = [];
   let swapped = false;
   let value = "";
+  let mainLoader = "LOADER-MAIN";
   const counts = { input: 0, beforeinput: 0, keydown: 0, keyup: 0 };
   let page: Page | null = null;
   const replacementSecret = (): boolean => {
@@ -72,7 +74,7 @@ function formRig(scenario: Scenario) {
     if (method === "Page.getFrameTree") {
       return {
         frameTree: {
-          frame: { id: MAIN, loaderId: "LOADER-MAIN", url: "http://127.0.0.1/login.html", securityOrigin: "http://127.0.0.1", name: "" },
+          frame: { id: MAIN, loaderId: mainLoader, url: "http://127.0.0.1/login.html", securityOrigin: "http://127.0.0.1", name: "" },
           childFrames: [{ frame: { id: CHILD, parentId: MAIN, loaderId: "LOADER-CHILD", url: "http://127.0.0.1/child.html", securityOrigin: "http://127.0.0.1", name: "" } }],
         },
       };
@@ -83,6 +85,10 @@ function formRig(scenario: Scenario) {
     if (method === "DOM.getBoxModel") return { model: { content: [10, 10, 110, 10, 110, 40, 10, 40] } };
     if (method === "Input.insertText" || method === "Input.dispatchKeyEvent") {
       writes.push({ method, swapped, replacementSecret: replacementSecret() });
+      if (method === "Input.insertText" && scenario.loaderFlipsOnWrite && mainLoader === "LOADER-MAIN") {
+        mainLoader = "LOADER-MAIN-NEXT";
+        page?.onEvent("Page.frameNavigated", { frame: { id: MAIN, loaderId: mainLoader, url: "http://127.0.0.1/login.html", securityOrigin: "http://127.0.0.1", name: "" } });
+      }
       if (method === "Input.insertText") {
         value += String(params["text"] ?? "");
         counts.beforeinput += 1;
@@ -206,6 +212,26 @@ describe("takeover #203: form repair keeps the latched secret and the field's do
       expect(repairReads.length).toBeGreaterThan(0);
       expect(repairReads.every((read) => read.latched === true)).toBe(true);
       expect(JSON.stringify(result)).not.toContain(SECRET_TEXT);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("fillForm: a document that changed during the write is never repaired into, so the old document's secret can't leak", async () => {
+    try {
+      const { form, page, result, locateCalls } = await batchRun({
+        original: 230,
+        replacement: 231,
+        replacementFrame: MAIN,
+        replacementIdent: FIELD_IDENT,
+        postFocusSecret: true,
+        replacedOnFocus: false,
+        loaderFlipsOnWrite: true,
+      });
+      expect(page.loader(MAIN)).toBe("LOADER-MAIN-NEXT");
+      expect(locateCalls).toBe(1);
+      expect(form.writes.filter((write) => write.swapped)).toEqual([]);
+      expect(JSON.stringify(result ?? null)).not.toContain(SECRET_TEXT);
     } finally {
       cleanup();
     }

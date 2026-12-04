@@ -39,10 +39,21 @@ function commandOf(command: string): { name: string; mutating: boolean } {
   return { name, mutating: MUTATING.includes(name) };
 }
 
+export function mutatingCommand(command: string): boolean {
+  return commandOf(command).mutating;
+}
+
 export function gone(command: string): BrowseError {
   const { name, mutating } = commandOf(command);
   if (mutating) return outcomeUnknown(`\`${name}\``, "the ardia browse daemon went away after it took the command (see the session log)");
   return unreachable("the ardia browse daemon closed the connection without answering (it may have exited; see the session log)");
+}
+
+export function interruptedAfterSend(command: string): BrowseError | null {
+  const { name, mutating } = commandOf(command);
+  if (!mutating) return null;
+  const error = outcomeUnknown(`\`${name}\``, "interrupted after the ardia browse daemon may have taken the command");
+  return new BrowseError(error.text, 130, error.code, error.fallback);
 }
 
 export function cancelledAfterSend(command: string): BrowseError {

@@ -10,7 +10,7 @@ import { cliVersion } from "../version.ts";
 import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
-import { BrowseError, cancelledAfterSend, formatG, gone, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
+import { BrowseError, cancelledAfterSend, formatG, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
 import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
@@ -756,8 +756,8 @@ export class SessionDaemon implements Daemon {
           };
           try {
             const { answer, reused, conn } = await runOnce(reqId, line);
-            if (reused && answer.code === "session_closing" && !signal?.aborted) {
-              conn.retire();
+            if (answer.code === "session_closing") conn.retire();
+            if (reused && answer.code === "session_closing" && !signal?.aborted && !mutatingCommand(request.argv[0] ?? "")) {
               const retryId = this.nextReqId++;
               const retryPayload = this.payload(request, true, retryId);
               return (await runOnce(retryId, retryPayload.line)).answer;
