@@ -188,8 +188,8 @@ type State = "idle" | "connecting" | "open" | "closing" | "closed";
 
 export class CdpLink {
   readonly pending = new Map<number, Pending>();
-  private inFlight = 0;
-  private readonly backlog: { id: number; start: () => void }[] = [];
+  private readonly unanswered = new Set<number>();
+  private readonly backlog: { id: number; start: () => void; lost: () => void }[] = [];
   readonly attaching = new Set<number>();
   private readonly unsent = new Set<number>();
   readonly listeners: EventCallback[] = [];
@@ -349,14 +349,11 @@ export class CdpLink {
         this.pending.delete(id);
         stopTimer();
         signal?.removeEventListener("abort", stop);
-        if (sent) {
-          sent = false;
-          this.inFlight -= 1;
-          this.pump();
-        } else {
-          const queued = this.backlog.findIndex((entry) => entry.id === id);
-          if (queued >= 0) this.backlog.splice(queued, 1);
-        }
+        if (sent) return;
+        const queued = this.backlog.findIndex((entry) => entry.id === id);
+        if (queued < 0) return;
+        this.backlog.splice(queued, 1);
+        if (consumed) this.attaching.delete(id);
       };
       const fail = (error: Error) => {
         done();
@@ -375,7 +372,7 @@ export class CdpLink {
       });
       signal?.addEventListener("abort", stop, { once: true });
       const ms = timerMs(timeout);
-      if (ms !== null) stopTimer = later(ms, () => fail(new CommandTimeout(method, timeout as number)));
+      if (ms !== null) stopTimer = later(ms, () => fail(new CommandTimeout(method, timeout as number, sent)));
       const start = () => {
         if (!this.pending.has(id)) return;
         if (socket.readyState !== OPEN || this.state !== "open") {
@@ -384,7 +381,7 @@ export class CdpLink {
           return;
         }
         sent = true;
-        this.inFlight += 1;
+        this.unanswered.add(id);
         try {
           socket.send(text);
         } catch (error) {
@@ -392,26 +389,44 @@ export class CdpLink {
           this.drop(error);
         }
       };
-      if (this.inFlight < MAX_IN_FLIGHT && this.backlog.length === 0) start();
-      else this.backlog.push({ id, start });
+      if (this.hasRoom()) start();
+      else this.backlog.push({ id, start, lost: () => {} });
     });
   }
 
+  private hasRoom(): boolean {
+    return this.unanswered.size < MAX_IN_FLIGHT && this.backlog.length === 0;
+  }
+
   private pump(): void {
-    while (this.inFlight < MAX_IN_FLIGHT && this.backlog.length > 0) (this.backlog.shift() as { start: () => void }).start();
+    while (this.unanswered.size < MAX_IN_FLIGHT && this.backlog.length > 0) (this.backlog.shift() as { start: () => void }).start();
   }
 
   async executeNoWait(command: Command): Promise<void> {
     const taken = snapshot(command);
     const socket = this.usable();
-    const text = this.envelope(taken, this.nextId++, false);
+    const id = this.nextId++;
+    const text = this.envelope(taken, id, false);
     if (socket.readyState !== OPEN) throw new ConnectionLost();
-    try {
-      socket.send(text);
-    } catch (error) {
-      this.drop(error);
-      throw new ConnectionLost();
-    }
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        if (socket.readyState !== OPEN || this.state !== "open") {
+          reject(new ConnectionLost());
+          return;
+        }
+        this.unanswered.add(id);
+        try {
+          socket.send(text);
+        } catch (error) {
+          this.drop(error);
+          reject(new ConnectionLost());
+          return;
+        }
+        resolve();
+      };
+      if (this.hasRoom()) start();
+      else this.backlog.push({ id, start, lost: () => reject(new ConnectionLost()) });
+    });
   }
 
   close(): Promise<void> {
@@ -494,6 +509,7 @@ export class CdpLink {
       const waiting = this.pending.get(id);
       this.pending.delete(id);
       waiting?.settle(message);
+      if (this.unanswered.delete(id)) this.pump();
     } else if (typeof message["method"] === "string") {
       this.dispatch(message["method"], message);
     }
@@ -531,8 +547,10 @@ export class CdpLink {
     this.attaching.clear();
     this.unsent.clear();
     const waiting = [...this.pending.values()];
-    this.backlog.length = 0;
+    const queued = this.backlog.splice(0);
+    this.unanswered.clear();
     for (const one of waiting) one.fail(new ConnectionLost());
+    for (const entry of queued) entry.lost();
     this.pending.clear();
     this.markLost();
   }

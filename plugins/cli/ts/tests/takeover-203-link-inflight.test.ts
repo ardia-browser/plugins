@@ -94,4 +94,85 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
     link.close();
     await Promise.allSettled([...blockers, ...queued]);
   });
+
+  test("a sent command that is aborted or times out keeps its slot until its reply arrives", async () => {
+    const seen: { id: number; conn: Conn; method: string }[] = [];
+    const { on, link } = await linkedTo((message, conn) => {
+      seen.push({ id: message["id"], conn, method: message["method"] });
+    });
+    const stop = new AbortController();
+    const aborted = link.execute({ method: "Test.abortAfterSend" }, 60, undefined, stop.signal).catch((error: unknown) => error);
+    const timedOut = link.execute({ method: "Test.timeoutAfterSend" }, 0.05).catch((error: unknown) => error);
+    const rest = Array.from({ length: MAX_IN_FLIGHT - 2 }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
+    await Bun.sleep(30);
+    expect(seen.length).toBe(MAX_IN_FLIGHT);
+    stop.abort();
+    expect(await aborted).toBeInstanceOf(Cancelled);
+    const timeout = (await timedOut) as CommandTimeout;
+    expect(timeout).toBeInstanceOf(CommandTimeout);
+    expect(timeout.sent).toBe(true);
+    const next = link.execute({ method: "Test.next" }).catch((error: unknown) => error);
+    await Bun.sleep(50);
+    expect(on.methods("Test.next")).toEqual([]);
+    const first = seen.find((entry) => entry.method === "Test.abortAfterSend") as { id: number; conn: Conn };
+    first.conn.send({ id: first.id, result: {} });
+    await Bun.sleep(50);
+    expect(on.methods("Test.next").length).toBe(1);
+    await link.close();
+    expect(await next).toBeInstanceOf(ConnectionLost);
+    await Promise.all(rest);
+  });
+
+  test("a command that times out while still queued says it was never sent", async () => {
+    const { link } = await linkedTo(() => {});
+    const full = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
+    const queued = (await link.execute({ method: "Test.queuedTimeout" }, 0.05).catch((error: unknown) => error)) as CommandTimeout;
+    expect(queued).toBeInstanceOf(CommandTimeout);
+    expect(queued.sent).toBe(false);
+    await link.close();
+    await Promise.all(full);
+  });
+
+  test("cancelling a queued attach gives its reservation back", async () => {
+    const { link } = await linkedTo(() => {});
+    const full = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
+    for (const ending of ["abort", "timeout"] as const) {
+      const ident = link.reserveAttach(1);
+      expect(ident).not.toBeNull();
+      expect(link.reserveAttach(1)).toBeNull();
+      const stop = new AbortController();
+      const attach = link.execute({ method: "Target.attachToTarget", params: { targetId: "T", flatten: true } }, ending === "timeout" ? 0.05 : 60, ident as number, stop.signal).catch((error: unknown) => error);
+      if (ending === "abort") stop.abort();
+      expect(await attach).toBeInstanceOf(ending === "abort" ? Cancelled : CommandTimeout);
+      expect(link.attaching.size).toBe(0);
+      const again = link.reserveAttach(1);
+      expect(again).not.toBeNull();
+      link.execute({ method: "Target.attachToTarget", params: { targetId: "T", flatten: true } }, 0.01, again as number).catch(() => {});
+      await Bun.sleep(30);
+    }
+    await link.close();
+    await Promise.all(full);
+  });
+
+  test("executeNoWait waits for a free slot like any other command", async () => {
+    const seen: { id: number; conn: Conn; method: string }[] = [];
+    const { on, link } = await linkedTo((message, conn) => {
+      seen.push({ id: message["id"], conn, method: message["method"] });
+    });
+    const full = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
+    let sentNoWait = false;
+    const noWait = link.executeNoWait({ method: "Test.noWait" }).then(() => {
+      sentNoWait = true;
+    });
+    await Bun.sleep(50);
+    expect(sentNoWait).toBe(false);
+    expect(on.methods("Test.noWait")).toEqual([]);
+    const first = seen[0] as { id: number; conn: Conn };
+    first.conn.send({ id: first.id, result: {} });
+    await noWait;
+    await Bun.sleep(20);
+    expect(on.methods("Test.noWait").length).toBe(1);
+    await link.close();
+    await Promise.all(full);
+  });
 });
