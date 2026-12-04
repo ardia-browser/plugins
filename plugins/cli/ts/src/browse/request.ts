@@ -123,7 +123,7 @@ function pyIsDigit(text: string): boolean {
 }
 
 export function endpointChoice(found: Found): Endpoint {
-  let ws = found.value("ws");
+  let ws = found.value("ws") || undefined;
   let port = found.value("port");
   const cdp = either(found.value("cdp"), env("AGENT_BROWSER_CDP"));
   if (cdp && !ws && !port) {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { daemonEnvironment } from "../src/browse/daemon/spawn.ts";
-import { Usage } from "../src/browse/args.ts";
-import { checkEnvEndpoint, type Endpoint, endpointKey, splitUrl } from "../src/browse/request.ts";
+import { Found, Usage } from "../src/browse/args.ts";
+import { checkEnvEndpoint, type Endpoint, endpointChoice, endpointKey, splitUrl } from "../src/browse/request.ts";
 import type { JsonObject, Value } from "../src/json.ts";
 
 const ROOT = "/tmp/ardia-root";
@@ -69,6 +69,26 @@ describe("an ARDIA_PORT the daemon would refuse is refused before a session is c
   test("a usable one, or one ARDIA_WS overrides", () => {
     for (const environment of [{}, { ARDIA_PORT: "9222" }, { ARDIA_PORT: "65535" }, { ARDIA_WS: WS, ARDIA_PORT: "nine" }, { ARDIA_CDP_URL: CDP }]) {
       expect(() => checkEnvEndpoint(environment)).not.toThrow();
+    }
+  });
+});
+
+describe("an empty --ws reads as no --ws", () => {
+  test("the session key and the daemon reach the same ARDIA_PORT", () => {
+    const saved = { port: process.env["ARDIA_PORT"], cdp: process.env["AGENT_BROWSER_CDP"] };
+    process.env["ARDIA_PORT"] = "9222";
+    delete process.env["AGENT_BROWSER_CDP"];
+    try {
+      const found = new Found();
+      found.values.set("ws", "");
+      const endpoint = endpointChoice(found);
+      expect(endpoint.ws).toBeUndefined();
+      expect(endpointKey(endpoint, ROOT, process.env)).toBe(reachedKey(endpoint, process.env));
+      expect(endpointKey(endpoint, ROOT, process.env)).toBe("port:9222");
+    } finally {
+      if (saved.port === undefined) delete process.env["ARDIA_PORT"];
+      else process.env["ARDIA_PORT"] = saved.port;
+      if (saved.cdp !== undefined) process.env["AGENT_BROWSER_CDP"] = saved.cdp;
     }
   });
 });
