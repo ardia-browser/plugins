@@ -884,10 +884,14 @@ describe("R2-9 arrival reads chrome link destinations before folding", () => {
       if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
       if (method === "Runtime.callFunctionOn") {
         const args = (params["arguments"] as { objectId?: string }[] | undefined) ?? [];
-        const backend = Number(String(args[0]?.objectId ?? "").replace("obj-", ""));
-        if (String(params["functionDeclaration"]).includes("el.href") && NAMES[backend] !== undefined) {
+        const backends = args.map((arg) => Number(String(arg?.objectId ?? "").replace("obj-", "")));
+        const declaration = String(params["functionDeclaration"]);
+        if (declaration.includes("el.href") && declaration.includes("els.map")) {
+          return { result: { value: backends.map((backend) => (NAMES[backend] !== undefined ? ((reads += 1), `${prefix}${NAMES[backend]}`) : null)) } };
+        }
+        if (declaration.includes("el.href") && NAMES[backends[0] as number] !== undefined) {
           reads += 1;
-          return { result: { value: `${prefix}${NAMES[backend]}` } };
+          return { result: { value: `${prefix}${NAMES[backends[0] as number]}` } };
         }
         return { result: { value: null } };
       }
@@ -1166,10 +1170,14 @@ describe("R3-8 the first page saves its chrome link destinations so the next arr
       if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
       if (method === "Runtime.callFunctionOn") {
         const args = (params["arguments"] as { objectId?: string }[] | undefined) ?? [];
-        const backend = Number(String(args[0]?.objectId ?? "").replace("obj-", ""));
-        if (String(params["functionDeclaration"]).includes("el.href") && names[backend] !== undefined) {
+        const backends = args.map((arg) => Number(String(arg?.objectId ?? "").replace("obj-", "")));
+        const declaration = String(params["functionDeclaration"]);
+        if (declaration.includes("el.href") && declaration.includes("els.map")) {
+          return { result: { value: backends.map((backend) => (names[backend] !== undefined ? ((reads += 1), `https://shop.example/${names[backend]}`) : null)) } };
+        }
+        if (declaration.includes("el.href") && names[backends[0] as number] !== undefined) {
           reads += 1;
-          return { result: { value: `https://shop.example/${names[backend]}` } };
+          return { result: { value: `https://shop.example/${names[backends[0] as number]}` } };
         }
         return { result: { value: null } };
       }

@@ -439,7 +439,7 @@ describe("repeated-list snapshot folding (--fold)", () => {
     const prelude = fs.readFileSync(new URL("../src/browse/script/prelude.js.txt", import.meta.url), "utf8");
     const block = prelude.slice(prelude.indexOf("const snapshot = async"), prelude.indexOf("const annotatedScreenshot = async"));
     expect(block).toContain("fold: given.fold");
-    expect(prelude).toContain('all: "--all", fold: "--fold" }');
+    expect(prelude).toContain('all: "--all", cached: "--cached", fold: "--fold" }');
     expect(prelude).toContain('format: "--screenshot-format", quality: "--screenshot-quality" }');
   });
 });
