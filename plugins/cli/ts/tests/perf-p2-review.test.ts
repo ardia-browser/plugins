@@ -1263,9 +1263,10 @@ describe("R-C arrival never stores old rows under a document that committed whil
     });
   }
 
-  function childFrameRig(commit: "cached" | "invalidated" | "session" | "text-session" | "none") {
+  function childFrameRig(commit: "cached" | "invalidated" | "session" | "text-session" | "text-oop" | "none") {
     let page: Page | null = null;
     let childLoader = "child-old";
+    let textCommitted = false;
     let titleReads = 0;
     const mainTree = [
       { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["main"], backendDOMNodeId: 1 },
@@ -1295,6 +1296,14 @@ describe("R-C arrival never stores old rows under a document that committed whil
           page!.sessionId = "SESSION-SWAPPED";
           return { result: { value: { text: "Pay now on the new page", kinds: [], names: [], more: false, where: "" } } };
         }
+        if (declaration.includes("(budget, ...anchors) =>") && commit === "text-oop") {
+          if (!textCommitted) {
+            textCommitted = true;
+            childLoader = "child-new";
+            page!.framesChanged();
+          }
+          return { result: { value: { text: "Pay now", kinds: [], names: [], more: false, where: "" } } };
+        }
         if (declaration.includes("=> document.title")) {
           titleReads += 1;
           if (commit === "session") page!.sessionId = "SESSION-SWAPPED";
@@ -1322,6 +1331,61 @@ describe("R-C arrival never stores old rows under a document that committed whil
       },
     };
   }
+
+  test("an out-of-process child navigation during the text read is caught by a settled refresh, and the rejected arrival leaves ref state and the flow hint untouched", async () => {
+    const { ctx, bind } = childFrameRig("text-oop");
+    const page = await bind();
+    let hintsTaken = 0;
+    const arrivalNotes = observeModule.observeHooks.arrivalNotes;
+    observeModule.observeHooks.arrivalNotes = () => {
+      hintsTaken += 1;
+      return "# saved flows for shop.example";
+    };
+    const refState = () => ({
+      issued: ctx.state.issuedRefs,
+      keys: [...ctx.state.refKeys.keys()],
+      refs: [...ctx.state.refs.keys()],
+      ordinals: [...ctx.state.frameOrdinals.entries()],
+      tabs: [...ctx.state.framesPerTab.entries()],
+    });
+    try {
+      const before = refState();
+      const rejected = await arrival(ctx, page, "about:blank", null);
+      expect(rejected).toBeNull();
+      expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+      expect(hintsTaken).toBe(0);
+      expect(refState()).toEqual(before);
+      expect(page.frames.get("child")?.loader).toBe("child-new");
+      const accepted = await arrival(ctx, page, "about:blank", null);
+      expect(accepted).not.toBeNull();
+      expect(accepted!.notes).toBe("# saved flows for shop.example");
+      expect(hintsTaken).toBe(1);
+      const shown = accepted!.added.map((row) => row.ref);
+      expect(shown.every((ref) => ctx.state.refs.has(ref))).toBe(true);
+      expect(shown.length).toBeGreaterThan(0);
+    } finally {
+      observeModule.observeHooks.arrivalNotes = arrivalNotes;
+    }
+  });
+
+  test("a rejected arrival's journal undoes inline image and frame refs from the text read, restoring an overwritten one, and a kept journal leaves them", async () => {
+    const { ctx } = rig();
+    const page = await ctx.state.page();
+    const existing = ctx.state.addRef(page, new Element(page.mainFrame as string, "", 77, "text"), "button", "Kept");
+    const before = { issued: ctx.state.issuedRefs, refs: new Map(ctx.state.refs), keys: [...ctx.state.refKeys.keys()] };
+    const journal = ctx.state.beginRefJournal(page);
+    ctx.state.addRef(page, new Element(page.mainFrame as string, "", 78, "text"), "image", "Logo");
+    ctx.state.addRef(page, new Element(page.mainFrame as string, "", 77, "text"), "Iframe", "Pay");
+    expect(ctx.state.refs.get(existing)?.role).toBe("Iframe");
+    ctx.state.endRefJournal(journal, false);
+    expect(ctx.state.issuedRefs).toBe(before.issued);
+    expect([...ctx.state.refKeys.keys()]).toEqual(before.keys);
+    expect(ctx.state.refs).toEqual(before.refs);
+    const kept = ctx.state.beginRefJournal(page);
+    const logo = ctx.state.addRef(page, new Element(page.mainFrame as string, "", 78, "text"), "image", "Logo");
+    ctx.state.endRefJournal(kept, true);
+    expect(ctx.state.refs.get(logo)?.role).toBe("image");
+  });
 
   test("a session swap while the arrival text is read publishes no view, no refs, no batch state and no report", async () => {
     const { ctx, bind } = childFrameRig("text-session");

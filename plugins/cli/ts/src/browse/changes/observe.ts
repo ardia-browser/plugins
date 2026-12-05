@@ -1127,6 +1127,8 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
   let nodes: Node[];
   let after: View;
   let report: Report;
+  const journal = state.beginRefJournal(page);
+  let committed = false;
   try {
     await page.refreshFrames();
     const frame = viewFrame(state, page);
@@ -1148,18 +1150,22 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
       if (chromePrefix > 0) report.chromePrefix = chromePrefix;
       if (chromeSuffix > 0) report.chromeSuffix = chromeSuffix;
     }
-    report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
     markBack(state, report);
     await addText(ctx, page, nodes, report, null, unchanged);
+    if ((await page.settledFrames()) === null) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
     unchanged();
+    report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
     state.views.set(page.targetId, after);
     adoptRefs(state, page, nodes);
     const batch = batches.get(state);
     if (batch !== undefined) batch.current = { page, view: after, frame, loader, navigations: page.navigations };
     noteShownRows(state, report, after);
+    committed = true;
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return null;
+  } finally {
+    state.endRefJournal(journal, committed);
   }
   flag("open_report", true);
   return report;

@@ -56,6 +56,16 @@ export interface Snapshots {
 
 type RefKey = [string | null, string, string, string, number];
 
+export type RefJournal = {
+  target: string;
+  issuedFrom: number;
+  issued: number;
+  keys: string[];
+  ordinals: string[];
+  tabs: Map<string, { before: number | undefined; after: number }>;
+  refs: Map<string, Ref | undefined>;
+};
+
 const REF_ID = /^(?:f[0-9]+)?e[0-9]+$/u;
 
 export function sameScope(old: Ref, fresh: Ref): boolean {
@@ -110,6 +120,32 @@ export abstract class Refs {
   readonly openReplaced: OpenReplaced[] = [];
   readonly frameOrdinals = new Map<string, number>();
   readonly framesPerTab = new Map<string, number>();
+  private readonly journals = new Map<string, RefJournal>();
+
+  beginRefJournal(page: Page): RefJournal | null {
+    if (this.journals.has(page.targetId)) return null;
+    const journal: RefJournal = { target: page.targetId, issuedFrom: this.issuedRefs, issued: 0, keys: [], ordinals: [], tabs: new Map(), refs: new Map() };
+    this.journals.set(page.targetId, journal);
+    return journal;
+  }
+
+  endRefJournal(journal: RefJournal | null, keep: boolean): void {
+    if (journal === null || this.journals.get(journal.target) !== journal) return;
+    this.journals.delete(journal.target);
+    if (keep) return;
+    for (const key of journal.keys) this.refKeys.delete(key);
+    for (const [id, before] of journal.refs) {
+      if (before === undefined) this.refs.delete(id);
+      else this.refs.set(id, before);
+    }
+    for (const key of journal.ordinals) this.frameOrdinals.delete(key);
+    for (const [tab, { before, after }] of journal.tabs) {
+      if (this.framesPerTab.get(tab) !== after) continue;
+      if (before === undefined) this.framesPerTab.delete(tab);
+      else this.framesPerTab.set(tab, before);
+    }
+    if (this.issuedRefs === journal.issuedFrom + journal.issued) this.issuedRefs = journal.issuedFrom;
+  }
 
   documentsOf(page: Page): Set<string> {
     return new Set([...page.frames].filter(([, frame]) => frame.loader).map(([frameId, frame]) => documentKey(frameId, frame.loader as string)));
@@ -190,9 +226,15 @@ export abstract class Refs {
     let ordinal = this.frameOrdinals.get(key);
     if (ordinal === undefined) {
       const tab = JSON.stringify([this.instance, page.targetId]);
-      ordinal = (this.framesPerTab.get(tab) ?? 0) + 1;
+      const before = this.framesPerTab.get(tab);
+      ordinal = (before ?? 0) + 1;
       this.framesPerTab.set(tab, ordinal);
       this.frameOrdinals.set(key, ordinal);
+      const journal = this.journals.get(page.targetId);
+      if (journal !== undefined) {
+        journal.ordinals.push(key);
+        journal.tabs.set(tab, { before: journal.tabs.get(tab)?.before ?? before, after: ordinal });
+      }
     }
     return `f${ordinal}`;
   }
@@ -204,6 +246,11 @@ export abstract class Refs {
     if (entry === undefined) {
       entry = [key, this.nextRef(this.framePrefix(page, frame))];
       this.refKeys.set(text, entry);
+      const journal = this.journals.get(page.targetId);
+      if (journal !== undefined) {
+        journal.keys.push(text);
+        journal.issued += 1;
+      }
     }
     return entry[1];
   }
@@ -224,6 +271,8 @@ export abstract class Refs {
     const nextName = name === undefined ? (found?.name ?? "") : name;
     const verified = found !== undefined && found.role === nextRole && found.name === nextName && found.loader === (page.loader(element.frame) || "");
     const known = verified ? found : undefined;
+    const journal = this.journals.get(page.targetId);
+    if (journal !== undefined && !journal.refs.has(id)) journal.refs.set(id, found);
     this.refs.set(id, {
       id,
       instance: this.instance,
