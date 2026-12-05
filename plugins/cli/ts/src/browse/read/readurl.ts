@@ -360,28 +360,41 @@ export function extractHtml(html: string, readable = false, keepChrome = false, 
 }
 
 export function htmlLinks(html: string, pageUrl: string): string[] {
-  let base = pageUrl;
-  let baseSeen = false;
-  const out: string[] = [];
+  let base: string | null = null;
+  let templates = 0;
+  const hrefs: string[] = [];
   const take = (tag: string, attrs: Attr[]) => {
+    if (templates > 0) return;
     const href = attrValue(attrs, "href");
     if (href === null) return;
-    if (tag === "base" && !baseSeen) {
-      baseSeen = true;
-      try {
-        base = new URL(pyStrip(href), pageUrl).href;
-      } catch {}
-      return;
-    }
-    if (tag !== "a") return;
-    try {
-      const url = new URL(pyStrip(href), base);
-      if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
-    } catch {}
+    if (tag === "base") base ??= pyStrip(href);
+    else if (tag === "a") hrefs.push(pyStrip(href));
   };
-  const parser = new HTMLParser({ starttag: take, startendtag: take });
+  const parser = new HTMLParser({
+    starttag: (tag, attrs) => {
+      take(tag, attrs);
+      if (tag === "template") templates += 1;
+    },
+    startendtag: take,
+    endtag: (tag) => {
+      if (tag === "template" && templates > 0) templates -= 1;
+    },
+  });
   parser.feed(html);
   parser.close();
+  let resolved = pageUrl;
+  if (base !== null) {
+    try {
+      resolved = new URL(base, pageUrl).href;
+    } catch {}
+  }
+  const out: string[] = [];
+  for (const href of hrefs) {
+    try {
+      const url = new URL(href, resolved);
+      if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
+    } catch {}
+  }
   return out;
 }
 

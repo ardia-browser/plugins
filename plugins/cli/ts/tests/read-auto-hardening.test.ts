@@ -172,7 +172,8 @@ describe("P1-2 private-network trust needs a verified source", () => {
           ["LF", { url: "http://frame.example/embed", remoteIPAddress: "93.184.216.34" }],
         ]),
       },
-      refreshFrames: async () => {},
+      refreshFrames: async () => page.frames,
+      settledFrames: async () => page.frames,
       sessionFor: () => "S",
       call: async () => ["http://frame.example/a"],
     };

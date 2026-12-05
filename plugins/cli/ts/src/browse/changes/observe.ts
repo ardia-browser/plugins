@@ -20,7 +20,7 @@ import { Refs } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
-import { backendsOf, linkUrls, sameIdentity } from "../snapshot/collect.ts";
+import { backendsOf, collectedTitles, linkUrls, sameIdentity } from "../snapshot/collect.ts";
 import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
@@ -29,7 +29,7 @@ import { background, knownCollector } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
-import { markShown, remember, rememberIf, view, viewFrame } from "./views.ts";
+import { markShown, remember, storeView, titleOf, view, viewFrame } from "./views.ts";
 
 async function collect(state: State, page: Page): Promise<Node[]> {
   const snapshots = Refs.snapshots;
@@ -1132,24 +1132,18 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const url = page.url;
     const loader = page.loader(frame);
     nodes = await collect(state, page);
-    const collected = nodes;
-    const sameDocument = () => {
-      sameIdentity(page, collected);
-      return viewFrame(state, page) === frame && page.url === url && page.loader(frame) === loader;
-    };
     await readChromeDestinations(page, nodes);
-    const seen = await rememberIf(state, page, nodes, sameDocument);
-    if (seen === null) return null;
+    const title = collectedTitles.get(nodes) ?? (await titleOf(page));
+    if ((await page.settledFrames()) === null) return null;
+    sameIdentity(page, nodes);
+    if (viewFrame(state, page) !== frame || page.url !== url || page.loader(frame) !== loader) return null;
+    after = storeView(state, page, nodes, title);
     adoptRefs(state, page, nodes);
-    after = seen;
+    const batch = batches.get(state);
+    if (batch !== undefined) batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return null;
-  }
-  const batch = batches.get(state);
-  if (batch !== undefined) {
-    const frame = viewFrame(state, page);
-    batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
   }
   const report = diff(null, after);
   if (foldsArrivalChrome(priorView, after.url, after.loader)) {
@@ -1174,7 +1168,13 @@ async function readChromeDestinations(page: Page, nodes: readonly Node[]): Promi
     }
     byFrame.set(link.frame as string, [...(byFrame.get(link.frame as string) ?? []), link]);
   }
-  for (const [frame, links] of byFrame) await linkUrls(page, links, frame);
+  for (const [frame, links] of byFrame) {
+    try {
+      await linkUrls(page, links, frame);
+    } catch (error) {
+      if (error instanceof ConnectionLost || error instanceof Cancelled || !(error instanceof BrowseError)) throw error;
+    }
+  }
 }
 
 function arrivalNotes(state: State, before: View | null, after: View): string | null {

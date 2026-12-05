@@ -297,8 +297,10 @@ export async function newTab(
   profile: string | null = null,
 ): Promise<Page> {
   const state = ctx.state;
-  if (label && state.labels.has(label)) throw new BrowseError(`The label ${label} is already used by another tab`);
   await state.connect();
+  const holder = label ? state.labels.get(label) : undefined;
+  if (label && holder !== undefined && !state.targetInfos.has(holder)) state.labels.delete(label);
+  if (label && state.labels.has(label)) throw new BrowseError(`The label ${label} is already used by another tab`);
   let targetId: string;
   if (profile !== null) {
     const opened = await createProfileTarget(state, profile);

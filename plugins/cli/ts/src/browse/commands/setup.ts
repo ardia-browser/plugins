@@ -43,8 +43,10 @@ const leanPolicyRefusals = new WeakMap<State, Map<string, Gated>>();
 function policyRefusals(state: State): Map<string, Gated> {
   let refusals = leanPolicyRefusals.get(state);
   if (refusals === undefined) {
-    refusals = new Map();
-    leanPolicyRefusals.set(state, refusals);
+    const created = new Map<string, Gated>();
+    leanPolicyRefusals.set(state, created);
+    state.onForget.push((targetId) => created.delete(targetId));
+    refusals = created;
   }
   return refusals;
 }

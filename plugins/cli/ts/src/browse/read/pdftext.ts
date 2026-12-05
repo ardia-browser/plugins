@@ -23,9 +23,9 @@ export function isPdfType(kind: unknown): boolean {
   return pyStrip(String(kind ?? "").split(";")[0] as string).toLowerCase() === "application/pdf";
 }
 
-export async function pageIsPdf(page: Page, frame: string | null = null): Promise<boolean> {
+export async function pageIsPdf(page: Page, frame: string | null = null, timeout: number | null = null): Promise<boolean> {
   try {
-    return isPdfType(await page.call("() => document.contentType", [], { frame: frame || page.mainFrame, read: true }));
+    return isPdfType(await page.call("() => document.contentType", [], { frame: frame || page.mainFrame, read: true, ...(timeout === null ? {} : { timeout }) }));
   } catch (error) {
     if (quiet(error)) return false;
     throw error;
@@ -116,8 +116,8 @@ export async function textFromBytes(data: Uint8Array): Promise<string> {
   return text || NO_TEXT;
 }
 
-export async function pageText(page: Page): Promise<string> {
-  const got = record(await page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: EXTRACT_TIMEOUT }));
+export async function pageText(page: Page, timeout: number = EXTRACT_TIMEOUT): Promise<string> {
+  const got = record(await page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: Math.min(EXTRACT_TIMEOUT, timeout) }));
   if (got["error"]) throw new BrowseError(`couldn't fetch the PDF to read it: ${got["error"]}`, null, "pdf_unreadable");
   flag("read_pdf", true);
   return textFromBytes(Buffer.from(String(got["data"] ?? ""), "base64"));

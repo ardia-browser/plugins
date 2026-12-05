@@ -537,7 +537,16 @@ export class Page {
   }
 
   async refreshFrames(force = false): Promise<Map<string, Frame>> {
-    if (!force && monotonic() < this.framesFreshUntil && this.mainFrame !== null) return this.frames;
+    return (await this.loadFrames(force)).frames;
+  }
+
+  async settledFrames(): Promise<Map<string, Frame> | null> {
+    const loaded = await this.loadFrames(true);
+    return loaded.settled ? loaded.frames : null;
+  }
+
+  private async loadFrames(force: boolean): Promise<{ frames: Map<string, Frame>; settled: boolean }> {
+    if (!force && monotonic() < this.framesFreshUntil && this.mainFrame !== null) return { frames: this.frames, settled: true };
     let events = this.frameEvents;
     let session = this.session;
     let tree: Json = {};
@@ -558,14 +567,15 @@ export class Page {
       sessions = this.oopifs.size > 0 ? await oopif.childFrames(this, frames, frameOf) : null;
       if (events === this.frameEvents && session === this.session) break;
     }
-    this.frameTreeSettled = events === this.frameEvents && session === this.session;
-    if (!this.frameTreeSettled && this.mainFrame !== null) return this.frames;
+    const settled = events === this.frameEvents && session === this.session;
+    this.frameTreeSettled = settled;
+    if (!settled && this.mainFrame !== null) return { frames: this.frames, settled };
     if (sessions !== null) oopif.useSessions(this, sessions);
     this.frames = frames;
     this.mainFrame = String(record(tree["frame"])["id"]);
     this.url = frames.get(this.mainFrame)?.url ?? "";
-    if (events === this.frameEvents && session === this.session) this.framesFreshUntil = monotonic() + FRAMES_FRESH;
-    return frames;
+    if (settled) this.framesFreshUntil = monotonic() + FRAMES_FRESH;
+    return { frames, settled };
   }
 
   loader(frameId: string | null): string | null {

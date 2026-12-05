@@ -7,12 +7,15 @@ import path from "node:path";
 import { untilCancelled } from "../src/browse/cdp/cancel.ts";
 import type { Ctx } from "../src/browse/commands/ctx.ts";
 import { cmdRead } from "../src/browse/commands/read-page.ts";
-import { BrowseError, Usage } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpTimeout, Usage } from "../src/browse/daemon-errors.ts";
 import { renderPlain, Result } from "../src/browse/daemon/render.ts";
+import { READPAGES_EXTRACT, READPAGES_SETTLE_PROBE } from "../src/browse/js/index.ts";
 import { hopGuard, type Pinned, type PinnedInit } from "../src/browse/read/netguard.ts";
 import * as pages from "../src/browse/read/pages.ts";
 import { AUTO_NEEDS_BROWSER, type LinkSource, type PageRecord, readAuto, readers } from "../src/browse/read/pages.ts";
 import * as pdftext from "../src/browse/read/pdftext.ts";
+import { htmlLinks } from "../src/browse/read/readurl.ts";
+import { LOADER, MAIN } from "./m3/core-helpers.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 import { monotonic } from "../src/browse/state/wait.ts";
@@ -353,7 +356,8 @@ describe("R4-1 current-tab links keep the provenance of the document they came f
           ["L2", { url: "https://intranet.example/home", remoteIPAddress: "10.0.0.5" }],
         ]),
       },
-      refreshFrames: async () => {},
+      refreshFrames: async () => frames,
+      settledFrames: async () => frames,
       sessionFor: () => "S1",
       call: async () => {
         if (navigates) {
@@ -420,5 +424,113 @@ describe("R4-3 auto_pdf keeps its code and is decided before any decoding", () =
     const out = await readAuto([`${site.base}/doc.pdf`], 3, {});
     expect(out[0]?.["code"]).toBe("auto_pdf");
     expect(String(out[0]?.["error"])).toContain("--auto doesn't extract PDFs");
+  });
+});
+
+describe("R5-2 every terminal PDF answer is screened before decoding", () => {
+  test("a 403 PDF in an encoding read doesn't decode is refused as auto_pdf", async () => {
+    const site = serve(() => new Response(Buffer.from("not really compressed"), { status: 403, headers: { "content-type": "application/pdf; name=x.pdf", "content-encoding": "x-unheard-of" } }));
+    noTabs();
+    const out = await readAuto([`${site.base}/doc.pdf`], 3, {});
+    expect(out[0]?.["code"]).toBe("auto_pdf");
+    expect(String(out[0]?.["error"])).toContain("--auto doesn't extract PDFs");
+  });
+
+  test("a redirect that calls itself a PDF is still followed", async () => {
+    const site = serve((request, base) => {
+      if (new URL(request.url).pathname === "/start") return new Response(null, { status: 302, headers: { location: `${base}/doc`, "content-type": "application/pdf" } });
+      return html(ARTICLE);
+    });
+    const out = await readAuto([`${site.base}/start`], 3, {});
+    expect(out[0]?.["code"]).toBeUndefined();
+    expect(site.hits).toEqual(["/start"]);
+    expect(String(out[0]?.["error"])).toContain("private, local or link-local");
+  });
+});
+
+describe("CodeRabbit r4809843182 --auto classifies the page before --outline or --filter", () => {
+  test("a static article whose outline is short is still read over HTTP", async () => {
+    const body = `<html><head><title>Guide</title></head><body><main><h1>Guide</h1><p>${"Readable article text for the HTTP reader. ".repeat(10)}</p><h2>Setup</h2><p>${"More readable text here. ".repeat(10)}</p></main></body></html>`;
+    const site = serve(() => html(body));
+    const out = await readAuto([`${site.base}/guide`], 3, { outline: true });
+    expect(out[0]?.["code"]).toBeUndefined();
+    expect(out[0]?.["source"]).toBe("http");
+    expect(String(out[0]?.["text"])).toContain("Setup");
+    expect(String(out[0]?.["text"])).not.toContain("More readable text here");
+  });
+
+  test("a genuinely thin page is still refused under --outline", async () => {
+    const site = serve(() => html(SHELL));
+    const out = await readAuto([`${site.base}/app`], 3, { outline: true });
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+  });
+});
+
+describe("CodeRabbit r4809843188 URL credentials in any spelling never reach output", () => {
+  test("parser-accepted userinfo spellings are dropped from records, text and JSON", async () => {
+    const spellings = ["https:user:pass@example.com/", "https:\\\\user:pass@example.com/", "https:/user:pass@example.com/"];
+    const out = await readAuto(spellings, 3, {});
+    const result = pages.resultFor(out, {}, {});
+    const shown = `${result.text}\n${JSON.stringify(result.data)}`;
+    expect(shown).not.toContain("pass@");
+    expect(shown).not.toContain("user:");
+    for (const record of out) expect(String(record["url"])).toBe("https://example.com/");
+    expect(pages.withoutUserinfo("Couldn't fetch https:user:pass@example.com/a: timed out")).toBe("Couldn't fetch https://example.com/a: timed out");
+  });
+});
+
+describe("CodeRabbit r4809843162 lean extraction stays inside the page's deadline", () => {
+  test("an extraction that never answers ends near the page's timeout, not the 30 s call default", async () => {
+    const made = rig((method, params) => {
+      if (method === "Page.navigate") return { frameId: MAIN, loaderId: LOADER };
+      if (method !== "Runtime.callFunctionOn") return undefined;
+      const fn = String(params["functionDeclaration"]);
+      if (fn === READPAGES_SETTLE_PROBE) return { result: { type: "object", value: ["complete", "fp", false, true, 0] } };
+      if (fn === "() => document.readyState") return { result: { type: "string", value: "complete" } };
+      if (fn === "() => document.contentType") return { result: { type: "string", value: "text/html" } };
+      if (fn === READPAGES_EXTRACT) return () => new Promise<Record<string, unknown>>(() => {});
+      return undefined;
+    });
+    const send = made.browser.send.bind(made.browser);
+    made.browser.send = (method, params, options = {}) => {
+      const seconds = (options as { timeout?: number | null }).timeout ?? null;
+      const sent = send(method, params, options);
+      if (seconds === null) return sent;
+      return Promise.race([sent, new Promise<Record<string, unknown>>((_, reject) => setTimeout(() => reject(new CdpTimeout(method, seconds)), seconds * 1000))]);
+    };
+    const page = await made.ctx.state.page();
+    const started = monotonic();
+    const got = await pages.readIn(page, "https://example.com/page", null, 0.6, { lean: true });
+    expect(monotonic() - started).toBeLessThan(3);
+    expect(String(got["error"] ?? "")).not.toBe("");
+  }, 10000);
+});
+
+describe("CodeRabbit r4809843176 a redirect to a hash route is reported", () => {
+  test("a page that redirects to a #/ route returns auto_needs_browser, not the base page", async () => {
+    const site = serve((request, base) => {
+      if (new URL(request.url).pathname === "/start") return new Response(null, { status: 302, headers: { location: `${base}/#/inbox` } });
+      return html(ARTICLE);
+    });
+    const start = `${site.base}/start`;
+    const out = await readAuto([start], 3, {}, new Map([[start, { url: `${site.base}/list`, address: "127.0.0.1" }]]));
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(String(out[0]?.["error"])).toContain("hash route");
+    expect(out[0]?.["text"]).toBeUndefined();
+  });
+});
+
+describe("CodeRabbit r4809843190 and r4809843195 HTTP listings find links the way the browser does", () => {
+  test("every anchor resolves against the document's first <base>, even one before it", () => {
+    const found = htmlLinks('<html><body><a href="early">e</a><base href="https://cdn.example/docs/"><a href="late">l</a></body></html>', "https://site.example/list");
+    expect(found).toEqual(["https://cdn.example/docs/early", "https://cdn.example/docs/late"]);
+  });
+
+  test("anchors and a <base> inside <template> are ignored, nested templates included", () => {
+    const found = htmlLinks(
+      '<template><a href="/t1">t</a><template><a href="/t2">t</a></template><base href="https://evil.example/"><a href="/t3">t</a></template><a href="/real">r</a>',
+      "https://site.example/list",
+    );
+    expect(found).toEqual(["https://site.example/real"]);
   });
 });

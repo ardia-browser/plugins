@@ -23,6 +23,7 @@ import { metaCharset, run as fetchRun } from "../src/browse/read/fetch.ts";
 import {
   AUTO_HTTP_ONLY,
   AUTO_NEEDS_BROWSER,
+  collectLinks,
   hashRouted,
   needsBrowserShell,
   type PageRecord,
@@ -1060,11 +1061,11 @@ describe("R2 P2-4 select --index checks every index after focus and before chang
   test("a focus handler that removes options makes an index fail with nothing changed and no input or change events", async () => {
     const { ctx } = rig();
     const { select, restore } = indexRig((fake) => {
-      fake.options.splice(1);
+      fake.options.splice(2);
     });
     try {
-      await expect(commandsIndex.dispatch(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, null, "select"), "select", ["#size", "--index", "0,2", "--within", "@e7"])).rejects.toThrow("no option at index 2");
-      expect(select.options.map((option) => option.selected)).toEqual([true]);
+      await expect(commandsIndex.dispatch(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, null, "select"), "select", ["#size", "--index", "1,2", "--within", "@e7"])).rejects.toThrow("no option at index 2");
+      expect(select.options.map((option) => option.selected)).toEqual([true, false]);
       expect(select.events).toEqual([]);
     } finally {
       restore();
@@ -1262,7 +1263,7 @@ describe("R-C arrival never stores old rows under a document that committed whil
     });
   }
 
-  test("a child frame that commits a new document during the title lookup leaves no saved view, no report and no refs", async () => {
+  function childFrameRig(commit: "cached" | "invalidated" | "none") {
     let page: Page | null = null;
     let childLoader = "child-old";
     let titleReads = 0;
@@ -1292,10 +1293,14 @@ describe("R-C arrival never stores old rows under a document that committed whil
         const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
         if (declaration.includes("=> document.title")) {
           titleReads += 1;
-          childLoader = "child-new";
-          const current = page!.frames.get("child")!;
-          page!.frames.set("child", { ...current, loader: "child-new" });
-          page!.framesChanged();
+          if (commit !== "none") {
+            childLoader = "child-new";
+            if (commit === "cached") {
+              const current = page!.frames.get("child")!;
+              page!.frames.set("child", { ...current, loader: "child-new" });
+            }
+            page!.framesChanged();
+          }
           return { result: { value: "Shop" } };
         }
         if (method === "Runtime.evaluate") return undefined;
@@ -1303,13 +1308,145 @@ describe("R-C arrival never stores old rows under a document that committed whil
       }
       return undefined;
     });
-    page = await ctx.state.page();
-    const report = await arrival(ctx, page, "about:blank", null);
-    expect(titleReads).toBe(1);
-    expect(page.loader("child")).toBe("child-new");
-    expect(ctx.state.views.get(page.targetId)).toBeUndefined();
-    expect(report).toBeNull();
-    expect([...ctx.state.refs.values()].filter((ref) => ref.frame === "child")).toEqual([]);
+    return {
+      ctx,
+      titleReads: () => titleReads,
+      bind: async () => {
+        page = await ctx.state.page();
+        return page;
+      },
+    };
+  }
+
+  for (const [commit, what] of [["cached", "updates the cached loader"], ["invalidated", "only invalidates the frame cache, as an out-of-process child does"]] as const) {
+    test(`a child frame that commits a new document during the title lookup and ${what} leaves no saved view, no report and no refs`, async () => {
+      const { ctx, titleReads, bind } = childFrameRig(commit);
+      const page = await bind();
+      const report = await arrival(ctx, page, "about:blank", null);
+      expect(titleReads()).toBe(1);
+      expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+      expect(report).toBeNull();
+      expect([...ctx.state.refs.values()].filter((ref) => ref.frame === "child")).toEqual([]);
+    });
+  }
+
+  for (const failure of ["exception", "lost"] as const) {
+    test(`a single chrome link whose destination can't be read ${failure === "exception" ? "keeps the arrival report with the link shown" : "still propagates a lost connection"}`, async () => {
+      const tree = [
+        { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["nav", "main"], backendDOMNodeId: 1 },
+        { nodeId: "nav", parentId: "root", role: { value: "navigation" }, childIds: ["h1"], backendDOMNodeId: 2 },
+        { nodeId: "h1", parentId: "nav", role: { value: "link" }, name: { value: "Home" }, childIds: [], backendDOMNodeId: 10 },
+        { nodeId: "main", parentId: "root", role: { value: "main" }, childIds: ["b"], backendDOMNodeId: 4 },
+        { nodeId: "b", parentId: "main", role: { value: "button" }, name: { value: "Buy" }, childIds: [], backendDOMNodeId: 14 },
+      ];
+      const { ctx } = rig((method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main", url: "https://shop.example/a", securityOrigin: "https://shop.example", loaderId: "loader-a" }, childFrames: [] } };
+        if (method === "Accessibility.getFullAXTree") return { nodes: tree };
+        if (method === "DOM.describeNode") return { node: { nodeName: "DIV" } };
+        if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
+        if (method === "Runtime.callFunctionOn") {
+          if (String(params["functionDeclaration"]).includes("el.href || null")) {
+            return failure === "exception" ? new BrowseError("the link's destination couldn't be read") : new ConnectionLost("the browser connection dropped");
+          }
+          return { result: { value: null } };
+        }
+        return undefined;
+      });
+      const page = await ctx.state.page();
+      if (failure === "lost") {
+        await expect(arrival(ctx, page, "about:blank", null)).rejects.toBeInstanceOf(ConnectionLost);
+        return;
+      }
+      const report = await arrival(ctx, page, "about:blank", null);
+      expect(report).not.toBeNull();
+      expect(report!.added.map((row) => row.name)).toContain("Home");
+      expect((ctx.state.views.get(page.targetId) as View | undefined)?.url).toBe("https://shop.example/a");
+    });
+  }
+
+  test("the view, the refs and the batch state are committed with no await between them", async () => {
+    const { ctx, bind } = childFrameRig("none");
+    const page = await bind();
+    const batch = observeModule.beginBatch(ctx.state);
+    let refsPublished = false;
+    const setRefs = ctx.state.setRefs.bind(ctx.state);
+    ctx.state.setRefs = (...args: Parameters<typeof setRefs>) => {
+      refsPublished = true;
+      return setRefs(...args);
+    };
+    const seenAfterView: { refs: boolean; batch: boolean }[] = [];
+    const views = ctx.state.views;
+    const set = views.set.bind(views);
+    views.set = (key: string, value: unknown) => {
+      queueMicrotask(() => seenAfterView.push({ refs: refsPublished, batch: batch.current?.view === value }));
+      return set(key, value as never);
+    };
+    try {
+      const report = await arrival(ctx, page, "about:blank", null);
+      expect(report).not.toBeNull();
+      expect(seenAfterView).toEqual([{ refs: true, batch: true }]);
+      expect([...ctx.state.refs.values()].some((ref) => ref.frame === "child")).toBe(true);
+    } finally {
+      await observeModule.endBatch(ctx.state, batch);
+    }
+  });
+});
+
+describe("R5-1 collectLinks checks the source document against a settled frame tree on both sides of the read", () => {
+  function linkRig(during: "navigate" | "unsettle" | "stay") {
+    let url = "https://public.example/list";
+    let loaderId = "L1";
+    let unsettled = false;
+    let page: Page | null = null;
+    const { ctx } = rig((method, params) => {
+      if (method === "Page.getFrameTree") {
+        if (unsettled) page?.framesChanged();
+        return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin, loaderId }, childFrames: [] } };
+      }
+      if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
+        const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
+        if (declaration.includes('querySelectorAll("a[href]")')) {
+          if (during === "navigate") {
+            url = "https://public.example/other";
+            loaderId = "L2";
+          }
+          if (during === "unsettle") unsettled = true;
+          return { result: { value: ["https://public.example/a"] } };
+        }
+      }
+      return undefined;
+    });
+    return {
+      ctx,
+      bind: async () => {
+        page = await ctx.state.page();
+        return page;
+      },
+    };
+  }
+
+  test("a navigation that keeps the frame id but changes its loader and URL during the read fails with page_navigated", async () => {
+    const { ctx, bind } = linkRig("navigate");
+    await bind();
+    const error = await collectLinks(ctx, "*").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BrowseError);
+    expect((error as BrowseError).code).toBe("page_navigated");
+  });
+
+  test("a frame tree that never settles after the read fails with page_navigated instead of trusting the cache", async () => {
+    const { ctx, bind } = linkRig("unsettle");
+    await bind();
+    const error = await collectLinks(ctx, "*").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BrowseError);
+    expect((error as BrowseError).code).toBe("page_navigated");
+  });
+
+  test("a page that stays put returns its links", async () => {
+    const { ctx, bind } = linkRig("stay");
+    await bind();
+    const got = await collectLinks(ctx, "*");
+    expect(got[0]).toBe("https://public.example/list");
+    expect(got[1]).toEqual(["https://public.example/a"]);
   });
 });
 

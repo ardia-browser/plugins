@@ -85,6 +85,12 @@ function kindOf(headers: Headers): string {
   return pyStrip((headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
 }
 
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+function followed(status: number, headers: Headers): boolean {
+  return REDIRECT_STATUSES.has(status) && Boolean(headers.get("location"));
+}
+
 function pdfType(headers: Headers): boolean {
   return kindOf(headers) === "application/pdf";
 }
@@ -234,7 +240,7 @@ export async function fetchUrl(
                 ca,
                 maxBytes: MAX_BODY + 1,
                 connectMs: Math.max(1, timeout * 1000),
-                ...(speculative ? { responseMs: Math.max(1, timeout * 1000), screen: (status: number, headers: Headers) => (status >= 200 && status < 300 && pdfType(headers) ? new AutoPdf(url) : null) } : {}),
+                ...(speculative ? { responseMs: Math.max(1, timeout * 1000), screen: (status: number, headers: Headers) => (!followed(status, headers) && pdfType(headers) ? new AutoPdf(url) : null) } : {}),
               })
             : fetch(target, {
                 headers: { Accept: accept, "User-Agent": USER_AGENT },
@@ -244,7 +250,7 @@ export async function fetchUrl(
               } as RequestInit),
         );
         const location = response.headers.get("location");
-        if (![301, 302, 303, 307, 308].includes(response.status) || !location || hop >= REDIRECTS) break;
+        if (!REDIRECT_STATUSES.has(response.status) || !location || hop >= REDIRECTS) break;
         let next: string;
         try {
           const joined = urljoin(target, locationText(location));

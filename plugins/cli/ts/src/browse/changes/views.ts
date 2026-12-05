@@ -50,9 +50,7 @@ export async function remember(state: State, page: Page, nodes: Node[]): Promise
   return seen;
 }
 
-export async function rememberIf(state: State, page: Page, nodes: Node[], sameDocument: () => boolean): Promise<View | null> {
-  const title = collectedTitles.get(nodes) ?? (await titleOf(page));
-  if (!sameDocument()) return null;
+export function storeView(state: State, page: Page, nodes: Node[], title: string): View {
   const seen: View = {
     target: page.targetId,
     loader: page.loader(viewFrame(state, page)) || "",

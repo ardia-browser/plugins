@@ -51,7 +51,7 @@ export function carriesCredentials(url: string): boolean {
   }
 }
 
-function withoutCredentials(url: string): string {
+export function withoutCredentials(url: string): string {
   try {
     const parsed = new URL(url);
     parsed.username = "";

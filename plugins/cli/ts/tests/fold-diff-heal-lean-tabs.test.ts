@@ -12,13 +12,14 @@ import { cmdOpen } from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { cmdSnapshot } from "../src/browse/commands/snapshot.ts";
-import { LEAN_UNSUPPORTED } from "../src/browse/commands/setup.ts";
+import { LEAN_UNSUPPORTED, leanOffNotice, sendLeanMode } from "../src/browse/commands/setup.ts";
 import { cmdTab } from "../src/browse/commands/tabs.ts";
 import { BrowseError, CdpError, Gated, StaleRef } from "../src/browse/daemon-errors.ts";
 import { Result } from "../src/browse/daemon/render.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { cmdScript } from "../src/browse/script/script.ts";
 import { COMMAND_FLAGS } from "../src/browse/tables.ts";
+import { COMMANDS } from "../src/browse/help-text.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { cleanup, emit, rig } from "./m3/capture-helpers.ts";
@@ -443,6 +444,31 @@ describe("lean and instantMotion on tab new, page.goto, and openTab", () => {
     expect((old.data as Record<string, unknown>)["leanOff"]).toBe("lean_unsupported");
     const oldTab = await cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--lean"]);
     expect(oldTab.text).toContain(`→ --lean is off: ${LEAN_UNSUPPORTED}`);
+  });
+
+  test("help describes lean as engine-only, with what each command does when the engine can't", () => {
+    for (const name of ["open", "tab", "read", "set"]) {
+      const help = COMMANDS[name] ?? "";
+      expect(help).not.toMatch(/URL pattern|URL extension pattern|pathname-anchored/u);
+      expect(help).toContain("engine filter");
+    }
+    expect(COMMANDS["set"]).toContain("lean_unsupported");
+    expect(COMMANDS["open"]).toContain("loads normally");
+    expect(COMMANDS["tab"]).toContain("loads normally");
+    expect(COMMANDS["read"]).toContain("load normally");
+  });
+
+  test("a token-policy lean refusal is kept while its tab lives and dropped when the tab is forgotten", async () => {
+    const { ctx } = rig((method) => {
+      if (method === "Ardia.setLeanMode") throw new Gated("Ardia.setLeanMode", null, null, "token policy");
+      return {};
+    });
+    await withControlSocket(ctx.state);
+    const page = await ctx.state.page();
+    expect(await sendLeanMode(ctx.state, page, true)).toBeNull();
+    expect(leanOffNotice(ctx.state, page).code).toBe("policy_refused");
+    ctx.state.forgetTarget(page.targetId);
+    expect(leanOffNotice(ctx.state, page).code).toBe("lean_unsupported");
   });
 
   test("cmdScript openTab puts url after -- and isolates lean/instantMotion per tab; page.goto forwards flags before --", async () => {
@@ -894,6 +920,25 @@ describe("edge-case regressions", () => {
     expect(ctx.state.hadTab).toBe(hadTabBefore);
   });
 
+  test("a label left behind by a tab that already closed doesn't block tab new or a script openTab", async () => {
+    let created = 0;
+    const { ctx } = rig((method) => {
+      if (method === "Target.createTarget") {
+        created += 1;
+        return { targetId: `T-REUSE-${created}` };
+      }
+      return undefined;
+    });
+    ctx.state.labels.set("old", "T-GONE");
+    const tabbed = await cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--background", "--label", "old"]);
+    expect((tabbed.data as Record<string, unknown>)["targetId"]).toBe("T-REUSE-1");
+    expect(ctx.state.labels.get("old")).toBe("T-REUSE-1");
+    ctx.state.labels.set("older", "T-GONE-2");
+    const scripted = await cmdScript(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await openTab(null, { label: "older", background: true }); return "ok"; } catch (e) { return e.message; }', "script"), []);
+    expect((scripted.data as Record<string, unknown>)["value"]).toBe("ok");
+    expect(ctx.state.labels.get("older")).toBe("T-REUSE-2");
+  });
+
   function overlappingFailures() {
     let created = 0;
     const alive = new Set<string>();
@@ -939,37 +984,49 @@ describe("edge-case regressions", () => {
     ctx.state.hadTab = false;
     ctx.state.opened.clear();
     ctx.state.created.clear();
+    const rolledBack = new Map<string, () => void>();
+    const rollbacks = [0, 1].map((at) => new Promise<void>((resolve) => rolledBack.set(`T-OV-${at + 1}`, resolve)));
+    const tabOpenFailed = ctx.state.tabOpenFailed.bind(ctx.state);
+    ctx.state.tabOpenFailed = (targetId: string) => {
+      tabOpenFailed(targetId);
+      rolledBack.get(targetId)?.();
+    };
+    const stillPendingAtFirstRollback: boolean[] = [];
     const release = async (firstFails: boolean) => {
       await Promise.all(reached);
-      const order = firstFails ? [0, 1] : [1, 0];
-      gates[order[0]!]!();
-      await Bun.sleep(0);
-      gates[order[1]!]!();
+      const [first, second] = firstFails ? [0, 1] : [1, 0];
+      gates[first!]!();
+      await rollbacks[first!];
+      stillPendingAtFirstRollback.push(ctx.state.openingTabs.has(`T-OV-${second! + 1}`));
+      gates[second!]!();
+      await rollbacks[second!];
     };
-    return { ctx, reached, release };
+    return { ctx, reached, release, stillPendingAtFirstRollback };
   }
 
   for (const firstFails of [true, false]) {
     test(`two overlapping failed tab new --instant-motion leave hadTab false (${firstFails ? "first" : "second"} fails first)`, async () => {
-      const { ctx, reached, release } = overlappingFailures();
+      const { ctx, reached, release, stillPendingAtFirstRollback } = overlappingFailures();
       const one = cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--background", "--instant-motion"]).then(() => "ok", () => "failed");
       await reached[0];
       expect(ctx.state.hadTab).toBe(true);
       const two = cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--background", "--instant-motion"]).then(() => "ok", () => "failed");
       await release(firstFails);
       expect(await Promise.all([one, two])).toEqual(["failed", "failed"]);
+      expect(stillPendingAtFirstRollback).toEqual([true]);
       expect(ctx.state.opened.size).toBe(0);
       expect(ctx.state.hadTab).toBe(false);
     }, 30000);
 
     test(`two overlapping failed background openTab calls leave hadTab false (${firstFails ? "first" : "second"} fails first)`, async () => {
-      const { ctx, release } = overlappingFailures();
+      const { ctx, release, stillPendingAtFirstRollback } = overlappingFailures();
       const failing = 'openTab(null, { background: true, instantMotion: true }).then(() => "ok", () => "failed")';
       const code = `const one = ${failing}; await listTabs(); const two = ${failing}; return [await one, await two];`;
       const running = cmdScript(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, code, "script"), []);
       await release(firstFails);
       const res = await running;
       expect((res.data as Record<string, unknown>)["value"]).toEqual(["failed", "failed"]);
+      expect(stillPendingAtFirstRollback).toEqual([true]);
       expect(ctx.state.opened.size).toBe(0);
       expect(ctx.state.hadTab).toBe(false);
     }, 30000);
