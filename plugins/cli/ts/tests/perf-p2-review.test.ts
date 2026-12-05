@@ -1263,7 +1263,7 @@ describe("R-C arrival never stores old rows under a document that committed whil
     });
   }
 
-  function childFrameRig(commit: "cached" | "invalidated" | "none") {
+  function childFrameRig(commit: "cached" | "invalidated" | "session" | "none") {
     let page: Page | null = null;
     let childLoader = "child-old";
     let titleReads = 0;
@@ -1293,7 +1293,8 @@ describe("R-C arrival never stores old rows under a document that committed whil
         const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
         if (declaration.includes("=> document.title")) {
           titleReads += 1;
-          if (commit !== "none") {
+          if (commit === "session") page!.sessionId = "SESSION-SWAPPED";
+          else if (commit !== "none") {
             childLoader = "child-new";
             if (commit === "cached") {
               const current = page!.frames.get("child")!;
@@ -1317,6 +1318,17 @@ describe("R-C arrival never stores old rows under a document that committed whil
       },
     };
   }
+
+  test("a top-level session swap during the title lookup, with every loader unchanged, leaves no saved view, no report and no refs", async () => {
+    const { ctx, titleReads, bind } = childFrameRig("session");
+    const page = await bind();
+    const report = await arrival(ctx, page, "about:blank", null);
+    expect(titleReads()).toBe(1);
+    expect(page.session).toBe("SESSION-SWAPPED");
+    expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+    expect(report).toBeNull();
+    expect([...ctx.state.refs.values()]).toEqual([]);
+  });
 
   for (const [commit, what] of [["cached", "updates the cached loader"], ["invalidated", "only invalidates the frame cache, as an out-of-process child does"]] as const) {
     test(`a child frame that commits a new document during the title lookup and ${what} leaves no saved view, no report and no refs`, async () => {
@@ -1393,15 +1405,17 @@ describe("R-C arrival never stores old rows under a document that committed whil
 });
 
 describe("R5-1 collectLinks checks the source document against a settled frame tree on both sides of the read", () => {
-  function linkRig(during: "navigate" | "unsettle" | "stay") {
+  function linkRig(during: "navigate" | "unsettle" | "stay" | "drop-frame") {
     let url = "https://public.example/list";
     let loaderId = "L1";
     let unsettled = false;
+    let child = true;
     let page: Page | null = null;
     const { ctx } = rig((method, params) => {
       if (method === "Page.getFrameTree") {
         if (unsettled) page?.framesChanged();
-        return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin, loaderId }, childFrames: [] } };
+        const childFrames = during === "drop-frame" && child ? [{ frame: { id: "picked", parentId: "main", url: "https://public.example/embed", securityOrigin: "https://public.example", loaderId: "LF", name: "" } }] : [];
+        return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin, loaderId }, childFrames } };
       }
       if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
         const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
@@ -1411,6 +1425,7 @@ describe("R5-1 collectLinks checks the source document against a settled frame t
             loaderId = "L2";
           }
           if (during === "unsettle") unsettled = true;
+          if (during === "drop-frame") child = false;
           return { result: { value: ["https://public.example/a"] } };
         }
       }
@@ -1424,6 +1439,16 @@ describe("R5-1 collectLinks checks the source document against a settled frame t
       },
     };
   }
+
+  test("a frame picked with `frame` that is gone after the read fails with page_navigated, not frame_gone", async () => {
+    const { ctx, bind } = linkRig("drop-frame");
+    const page = await bind();
+    await page.refreshFrames(true);
+    ctx.state.frames.set(page.targetId, "picked");
+    const error = await collectLinks(ctx, "*").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BrowseError);
+    expect((error as BrowseError).code).toBe("page_navigated");
+  });
 
   test("a navigation that keeps the frame id but changes its loader and URL during the read fails with page_navigated", async () => {
     const { ctx, bind } = linkRig("navigate");

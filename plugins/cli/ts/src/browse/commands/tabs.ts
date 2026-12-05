@@ -122,7 +122,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
       const data: Record<string, unknown> = { tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}) };
       let text = page.url || "about:blank";
       if (options["lean"] && !pageModes(page).lean) {
-        const off = leanOffNotice(state, page);
+        const off = leanOffNotice(page);
         data["lean"] = false;
         data["leanOff"] = off.code;
         text += `\n${off.text}`;

@@ -38,21 +38,22 @@ export const LEAN_UNSUPPORTED =
   "this browser has no engine filter for lean mode, and blocking image, font and media URLs by name would also block the page's own fetches, so nothing is blocked";
 
 const leanlessBrowsers = new WeakSet<object>();
-const leanPolicyRefusals = new WeakMap<State, Map<string, Gated>>();
+const leanPolicyRefusals = new WeakMap<Page, Gated>();
+const forgetsRefusals = new WeakSet<State>();
 
-function policyRefusals(state: State): Map<string, Gated> {
-  let refusals = leanPolicyRefusals.get(state);
-  if (refusals === undefined) {
-    const created = new Map<string, Gated>();
-    leanPolicyRefusals.set(state, created);
-    state.onForget.push((targetId) => created.delete(targetId));
-    refusals = created;
+function noteRefusal(state: State, page: Page, refusal: Gated): void {
+  if (state.pages.get(page.targetId) !== page) return;
+  if (!forgetsRefusals.has(state)) {
+    forgetsRefusals.add(state);
+    state.onForget.push((_targetId, forgotten) => {
+      if (forgotten !== undefined) leanPolicyRefusals.delete(forgotten);
+    });
   }
-  return refusals;
+  leanPolicyRefusals.set(page, refusal);
 }
 
-export function leanOffNotice(state: State, page: Page): { text: string; code: string } {
-  const refusal = leanPolicyRefusals.get(state)?.get(page.targetId);
+export function leanOffNotice(page: Page): { text: string; code: string } {
+  const refusal = leanPolicyRefusals.get(page);
   if (refusal === undefined) return { text: `→ --lean is off: ${LEAN_UNSUPPORTED}`, code: "lean_unsupported" };
   return { text: `→ --lean is off: the token policy refused lean mode, so the page loaded with images, fonts and media (${refusal.message})`, code: refusal.code ?? "policy_refused" };
 }
@@ -63,7 +64,7 @@ export function leanRefused(error: unknown): boolean {
 
 export async function sendLeanMode(state: State, page: Page, enabled: boolean, call: SendOptions = {}, policyRefusalFails = false): Promise<boolean | null> {
   const browser = state.browser;
-  policyRefusals(state).delete(page.targetId);
+  leanPolicyRefusals.delete(page);
   const sock = controlSocket(state);
   if (sock === null || socketProblem(sock) !== null) return null;
   if (browser !== null && leanlessBrowsers.has(browser)) return null;
@@ -73,7 +74,7 @@ export async function sendLeanMode(state: State, page: Page, enabled: boolean, c
   } catch (error) {
     if (!leanRefused(error) || (policyRefusalFails && error instanceof Gated)) throw error;
     if (error instanceof Gated) {
-      if (enabled) policyRefusals(state).set(page.targetId, error);
+      if (enabled) noteRefusal(state, page, error);
     } else if (browser !== null) leanlessBrowsers.add(browser);
     return null;
   }

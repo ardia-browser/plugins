@@ -651,6 +651,55 @@ describe("ReadingTabs", () => {
     }
   });
 
+  function logged(run: ReturnType<typeof scene>, stuck: ReadonlySet<string> = new Set()): { log: string[]; attempts: Map<string, number> } {
+    const browser = run.state.browser as unknown as { send: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    const send = browser.send.bind(browser);
+    const log: string[] = [];
+    const attempts = new Map<string, number>();
+    browser.send = async (method, params) => {
+      if (method === "Target.closeTarget") {
+        const targetId = String(params["targetId"]);
+        attempts.set(targetId, (attempts.get(targetId) ?? 0) + 1);
+        log.push(`close:${targetId}`);
+        if (stuck.has(targetId)) return { success: true };
+      }
+      const got = await send(method, params);
+      if (method === "Target.createTarget") log.push(`create:${String(got["targetId"])}`);
+      return got;
+    };
+    return { log, attempts };
+  }
+
+  test("test_a_reader_whose_close_is_unconfirmed_blocks_its_lane_and_stays_for_cleanup", async () => {
+    const run = scene();
+    run.refuseAttach.add("R1");
+    const { attempts } = logged(run, new Set(["R1"]));
+    try {
+      const urls = Array.from({ length: 6 }, (_, n) => `http://s/p/${n}`);
+      const records = await pages.readTabs(run.ctx, urls, null, 5, {});
+      expect(records.map((item) => item["url"])).toEqual(urls);
+      expect(records.filter((item) => item["error"]).length).toBe(1);
+      expect(run.created).toEqual(["R1", "R2", "R3", "R4"]);
+      expect(attempts.get("R1") ?? 0).toBeGreaterThanOrEqual(2);
+    } finally {
+      run.restore();
+    }
+  }, 20000);
+
+  test("test_a_detached_reader_is_closed_before_its_replacement_opens", async () => {
+    const run = scene();
+    run.detaches.add("R1");
+    const { log } = logged(run);
+    try {
+      const records = await pages.readTabs(run.ctx, ["http://s/p/1"], null, 5, {});
+      expect(records[0]?.["text"]).toBe("text of http://s/p/1");
+      expect(log.indexOf("close:R1")).toBeGreaterThanOrEqual(0);
+      expect(log.indexOf("close:R1")).toBeLessThan(log.indexOf("create:R2"));
+    } finally {
+      run.restore();
+    }
+  });
+
   test("test_a_lost_connection_still_fails_the_whole_read", async () => {
     const run = scene();
     pages.readers.readIn = async () => {

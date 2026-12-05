@@ -375,7 +375,10 @@ export function htmlLinks(html: string, pageUrl: string): string[] {
       take(tag, attrs);
       if (tag === "template") templates += 1;
     },
-    startendtag: take,
+    startendtag: (tag, attrs) => {
+      take(tag, attrs);
+      if (tag === "template") templates += 1;
+    },
     endtag: (tag) => {
       if (tag === "template" && templates > 0) templates -= 1;
     },

@@ -23,7 +23,7 @@ import { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStd
 export { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch };
 import { htmlLinks, postProcess } from "./readurl.ts";
 import { dedupeChrome } from "./chrome.ts";
-import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, type Pinned, UrlCredentials, withoutCredentials } from "./netguard.ts";
+import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, type Pinned, UrlCredentials } from "./netguard.ts";
 import { AutoPdf, type Fetched, fetchUrl, run as fetchRun } from "./fetch.ts";
 import { pageIsPdf, pageText } from "./pdftext.ts";
 import { afterSameDocument, arrivedText, beforeNavigating, settle, SETTLE_LIMIT } from "./settle.ts";
@@ -34,7 +34,7 @@ export const HTTP_WORKERS = 4;
 export const DEFAULT_LIMIT = 20;
 export const MAX_LIMIT = 100;
 export const PAGE_TIMEOUT_MS = 20000;
-export const EXTRACT_FLOOR = 1.0;
+const CALL_TIMEOUT = 30;
 export const LOAD_GRACE = 5.0;
 export const MIN_USEFUL = 120;
 export const LINK_CALL_FLOOR = 1.0;
@@ -93,7 +93,7 @@ function urlWithoutUserinfo(raw: string): string {
   return raw.slice(0, scheme) + rest.slice(at + 1);
 }
 
-const SPECIAL_URL = /\b(?:https?|wss?|ftp):[^\s"'<>]+/giu;
+const SPECIAL_URL = /\b(?:https?|wss?|ftp):[^\s<>]+/giu;
 
 function parsedWithoutUserinfo(raw: string): string {
   try {
@@ -105,6 +105,15 @@ function parsedWithoutUserinfo(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+export function urlWithoutCredentials(url: string): string {
+  return withoutUserinfo(parsedWithoutUserinfo(url));
+}
+
+function listingFailure(listing: string, error: BrowseError): ListingFailure {
+  const shown = urlWithoutCredentials(listing);
+  return { url: shown, error: withoutUserinfo(error.text.split(listing).join(shown)) };
 }
 
 export function withoutUserinfo(text: string): string {
@@ -383,7 +392,15 @@ export async function collectLinks(ctx: Ctx, pattern: string): Promise<[string, 
   const frame = sourceFrame();
   const before = sourceMark(page, frame);
   const got = await page.call(READPAGES_LINKS, [], { frame, read: true });
-  if ((await page.settledFrames()) === null || !sameMark(before, sourceMark(page, sourceFrame()))) throw new BrowseError(LINKS_MOVED, null, "page_navigated");
+  if ((await page.settledFrames()) === null) throw new BrowseError(LINKS_MOVED, null, "page_navigated");
+  let after: string;
+  try {
+    after = sourceFrame();
+  } catch (error) {
+    if (error instanceof BrowseError && error.code === "frame_gone") throw new BrowseError(LINKS_MOVED, null, "page_navigated");
+    throw error;
+  }
+  if (!sameMark(before, sourceMark(page, after))) throw new BrowseError(LINKS_MOVED, null, "page_navigated");
   const links = distinctLinks(Array.isArray(got) ? got.map(String) : []);
   return [before.url, links, pickLinks(links, pattern, before.url), before.source];
 }
@@ -490,7 +507,7 @@ export async function collectLinksFrom(
         found = await readers.linksIn(reader, listing, pattern, navBudget, (now, landed) => keep(now, landed).some((url) => !picked.includes(url)), lean);
       } catch (error) {
         if (!quiet(error) || error instanceof ConnectionLost || (error instanceof OutcomeUnknown && page !== null && state.targetInfos.has(page.targetId))) throw error;
-        failures.push({ url: listing, error: (error as BrowseError).text });
+        failures.push(listingFailure(listing, error as BrowseError));
         page = null;
         continue;
       }
@@ -542,6 +559,9 @@ async function listingOverHttp(listing: string, timeout: number): Promise<{ land
   }
   const [status, kind, text, landed] = fetched;
   if (status < 200 || status >= 300) throw new BrowseError(`${listing} answered HTTP ${status}`, null, "navigation_failed");
+  if (hashRouted(listing) || hashRouted(landed)) {
+    throw new BrowseError(`${listing} leads to ${landed}, a hash route that only the page's own scripts can show, so HTTP got the site's base page; read its links without --auto or --http`, null, "navigation_failed");
+  }
   const pinned = last as Pinned | null;
   const address = pinned !== null && sameHref(pinned.url, landed) ? pinned.address : null;
   return { landed, found: kind === "text/html" ? distinctLinks(htmlLinks(text, landed)) : [], source: { url: landed, address } };
@@ -564,7 +584,7 @@ export async function collectLinksOverHttp(
       got = await listingOverHttp(listing, timeout);
     } catch (error) {
       if (!quiet(error)) throw error;
-      failures.push({ url: listing, error: (error as BrowseError).text });
+      failures.push(listingFailure(listing, error as BrowseError));
       continue;
     }
     const here = sameUrlKey(got.landed);
@@ -619,27 +639,29 @@ export async function openReader(ctx: Ctx, opened: string[], lean = false, deadl
         flag("reattached_after_detach", true);
         continue;
       }
-      if (!commandWide(error)) await retireReader(state, opened, targetId);
+      if (commandWide(error)) throw error;
+      if (!(await retireReader(state, opened, targetId)) && error instanceof Error) UNCLOSED_READERS.add(error);
       throw error;
     }
   }
 }
 
-export async function retireReader(state: Ctx["state"], opened: string[], targetId: string): Promise<void> {
-  const at = opened.indexOf(targetId);
-  if (at < 0) return;
-  opened.splice(at, 1);
-  const closing = [targetId];
+const UNCLOSED_READERS = new WeakSet<Error>();
+
+export async function retireReader(state: Ctx["state"], opened: string[], targetId: string): Promise<boolean> {
+  if (!opened.includes(targetId)) return true;
+  let closed = false;
   try {
-    await temptabs.release(state, closing);
+    closed = await temptabs.settleThenCancel(() => temptabs.closeOne(state, targetId));
   } catch (error) {
-    if (commandWide(error)) {
-      opened.push(...closing);
-      throw error;
-    }
+    if (commandWide(error)) throw error;
   }
-  opened.push(...closing);
+  const at = opened.indexOf(targetId);
+  if (closed && at >= 0) opened.splice(at, 1);
+  return closed;
 }
+
+const NO_FREE_READER = "no reader tab was free to read it, because earlier reader tabs didn't confirm they had closed";
 
 export function readAt(): string {
   return `${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`;
@@ -661,6 +683,12 @@ function moved(page: Page, got: Record<string, unknown>): boolean {
   return Boolean(got["url"] && page.url && got["url"] !== page.url);
 }
 
+class SilentSite extends OutcomeUnknown {
+  constructor(advice: string) {
+    super("`Page.navigate`", advice);
+  }
+}
+
 export async function goto(page: Page, url: string, timeout: number, keepPartial = false, lean = false): Promise<string | null> {
   const deadline = monotonic() + timeout;
   await page.state.reattach(page, url);
@@ -679,7 +707,10 @@ export async function goto(page: Page, url: string, timeout: number, keepPartial
     result = await startNavigation(page, url, Math.max(0.05, deadline - monotonic()), beforeNavigate);
   } catch (error) {
     if (error instanceof NavigationRefused) throw new BrowseError(`Ardia's policy only lets the ardia command open web pages; ${url} isn't one`, null, "policy_refused");
-    if (error instanceof OutcomeUnknown) throw siteSilent(url, timeout, error);
+    if (error instanceof OutcomeUnknown) {
+      const advised = siteSilent(url, timeout, error);
+      throw advised instanceof OutcomeUnknown ? advised : new SilentSite(advised.text);
+    }
     throw error;
   }
   if (result["errorText"]) {
@@ -783,7 +814,13 @@ export async function readIn(page: Page, url: string, selector: string | null, t
   const readDeadline = monotonic() + timeout;
   const lean = Boolean(options["lean"]);
   const left = () => Math.max(0.05, readDeadline - monotonic());
-  const budget: CallBudget = lean ? () => Math.max(EXTRACT_FLOOR, readDeadline - monotonic()) : null;
+  const budget: CallBudget = lean
+    ? () => {
+        const remaining = readDeadline - monotonic();
+        if (remaining <= 0) throw new BrowseError(`Couldn't read ${url}: its timeout ran out before the page could be read`, null, "timeout");
+        return Math.min(remaining, CALL_TIMEOUT);
+      }
+    : null;
   const out: PageRecord = { url, source: "browser" };
   let partial: string | null;
   let got: Record<string, unknown>;
@@ -791,7 +828,7 @@ export async function readIn(page: Page, url: string, selector: string | null, t
     if (lean) await armReaderLean(page.state, page, readDeadline);
     partial = await goto(page, url, lean ? left() : timeout, true, lean);
     if (await pageIsPdf(page, null, budget === null ? null : budget())) {
-      Object.assign(out, { finalUrl: page.url, title: page.url.slice(page.url.lastIndexOf("/") + 1), source: "pdf", text: postProcess(await pageText(page, budget === null ? undefined : budget()), options) });
+      Object.assign(out, { finalUrl: page.url, title: page.url.slice(page.url.lastIndexOf("/") + 1), source: "pdf", text: postProcess(await pageText(page, lean ? readDeadline : null), options) });
       if (selector) out["note"] = `${url} is a PDF, so -s ${selector} doesn't apply; this is the whole document's text`;
       return out;
     }
@@ -863,19 +900,29 @@ export async function readTabs(ctx: Ctx, urls: readonly string[], selector: stri
       READ_TABS,
       async (take) => {
         let page: Page | null = null;
-        for (let item = take(); item !== undefined; item = take()) {
+        let blocked = false;
+        const retire = async (): Promise<void> => {
+          const old: Page | null = page;
+          page = null;
+          if (old !== null && !(await retireReader(state, opened, old.targetId))) blocked = true;
+        };
+        for (let item = take(); item !== undefined && !blocked; item = blocked ? undefined : take()) {
           const [index, url] = item;
           try {
             for (let attempt = 0; attempt < READER_TRIES; attempt += 1) {
               const pageDeadline = monotonic() + timeout;
-              if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, pageDeadline);
+              if (page !== null && page.sessionId === null) await retire();
+              if (blocked) {
+                records[index] = { url, source: "browser", error: NO_FREE_READER };
+                break;
+              }
+              if (page === null) page = await openReader(ctx, opened, lean, pageDeadline);
               const reader: Page = page;
               const sent = reader.navigationsSent;
               const remaining = lean ? Math.max(0.05, pageDeadline - monotonic()) : timeout;
               records[index] = await readers.readIn(reader, url, selector, remaining, options);
               if (reader.crashed) {
-                page = null;
-                await retireReader(state, opened, reader.targetId);
+                await retire();
                 break;
               }
               if (reader.sessionId !== null || !("error" in (records[index] as PageRecord)) || reader.navigationsSent !== sent || attempt + 1 === READER_TRIES) break;
@@ -884,8 +931,8 @@ export async function readTabs(ctx: Ctx, urls: readonly string[], selector: stri
           } catch (error) {
             if (commandWide(error)) throw error;
             records[index] = { url, source: "browser", error: failureText(error) };
-            if (page !== null) await retireReader(state, opened, page.targetId);
-            page = null;
+            if (error instanceof Error && UNCLOSED_READERS.has(error)) blocked = true;
+            await retire();
           }
         }
       },
@@ -893,6 +940,9 @@ export async function readTabs(ctx: Ctx, urls: readonly string[], selector: stri
   } finally {
     await temptabs.release(state, opened);
   }
+  urls.forEach((url, index) => {
+    records[index] ??= { url, source: "browser", error: NO_FREE_READER };
+  });
   return records;
 }
 
@@ -1039,7 +1089,7 @@ export async function readAuto(urls: readonly string[], timeout: number, options
   let httpHits = 0;
   await eachPage(urls, HTTP_WORKERS, records, async (index, url) => {
     if (carriesCredentials(url)) {
-      records[index] = { url: withoutCredentials(url), source: "http", error: new UrlCredentials(url).text };
+      records[index] = { url: urlWithoutCredentials(url), source: "http", error: withoutUserinfo(new UrlCredentials(url).text) };
       return;
     }
     if (!originOfUrl(url)) {
@@ -1055,18 +1105,19 @@ export async function readAuto(urls: readonly string[], timeout: number, options
       records[index] = got;
       return;
     }
+    const landed = String(got["finalUrl"] ?? "");
+    if (landed && hashRouted(landed)) {
+      const base: PageRecord = { ...got };
+      delete base["text"];
+      delete base["spaHint"];
+      records[index] = needsBrowser(base, `${url} redirected to ${landed}, a hash route that only the page's own scripts can show, so HTTP returned the site's base page instead`);
+      return;
+    }
     const unusable = needsBrowserShell(got, url);
     delete got["spaHint"];
     if (typeof got["text"] === "string") got["text"] = postProcess(got["text"], shaping);
     if (unusable) {
       records[index] = needsBrowser(got, got["error"] ? String(got["error"]) : NO_HTTP_CONTENT);
-      return;
-    }
-    const landed = String(got["finalUrl"] ?? "");
-    if (landed && hashRouted(landed)) {
-      const base: PageRecord = { ...got };
-      delete base["text"];
-      records[index] = needsBrowser(base, `${url} redirected to ${landed}, a hash route that only the page's own scripts can show, so HTTP returned the site's base page instead`);
       return;
     }
     records[index] = got;

@@ -10,6 +10,7 @@ import { flag } from "../metrics.ts";
 import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
+import { monotonic } from "../state/wait.ts";
 
 export const MAX_BYTES = 40 * 1024 * 1024;
 export const EXTRACT_TIMEOUT = 120;
@@ -74,8 +75,16 @@ function run(file: string): { done: Promise<[string, number]>; kill: () => Promi
   };
 }
 
-export async function textFromBytes(data: Uint8Array): Promise<string> {
+function timeLeft(deadline: number | null): number {
+  if (deadline === null) return EXTRACT_TIMEOUT;
+  const left = deadline - monotonic();
+  if (left <= 0) throw new BrowseError("the page's time ran out before its PDF text could be read", null, "timeout");
+  return Math.min(EXTRACT_TIMEOUT, left);
+}
+
+export async function textFromBytes(data: Uint8Array, deadline: number | null = null): Promise<string> {
   if (!startsPdf(data)) throw new BrowseError("the document said it was a PDF but isn't one", null, "pdf_unreadable");
+  const allowed = timeLeft(deadline);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-pdf-"));
   let status: number;
   let stdout: string;
@@ -92,7 +101,7 @@ export async function textFromBytes(data: Uint8Array): Promise<string> {
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill().catch(() => {});
-    }, EXTRACT_TIMEOUT * 1000);
+    }, allowed * 1000);
     try {
       [stdout, status] = await untilCancelled(child.done);
     } catch (error) {
@@ -102,6 +111,7 @@ export async function textFromBytes(data: Uint8Array): Promise<string> {
     } finally {
       clearTimeout(timer);
     }
+    if (timedOut && allowed < EXTRACT_TIMEOUT) throw new BrowseError("the page's time ran out while its PDF text was read", null, "timeout");
     if (timedOut) throw new BrowseError(`reading the PDF's text took over ${EXTRACT_TIMEOUT} s`, null, "pdf_unreadable");
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
@@ -116,9 +126,9 @@ export async function textFromBytes(data: Uint8Array): Promise<string> {
   return text || NO_TEXT;
 }
 
-export async function pageText(page: Page, timeout: number = EXTRACT_TIMEOUT): Promise<string> {
-  const got = record(await page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: Math.min(EXTRACT_TIMEOUT, timeout) }));
+export async function pageText(page: Page, deadline: number | null = null): Promise<string> {
+  const got = record(await page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: timeLeft(deadline) }));
   if (got["error"]) throw new BrowseError(`couldn't fetch the PDF to read it: ${got["error"]}`, null, "pdf_unreadable");
   flag("read_pdf", true);
-  return textFromBytes(Buffer.from(String(got["data"] ?? ""), "base64"));
+  return textFromBytes(Buffer.from(String(got["data"] ?? ""), "base64"), deadline);
 }

@@ -384,7 +384,7 @@ type RawAxFrame = { raw: Record<string, unknown>[]; read: { loader: string | nul
 
 async function fetchAxTree(page: Page, frame: string): Promise<RawAxFrame> {
   const session = page.sessionFor(frame);
-  const read = { loader: page.loader(frame), session: page.frameSessions.get(frame) ?? null };
+  const read = { loader: page.loader(frame), session };
   const result = await page.send("Accessibility.getFullAXTree", { frameId: frame }, { timeout: 60, session });
   return { raw: isAxList(result["nodes"]) ? result["nodes"] : [], read };
 }
@@ -604,7 +604,7 @@ export function sameIdentity(page: Page, nodes: Node[]): void {
   const identity = collectedIdentity.get(nodes);
   if (identity === undefined) return;
   for (const [frame, known] of identity) {
-    if (page.loader(frame) !== known.loader || (page.frameSessions.get(frame) ?? null) !== known.session) {
+    if (page.loader(frame) !== known.loader || page.sessionFor(frame) !== known.session) {
       flag("snapshot_document_changed", true);
       throw new BrowseError(SNAPSHOT_MOVED, null, "document_changed");
     }
@@ -644,7 +644,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
   const startMutationEpoch = page.mutationEpoch;
   const startSecretVer = secretVersion(state);
   const startLoader = page.loader(frame);
-  const startSession = page.frameSessions.get(frame) ?? null;
+  const startSession = page.sessionFor(frame);
   let beforeDomEpoch: DomEpoch | null = null;
   if (cacheKey !== null && page.frames.size <= 1) {
     beforeDomEpoch = await probeDomEpoch(page, frame);
@@ -656,7 +656,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
       cached.loader === startLoader &&
       cached.session === startSession &&
       page.loader(frame) === startLoader &&
-      (page.frameSessions.get(frame) ?? null) === startSession &&
+      page.sessionFor(frame) === startSession &&
       cached.mutationEpoch === startMutationEpoch &&
       cached.secretVer === startSecretVer &&
       performance.now() - cached.at <= SNAPSHOT_CACHE_TTL_MS &&
@@ -851,7 +851,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
     oopifFrames === 0 &&
     (prober === null || prober.closedRootsSeen === 0) &&
     page.loader(frame) === startLoader &&
-    (page.frameSessions.get(frame) ?? null) === startSession &&
+    page.sessionFor(frame) === startSession &&
     page.mutationEpoch === startMutationEpoch &&
     secretVersion(state) === startSecretVer
   ) {
@@ -860,7 +860,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
       domEpoch !== null &&
       sameDomEpoch(beforeDomEpoch, domEpoch) &&
       page.loader(frame) === startLoader &&
-      (page.frameSessions.get(frame) ?? null) === startSession &&
+      page.sessionFor(frame) === startSession &&
       page.mutationEpoch === startMutationEpoch &&
       secretVersion(state) === startSecretVer
     ) {
@@ -877,7 +877,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
         info: info === null ? null : { ...info },
         identity: new Map(identity),
         loader: page.loader(frame),
-        session: page.frameSessions.get(frame) ?? null,
+        session: page.sessionFor(frame),
         mutationEpoch: startMutationEpoch,
         secretVer: startSecretVer,
         domEpoch,

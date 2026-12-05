@@ -458,6 +458,27 @@ describe("lean and instantMotion on tab new, page.goto, and openTab", () => {
     expect(COMMANDS["read"]).toContain("load normally");
   });
 
+  test("a lean refusal that lands after its tab was forgotten leaves no record for that tab", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { ctx } = rig(() => ({}));
+    await withControlSocket(ctx.state);
+    const page = await ctx.state.page();
+    const send = spyOn(page, "send").mockImplementation((async () => {
+      await gate;
+      throw new Gated("Ardia.setLeanMode", null, null, "token policy");
+    }) as typeof page.send);
+    const sending = sendLeanMode(ctx.state, page, true);
+    await Bun.sleep(0);
+    ctx.state.forgetTarget(page.targetId);
+    release();
+    expect(await sending).toBeNull();
+    send.mockRestore();
+    expect(leanOffNotice(page).code).toBe("lean_unsupported");
+  });
+
   test("a token-policy lean refusal is kept while its tab lives and dropped when the tab is forgotten", async () => {
     const { ctx } = rig((method) => {
       if (method === "Ardia.setLeanMode") throw new Gated("Ardia.setLeanMode", null, null, "token policy");
@@ -466,9 +487,9 @@ describe("lean and instantMotion on tab new, page.goto, and openTab", () => {
     await withControlSocket(ctx.state);
     const page = await ctx.state.page();
     expect(await sendLeanMode(ctx.state, page, true)).toBeNull();
-    expect(leanOffNotice(ctx.state, page).code).toBe("policy_refused");
+    expect(leanOffNotice(page).code).toBe("policy_refused");
     ctx.state.forgetTarget(page.targetId);
-    expect(leanOffNotice(ctx.state, page).code).toBe("lean_unsupported");
+    expect(leanOffNotice(page).code).toBe("lean_unsupported");
   });
 
   test("cmdScript openTab puts url after -- and isolates lean/instantMotion per tab; page.goto forwards flags before --", async () => {

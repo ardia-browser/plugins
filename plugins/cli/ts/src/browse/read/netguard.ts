@@ -252,15 +252,15 @@ function pinnedRequest(pinned: Pinned, init: PinnedInit): Promise<Response> {
       }
       const status = answer.statusCode ?? 502;
       const shownStatus = status < 200 || status > 599 ? 502 : status;
+      const refused = init.screen?.(status, headers) ?? null;
+      if (refused !== null) {
+        abandon(refused);
+        return;
+      }
       if (status === 204 || status === 304) {
         answered = true;
         release();
         resolveResponse(new Response(null, { status: shownStatus, headers }));
-        return;
-      }
-      const refused = init.screen?.(status, headers) ?? null;
-      if (refused !== null) {
-        abandon(refused);
         return;
       }
       try {

@@ -264,13 +264,13 @@ export async function fetchUrl(
         landed = next;
         arm();
       }
+      if (speculative && !followed(response.status, response.headers) && pdfType(response.headers)) {
+        response.body?.cancel().catch(() => {});
+        throw new AutoPdf(url);
+      }
       if (response.status < 200 || response.status >= 300) {
         response.body?.cancel().catch(() => {});
         return [response.status, "", "", url];
-      }
-      if (speculative && pdfType(response.headers)) {
-        response.body?.cancel().catch(() => {});
-        throw new AutoPdf(url);
       }
       arm();
       body = await readBody(response, MAX_BODY + 1, arm);

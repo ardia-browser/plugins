@@ -7,7 +7,7 @@ import path from "node:path";
 import { untilCancelled } from "../src/browse/cdp/cancel.ts";
 import type { Ctx } from "../src/browse/commands/ctx.ts";
 import { cmdRead } from "../src/browse/commands/read-page.ts";
-import { BrowseError, CdpTimeout, Usage } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpTimeout, OutcomeUnknown, Usage } from "../src/browse/daemon-errors.ts";
 import { renderPlain, Result } from "../src/browse/daemon/render.ts";
 import { READPAGES_EXTRACT, READPAGES_SETTLE_PROBE } from "../src/browse/js/index.ts";
 import { hopGuard, type Pinned, type PinnedInit } from "../src/browse/read/netguard.ts";
@@ -531,6 +531,130 @@ describe("CodeRabbit r4809843190 and r4809843195 HTTP listings find links the wa
       '<template><a href="/t1">t</a><template><a href="/t2">t</a></template><base href="https://evil.example/"><a href="/t3">t</a></template><a href="/real">r</a>',
       "https://site.example/list",
     );
+    expect(found).toEqual(["https://site.example/real"]);
+  });
+});
+
+function stalledRig(extract: () => unknown, navigate: () => unknown = () => ({ frameId: MAIN, loaderId: LOADER })): ReturnType<typeof rig> {
+  const made = rig((method, params) => {
+    if (method === "Page.navigate") return navigate() as Record<string, unknown>;
+    if (method !== "Runtime.callFunctionOn") return undefined;
+    const fn = String(params["functionDeclaration"]);
+    if (fn === READPAGES_SETTLE_PROBE) return { result: { type: "object", value: ["complete", "fp", false, true, 0] } };
+    if (fn === "() => document.readyState") return { result: { type: "string", value: "complete" } };
+    if (fn === "() => document.contentType") return { result: { type: "string", value: "text/html" } };
+    if (fn === READPAGES_EXTRACT) return extract() as Record<string, unknown>;
+    return undefined;
+  });
+  const send = made.browser.send.bind(made.browser);
+  made.browser.send = (method, params, options = {}) => {
+    const seconds = (options as { timeout?: number | null }).timeout ?? null;
+    const sent = send(method, params, options);
+    if (seconds === null) return sent;
+    return Promise.race([sent, new Promise<Record<string, unknown>>((_, reject) => setTimeout(() => reject(new CdpTimeout(method, seconds)), seconds * 1000))]);
+  };
+  return made;
+}
+
+describe("R6-1 failed listings and refusals never show userinfo with a raw quote", () => {
+  const quoted = 'https://us"er:pa"ss@example.com/';
+
+  test("the scrubbers drop userinfo that holds a raw quote", () => {
+    for (const text of [pages.withoutUserinfo(`Couldn't open ${quoted}: down`), pages.urlWithoutCredentials(quoted)]) {
+      expect(text).not.toContain("pa");
+      expect(text).toContain("https://example.com/");
+    }
+  });
+
+  test("a listing with quoted userinfo is reported without it in text and --json", async () => {
+    const site = serve(() => html(`<html><body><a href="/a">A</a></body></html>`));
+    const result = await pages.run(fakeReaderCtx(), { http: true, links: "*", list: true }, [`${site.base}/list`, quoted]);
+    const shown = `${result.text}\n${JSON.stringify(result.data)}`;
+    expect(shown).toContain("https://example.com/");
+    expect(shown).not.toMatch(/us"er|pa"ss|us%22er|pa%22ss/u);
+    const error = await pages.run(fakeReaderCtx(), { auto: true, links: "*" }, [quoted]).catch((caught: unknown) => caught as BrowseError);
+    expect(`${error.text}${JSON.stringify(error.data)}`).not.toMatch(/us"er|pa"ss|%22/u);
+  });
+
+  test("an --auto refusal of a quoted-userinfo URL shows no userinfo", async () => {
+    const out = await readAuto([quoted], 3, {});
+    const result = pages.resultFor(out, {}, {});
+    const shown = `${result.text}\n${JSON.stringify(result.data)}`;
+    expect(String(out[0]?.["url"])).toBe("https://example.com/");
+    expect(shown).not.toMatch(/us"er|pa"ss|%22/u);
+  });
+});
+
+describe("R6-3 a terminal 304 PDF is screened too", () => {
+  test("a 304 that says it is a PDF is refused as auto_pdf", async () => {
+    const site = serve(() => new Response(null, { status: 304, headers: { "content-type": "application/pdf" } }));
+    const out = await readAuto([`${site.base}/doc.pdf`], 3, {});
+    expect(out[0]?.["code"]).toBe("auto_pdf");
+  });
+});
+
+describe("R6-6 a silent site keeps its unknown navigation outcome", () => {
+  test("a navigation the site never answers fails the read command-wide with the site advice", async () => {
+    const made = stalledRig(
+      () => ({ result: { type: "object", value: { title: "x", text: LONG, status: 200, matched: true } } }),
+      () => () => new Promise<Record<string, unknown>>(() => {}),
+    );
+    const page = await made.ctx.state.page();
+    const error = await pages.readIn(page, "https://silent.example/", null, 0.3, {}).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OutcomeUnknown);
+    expect((error as OutcomeUnknown).text).toContain("sent nothing back");
+  }, 10000);
+});
+
+describe("R6-7 lean reads keep one absolute deadline", () => {
+  test("a lean extraction that never answers ends at the page's deadline, with no 1 s floor", async () => {
+    const made = stalledRig(() => () => new Promise<Record<string, unknown>>(() => {}));
+    const page = await made.ctx.state.page();
+    const started = monotonic();
+    const got = await pages.readIn(page, "https://example.com/page", null, 0.3, { lean: true });
+    expect(monotonic() - started).toBeLessThan(0.9);
+    expect(String(got["error"] ?? "")).not.toBe("");
+  }, 10000);
+
+  test("local PDF text extraction stops at the deadline it is given", async () => {
+    const dir = scratch();
+    const slow = path.join(dir, "slow.sh");
+    fs.writeFileSync(slow, "#!/bin/sh\nexec sleep 5\n", { mode: 0o700 });
+    pdftext.tools.osascript = slow;
+    const started = monotonic();
+    const error = await pdftext.textFromBytes(Buffer.from("%PDF-1.4\n"), monotonic() + 0.3).catch((caught: unknown) => caught);
+    expect(monotonic() - started).toBeLessThan(2);
+    expect((error as BrowseError).code).toBe("timeout");
+    const expired = await pdftext.textFromBytes(Buffer.from("%PDF-1.4\n"), monotonic() - 1).catch((caught: unknown) => caught);
+    expect((expired as BrowseError).code).toBe("timeout");
+  }, 10000);
+});
+
+describe("R6-8 hash-route landings never expose base-page text", () => {
+  test("a thin base page reached through a hash-route redirect returns no text", async () => {
+    const site = serve((request, base) => {
+      if (new URL(request.url).pathname === "/start") return new Response(null, { status: 302, headers: { location: `${base}/#/inbox` } });
+      return html(SHELL);
+    });
+    const start = `${site.base}/start`;
+    const out = await readAuto([start], 3, {}, new Map([[start, { url: `${site.base}/list`, address: "127.0.0.1" }]]));
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(String(out[0]?.["error"])).toContain("hash route");
+    expect(out[0]?.["text"]).toBeUndefined();
+  });
+
+  test("an HTTP listing at a hash route discovers no links from the base page", async () => {
+    const site = serve(() => html(`<html><body><a href="/base-link">base</a></body></html>`));
+    const [, links, picked, failures] = await pages.collectLinksOverHttp([`${site.base}/list#/items`], "*", 3);
+    expect(links).toEqual([]);
+    expect(picked).toEqual([]);
+    expect(failures[0]?.error).toContain("hash route");
+  });
+});
+
+describe("R6-9 a self-closing <template/> still hides its links", () => {
+  test("anchors after <template/> up to its end tag are ignored", () => {
+    const found = htmlLinks('<template/><a href="/inert">x</a></template><a href="/real">r</a>', "https://site.example/list");
     expect(found).toEqual(["https://site.example/real"]);
   });
 });

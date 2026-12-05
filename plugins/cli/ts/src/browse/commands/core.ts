@@ -631,7 +631,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   const data: Record<string, unknown> = { url: page.url, title, ...(profile ? { profile } : {}) };
   let text = `✓ ${title}\n  ${page.url}${offscreenNote(state)}`;
   if (ctx.options["lean"] && !pageModes(page).lean) {
-    const off = leanOffNotice(state, page);
+    const off = leanOffNotice(page);
     data["lean"] = false;
     data["leanOff"] = off.code;
     text += `\n${off.text}`;
