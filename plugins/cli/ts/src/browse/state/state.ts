@@ -289,6 +289,7 @@ export class State extends Refs implements temptabs.TempTabState {
   pinTab: boolean;
   backgroundLive: boolean | null = null;
   hadTab = false;
+  tabsOpened = 0;
   attached: string | null = null;
   lostTab: LostTab | null = null;
   notice: string | null = null;

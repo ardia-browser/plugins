@@ -24,8 +24,7 @@ import type { Report } from "../changes/report.ts";
 import { parseRef, type Ref } from "../state/refs.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
 import { openDialog } from "../changes/dialogs.ts";
-import { mayRetry, noteReadRetry, SIDE_EFFECTS } from "../act/retry.ts";
-import { MUTATING } from "../daemon/names.ts";
+import { mayRetry, noteReadRetry } from "../act/retry.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta } from "./read-page.ts";
@@ -254,9 +253,11 @@ const NOT_FOLLOWED = "it wasn't the only one with its role and name, or the new 
 export const ACTION_NOT_FOLLOWED = "an action isn't replayed on a redrawn element for you, since a lookalike may be a different control; check it's the one you meant and run the action again with the new ref";
 const actionsNotFollowed = new WeakSet<StaleRef>();
 
+export const FOLLOWS_REDRAWN_REFS: ReadonlySet<string> = new Set(["get", "is", "text", "styles", "read", "query", "snapshot"]);
+
 export function followsRedrawnRefs(command: readonly string[]): boolean {
   const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
-  return !MUTATING.has(name) && !SIDE_EFFECTS.has(name);
+  return FOLLOWS_REDRAWN_REFS.has(name);
 }
 
 export function refuseRedrawnAction(command: readonly string[], error: unknown): void {

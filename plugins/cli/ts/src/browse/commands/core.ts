@@ -20,7 +20,7 @@ import { register } from "./index.ts";
 import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
-import { applyOpenOptions, effectiveMediaFeatures, LEAN_UNSUPPORTED, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
+import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
 
 const DROPPED_CONNECTION = /ERR_(EMPTY_RESPONSE|CONNECTION_(RESET|CLOSED|REFUSED|TIMED_OUT)|TIMED_OUT|HTTP2_PROTOCOL_ERROR|SSL_PROTOCOL_ERROR|QUIC_PROTOCOL_ERROR)/u;
 const FAILED_HOSTS_KEPT = 50;
@@ -628,8 +628,10 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   const data: Record<string, unknown> = { url: page.url, title, ...(profile ? { profile } : {}) };
   let text = `✓ ${title}\n  ${page.url}${offscreenNote(state)}`;
   if (ctx.options["lean"] && !pageModes(page).lean) {
+    const off = leanOffNotice(state, page);
     data["lean"] = false;
-    text += `\n→ --lean is off: ${LEAN_UNSUPPORTED}`;
+    data["leanOff"] = off.code;
+    text += `\n${off.text}`;
   }
   const stillLoading = state.loadNote;
   state.loadNote = null;

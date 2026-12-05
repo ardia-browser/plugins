@@ -9,6 +9,9 @@ import { BrowseError, CdpError, CdpTimeout, ConnectionLost, Gated, PageBusy } fr
 import { begin } from "../src/browse/metrics.ts";
 import { goto, linksIn, openReader, readIn, readTabs } from "../src/browse/read/pages.ts";
 import { cleanMetrics as cleanTelemetryMetrics, isMetricFlag } from "../src/command-metrics.ts";
+import { announcePath } from "../src/browse/daemon/announce.ts";
+import { controlSocket } from "../src/browse/state/apptabs.ts";
+import { LINUX } from "../src/paths.ts";
 import { cleanup, rig } from "./m3/capture-helpers.ts";
 
 afterEach(cleanup);
@@ -35,11 +38,16 @@ function makeTempSocket(): Promise<{ sock: string; close: () => Promise<void> }>
   });
 }
 
+function controlFileBeside(sock: string, linux: boolean = LINUX): string {
+  const root = path.dirname(sock);
+  return path.join(linux ? root : path.join(root, "Chromium"), "ArdiaControl.json");
+}
+
 function attachEndpoint(ctx: { state: { endpoint: unknown } }, sock: string, instance: string): void {
   ctx.state.endpoint = {
     ws: `ws://127.0.0.1:1/devtools/browser/${instance}`,
     active: "http://127.0.0.1:1/ardia/active",
-    source: path.join(path.dirname(sock), "Chromium", "ArdiaControl.json"),
+    source: controlFileBeside(sock),
     explicit: false,
     instance,
   };
@@ -55,6 +63,18 @@ async function catchRejection(run: () => Promise<unknown>): Promise<unknown> {
 }
 
 describe("opt-in lean reader tabs", () => {
+  test("the mock control endpoint sits where controlSocket and announcePath look on macOS and on Linux", async () => {
+    const temp = await makeTempSocket();
+    try {
+      for (const linux of [false, true]) expect(announcePath(controlFileBeside(temp.sock, linux), linux)).toBe(temp.sock);
+      const { ctx } = rig();
+      attachEndpoint(ctx, temp.sock, "inst-path");
+      expect(controlSocket(ctx.state)).toBe(temp.sock);
+    } finally {
+      await temp.close();
+    }
+  });
+
   test("read_lean_mode passes through all telemetry allowlists and cleanMetrics filters", () => {
     expect(isMetricFlag("read_lean_mode")).toBe(true);
     const sample = new Map<string, boolean>([["read_lean_mode", true]]);

@@ -23,9 +23,9 @@ export function isPdfType(kind: unknown): boolean {
   return pyStrip(String(kind ?? "").split(";")[0] as string).toLowerCase() === "application/pdf";
 }
 
-export async function pageIsPdf(page: Page, frame: string | null = null): Promise<boolean> {
+export async function pageIsPdf(page: Page, frame: string | null = null, timeout: number | null = null): Promise<boolean> {
   try {
-    return isPdfType(await page.call("() => document.contentType", [], { frame: frame || page.mainFrame, read: true }));
+    return isPdfType(await page.call("() => document.contentType", [], { frame: frame || page.mainFrame, read: true, ...(timeout === null ? {} : { timeout }) }));
   } catch (error) {
     if (quiet(error)) return false;
     throw error;

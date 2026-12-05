@@ -38,6 +38,22 @@ export const LEAN_UNSUPPORTED =
   "this browser has no engine filter for lean mode, and blocking image, font and media URLs by name would also block the page's own fetches, so nothing is blocked";
 
 const leanlessBrowsers = new WeakSet<object>();
+const leanPolicyRefusals = new WeakMap<State, Map<string, Gated>>();
+
+function policyRefusals(state: State): Map<string, Gated> {
+  let refusals = leanPolicyRefusals.get(state);
+  if (refusals === undefined) {
+    refusals = new Map();
+    leanPolicyRefusals.set(state, refusals);
+  }
+  return refusals;
+}
+
+export function leanOffNotice(state: State, page: Page): { text: string; code: string } {
+  const refusal = leanPolicyRefusals.get(state)?.get(page.targetId);
+  if (refusal === undefined) return { text: `→ --lean is off: ${LEAN_UNSUPPORTED}`, code: "lean_unsupported" };
+  return { text: `→ --lean is off: the token policy refused lean mode, so the page loaded with images, fonts and media (${refusal.message})`, code: refusal.code ?? "policy_refused" };
+}
 
 export function leanRefused(error: unknown): boolean {
   return (error instanceof CdpError && error.cdpCode === -32601) || error instanceof Gated;
@@ -45,6 +61,7 @@ export function leanRefused(error: unknown): boolean {
 
 export async function sendLeanMode(state: State, page: Page, enabled: boolean, call: SendOptions = {}, policyRefusalFails = false): Promise<boolean | null> {
   const browser = state.browser;
+  policyRefusals(state).delete(page.targetId);
   const sock = controlSocket(state);
   if (sock === null || socketProblem(sock) !== null) return null;
   if (browser !== null && leanlessBrowsers.has(browser)) return null;
@@ -53,7 +70,9 @@ export async function sendLeanMode(state: State, page: Page, enabled: boolean, c
     return typeof reply["enabled"] === "boolean" ? reply["enabled"] : enabled;
   } catch (error) {
     if (!leanRefused(error) || (policyRefusalFails && error instanceof Gated)) throw error;
-    if (browser !== null && !(error instanceof Gated)) leanlessBrowsers.add(browser);
+    if (error instanceof Gated) {
+      if (enabled) policyRefusals(state).set(page.targetId, error);
+    } else if (browser !== null) leanlessBrowsers.add(browser);
     return null;
   }
 }

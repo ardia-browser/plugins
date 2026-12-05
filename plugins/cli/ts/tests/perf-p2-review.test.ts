@@ -1043,6 +1043,75 @@ describe("R3-3 select --index picks the option at that position even when values
   });
 });
 
+describe("R2 P2-4 select --index checks every index after focus and before changing the control", () => {
+  function indexRig(onFocus: (select: FakeSelectElement) => void) {
+    const select = new FakeSelectElement(
+      [
+        { value: "s", label: "Small", textContent: "Small", selected: true },
+        { value: "", label: "Medium", textContent: " Medium ", selected: false },
+        { value: "l", label: "Large", textContent: "Large", selected: false },
+      ],
+      true,
+    );
+    const globals = globalThis as unknown as Record<string, unknown>;
+    globals["HTMLSelectElement"] = FakeSelectElement;
+    const element = new Element("F", "OBJ-select", 50, "select");
+    const fakePage = {
+      targetId: "TARGET",
+      focusElement: async () => onFocus(select),
+      call: async (declaration: string, args: unknown[]) => {
+        const given = args.map((arg) => (arg === element ? select : arg));
+        try {
+          return (0, eval)(`(${declaration})`)(...given);
+        } catch (error) {
+          throw new BrowseError(String(error));
+        }
+      },
+    } as unknown as Page;
+    const spies = [
+      spyOn(findAct, "resolveWithin").mockImplementation(async () => [fakePage, element]),
+      spyOn(dialogs, "refuseIfDialogFor").mockImplementation(async () => {}),
+      spyOn(drift, "guardDrift").mockImplementation(async () => {}),
+      spyOn(pointer, "waitEnabled").mockImplementation(async () => {}),
+      spyOn(observeModule, "observe").mockImplementation((async (_ctx: Ctx, _page: Page, run: () => Promise<unknown>) => [await run(), null]) as typeof observeModule.observe),
+    ];
+    const restore = () => {
+      for (const spy of spies) spy.mockRestore();
+      delete globals["HTMLSelectElement"];
+    };
+    return { select, restore };
+  }
+
+  test("a focus handler that removes options makes an index fail with nothing changed and no input or change events", async () => {
+    const { ctx } = rig();
+    const { select, restore } = indexRig((fake) => {
+      fake.options.splice(1);
+    });
+    try {
+      await expect(commandsIndex.dispatch(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, null, "select"), "select", ["#size", "--index", "0,2", "--within", "@e7"])).rejects.toThrow("no option at index 2");
+      expect(select.options.map((option) => option.selected)).toEqual([true]);
+      expect(select.events).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("the result reports the options actually selected after focus", async () => {
+    const { ctx } = rig();
+    const { select, restore } = indexRig((fake) => {
+      fake.options.splice(0, 0, { value: "xs", label: "Extra small", textContent: "Extra small", selected: false });
+    });
+    try {
+      const result = await commandsIndex.dispatch(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, null, "select"), "select", ["#size", "--index", "0,2", "--within", "@e7"]);
+      expect((result.data as Record<string, unknown>)["selected"]).toEqual(["xs", "Medium"]);
+      expect(select.options.map((option) => option.selected)).toEqual([true, false, true, false]);
+      expect(select.events).toEqual(["input", "change"]);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("R3-4 a hash route found through --links is reported as needing the browser", () => {
   test("a discovered #/ or #! link opens no tab, fetches nothing, and fails instead of returning the base page", async () => {
     const http: string[] = [];
@@ -1136,6 +1205,49 @@ describe("R3-7 screenshot bytes need each format's whole signature", () => {
     const { ctx } = rig((method) => (method === "Page.captureScreenshot" ? { data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04]).toString("base64") } : undefined));
     await expect(cmdScreenshot(ctx, ["cut.png"])).rejects.toThrow("aren't an image");
     expect(fs.existsSync(ctx.path("cut.png"))).toBe(false);
+  });
+});
+
+describe("R-C arrival never stores old rows under a document that committed during the link lookup", () => {
+  test("a commit while the chrome href lookup is pending leaves the saved view and the report off the new document", async () => {
+    const names: Record<number, string> = { 10: "Home", 11: "Docs" };
+    const tree = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["nav", "main"], backendDOMNodeId: 1 },
+      { nodeId: "nav", parentId: "root", role: { value: "navigation" }, childIds: ["h1", "h2"], backendDOMNodeId: 2 },
+      { nodeId: "h1", parentId: "nav", role: { value: "link" }, name: { value: "Home" }, childIds: [], backendDOMNodeId: 10 },
+      { nodeId: "h2", parentId: "nav", role: { value: "link" }, name: { value: "Docs" }, childIds: [], backendDOMNodeId: 11 },
+      { nodeId: "main", parentId: "root", role: { value: "main" }, childIds: ["b"], backendDOMNodeId: 4 },
+      { nodeId: "b", parentId: "main", role: { value: "button" }, name: { value: "Old buy" }, childIds: [], backendDOMNodeId: 14 },
+    ];
+    let page: Page | null = null;
+    let committed = false;
+    const { ctx } = rig((method, params) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main", url: "https://shop.example/old", securityOrigin: "https://shop.example", loaderId: "loader-old" }, childFrames: [] } };
+      if (method === "Accessibility.getFullAXTree") return { nodes: tree };
+      if (method === "DOM.describeNode") return { node: { nodeName: "DIV" } };
+      if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
+      if (method === "Runtime.callFunctionOn") {
+        const declaration = String(params["functionDeclaration"]);
+        const args = (params["arguments"] as { objectId?: string }[] | undefined) ?? [];
+        const backends = args.map((arg) => Number(String(arg?.objectId ?? "").replace("obj-", "")));
+        if (declaration.includes("el.href || null") && page !== null && !committed) {
+          committed = true;
+          const current = page.frames.get("main")!;
+          page.frames.set("main", { ...current, url: "https://shop.example/new", loader: "loader-new" });
+          page.url = "https://shop.example/new";
+        }
+        if (declaration.includes("el.href") && declaration.includes("els.map")) return { result: { value: backends.map((backend) => (names[backend] !== undefined ? `https://shop.example/${names[backend]}` : null)) } };
+        if (declaration.includes("el.href") && names[backends[0] as number] !== undefined) return { result: { value: `https://shop.example/${names[backends[0] as number]}` } };
+        return { result: { value: null } };
+      }
+      return undefined;
+    });
+    page = await ctx.state.page();
+    const report = await arrival(ctx, page, "about:blank", null);
+    expect(committed).toBe(true);
+    const saved = ctx.state.views.get(page.targetId) as View | undefined;
+    expect(saved?.url === "https://shop.example/new" || saved?.loader === "loader-new").toBe(false);
+    expect(report).toBeNull();
   });
 });
 

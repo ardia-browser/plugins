@@ -1129,8 +1129,12 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
   try {
     await page.refreshFrames();
     nodes = await collect(state, page);
+    const collectedFrame = viewFrame(state, page);
+    const collectedUrl = page.url;
+    const collectedLoader = page.loader(collectedFrame);
     adoptRefs(state, page, nodes);
     await readChromeDestinations(page, nodes);
+    if (viewFrame(state, page) !== collectedFrame || page.url !== collectedUrl || page.loader(collectedFrame) !== collectedLoader) return null;
     after = await remember(state, page, nodes);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;

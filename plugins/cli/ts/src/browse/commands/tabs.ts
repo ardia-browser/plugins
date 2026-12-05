@@ -12,6 +12,7 @@ import { newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsSho
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
+import { leanOffNotice, pageModes } from "./setup.ts";
 
 export const APPEAR_WAIT = 3.0;
 export const DIALOG_FALLBACK_TIMEOUT = 5.0;
@@ -101,6 +102,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
     const prevCurrent = state.current;
     const prevPinned = state.pinnedTarget;
     const prevHadTab = state.hadTab;
+    const prevTabsOpened = state.tabsOpened;
     const prevLostTab = state.lostTab;
     let createdId: string | null = null;
     try {
@@ -117,7 +119,16 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
         activate,
         profile,
       );
-      return new Result({ tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}) }, page.url || "about:blank");
+      state.tabsOpened += 1;
+      const data: Record<string, unknown> = { tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}) };
+      let text = page.url || "about:blank";
+      if (options["lean"] && !pageModes(page).lean) {
+        const off = leanOffNotice(state, page);
+        data["lean"] = false;
+        data["leanOff"] = off.code;
+        text += `\n${off.text}`;
+      }
+      return new Result(data, text);
     } catch (error) {
       const duplicateLabel = label !== null && !hasMode && state.labels.has(label) && state.labels.get(label) !== createdId;
       if (createdId !== null && !duplicateLabel) {
@@ -136,7 +147,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
             if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = prevPinned;
           }
           if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
-          if (!prevHadTab && state.current === null && state.opened.size === 0) state.hadTab = false;
+          if (!prevHadTab && state.tabsOpened === prevTabsOpened && state.current === null && state.opened.size === 0) state.hadTab = false;
         });
       }
       throw error;

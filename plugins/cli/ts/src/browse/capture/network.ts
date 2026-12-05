@@ -19,6 +19,7 @@ import type { Listener } from "../state/state.ts";
 import { MAX_DIAGNOSTICS_LIMIT, readTabDiagnostics, watermarksOf } from "../state/tabtools.ts";
 import { monotonic } from "../state/wait.ts";
 import { defaultPath } from "../media/paths.ts";
+import * as navpolicy from "../read/navpolicy.ts";
 import { activate, captureOf, credentialsOf, type Route, releaseClaim, removeListener } from "./store.ts";
 
 export const BODY_LIMIT = 1024 * 1024;
@@ -478,7 +479,7 @@ export function installRouter(ctx: Ctx): void {
   const capture = captureOf(ctx.state);
   if (capture.router !== null) return;
   const listener: Listener = (eventPage, method, params) => {
-    if (method === "Fetch.requestPaused" && eventPage !== null) background(() => handlePaused(ctx, eventPage, params));
+    if (method === "Fetch.requestPaused" && eventPage !== null && !navpolicy.ownsPaused(eventPage, params)) background(() => handlePaused(ctx, eventPage, params));
     else if (method === "Fetch.authRequired" && eventPage !== null) background(() => handleAuth(ctx, eventPage, params));
   };
   ctx.state.listeners.push(listener);

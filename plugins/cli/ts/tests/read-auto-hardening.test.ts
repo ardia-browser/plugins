@@ -228,12 +228,12 @@ describe("P1-2 private-network trust needs a verified source", () => {
 });
 
 describe("P1-3 speculative reads never extract PDFs and extraction output is capped", () => {
-  test("a PDF answer to a speculative read falls back without spawning the extractor", async () => {
+  test("a PDF answer to a speculative read is refused without spawning the extractor", async () => {
     pdftext.tools.osascript = "/nonexistent/should-not-run";
     const site = serve(() => new Response(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"), { headers: { "content-type": "application/pdf" } }));
     const error = await failure(fetchRun(`http://127.0.0.1:${site.port}/doc.pdf`, { speculative: true, http: true }, {}));
     expect(error).toBeInstanceOf(BrowseError);
-    expect((error as BrowseError).code).toBe("http_incomplete");
+    expect((error as BrowseError).code).toBe("auto_pdf");
   });
 
   test("an extractor that floods stdout is killed at the byte cap", async () => {

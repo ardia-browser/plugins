@@ -287,7 +287,7 @@ export function spill(text: string): string | null {
       }
     }
     if (fd === undefined) return null;
-    writeAllFd(fd, Buffer.from(wellFormed(text), "utf8"));
+    writeAllFd(fd, Buffer.from(wellFormed(inert(text)), "utf8"));
     closeFd(fd);
     fd = undefined;
     const outputs: [number, string][] = [];

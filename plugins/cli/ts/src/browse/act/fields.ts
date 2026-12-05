@@ -806,12 +806,15 @@ export async function select(page: Page, element: Element, values: string[]): Pr
 }
 
 const SELECT_AT =
-  "(el, wanted) => { if (!el.multiple && wanted.length > 1) throw new Error('The <select> takes one option, got ' + wanted.length); const options = Array.from(el.options); const picked = wanted.map((at) => options[at]); for (const option of options) option.selected = picked.includes(option); el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return picked.map((option) => option.value); }";
+  "(el, wanted) => { if (!(el instanceof HTMLSelectElement)) return { notSelect: true }; const options = Array.from(el.options); const missing = wanted.filter((at) => !options[at]); if (missing.length > 0) return { missing }; if (!el.multiple && wanted.length > 1) throw new Error('The <select> takes one option, got ' + wanted.length); const picked = wanted.map((at) => options[at]); for (const option of options) option.selected = picked.includes(option); el.dispatchEvent(new Event('input', { bubbles: true, composed: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return { selected: picked.map((option) => (option.value !== '' ? option.value : option.textContent.trim())) }; }";
 
-export async function selectAt(page: Page, element: Element, indexes: readonly number[]): Promise<unknown> {
+export async function selectAt(page: Page, element: Element, indexes: readonly number[], selector: string = element.label): Promise<string[]> {
   await waitEnabled(page, element);
   await page.focusElement(element);
-  return page.call(SELECT_AT, [element, [...indexes]], { frame: element.frame });
+  const outcome = (await page.call(SELECT_AT, [element, [...indexes]], { frame: element.frame })) as { notSelect?: true; missing?: number[]; selected?: string[] } | null;
+  if (outcome?.notSelect) throw new BrowseError(`--index picks options of a <select>, and ${selector} isn't one; give the option's text instead`, null, "usage");
+  if (outcome?.missing) throw new BrowseError(`${selector} has no option at index ${outcome.missing.join(", ")}, so nothing was selected`, null, "not_found");
+  return outcome?.selected ?? [];
 }
 
 export function plain(text: unknown): string {

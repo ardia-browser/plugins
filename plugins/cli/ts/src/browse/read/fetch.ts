@@ -8,7 +8,7 @@ import { BrowseError } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { normalizeUrl } from "../commands/parse.ts";
 import { decode } from "./charset.ts";
-import { type FastResult, fastRead, type Probe } from "./fastpath.ts";
+import { type FastResult, type Fetcher, fastRead, type Probe } from "./fastpath.ts";
 import { type HopGuard, UnsafeAddress, UrlCredentials } from "./netguard.ts";
 import { textFromBytes } from "./pdftext.ts";
 import { extractHtml, llmsCandidates, llmsHrefs, llmsLinks, MARKDOWN_TYPES, MAX_BODY, postProcess, sameDocument } from "./readurl.ts";
@@ -257,7 +257,7 @@ export async function fetchUrl(
     const final = (response as unknown as { finalUrl: string }).finalUrl;
     const sentKind = pyStrip(contentType.split(";")[0] as string).toLowerCase();
     const pdf = sentKind === "application/pdf" || (body[0] === 0x25 && body[1] === 0x50 && body[2] === 0x44 && body[3] === 0x46);
-    if (speculative && pdf) throw new BrowseError(`${url} is a PDF, which the browser reads`, null, "http_incomplete");
+    if (speculative && pdf) throw new BrowseError(`${url} is a PDF, and read --auto doesn't extract PDFs; read it without --auto (ardia browse read ${url})`, null, "auto_pdf");
     const readableKind = speculative ? speculativeKind(sentKind, body) : sentKind;
     if (readableKind === null) throw new BrowseError(`${url} sent ${sentKind || "no content type"}, which HTTP reads don't take as a page`, null, "http_incomplete");
     const kind = readableKind;
@@ -390,11 +390,12 @@ export async function run(given: string, options: ReadOptions, globalOptions: Re
   const filter = (options["filter"] as string | undefined) ?? null;
   if (options["fast"]) {
     const probe: Probe = { tried: [], binary: null, guard: null };
-    const found = await fastRead(url, timeout, fetchUrl, { outline: options["outline"], filter }, true, probe);
+    const fetcher: Fetcher = guard === null ? fetchUrl : (target, seconds, accept, binary) => fetchUrl(target, seconds, accept, binary, guard);
+    const found = await fastRead(url, timeout, fetcher, { outline: options["outline"], filter }, true, probe);
     if (found !== null) return fastResult(url, found);
     if (probe.binary === null) throw new BrowseError(`Couldn't read ${url}: it sent no Markdown, llms.txt, ard.json or HTML`, null, "navigation_failed");
     const { fast, ...plain } = options;
-    const read = await run(given, plain, globalOptions, probe.guard);
+    const read = await run(given, plain, globalOptions, guard ?? probe.guard);
     const data = read.data as Record<string, unknown>;
     data["method"] = "raw";
     data["tried"] = [...probe.tried, "raw"];
