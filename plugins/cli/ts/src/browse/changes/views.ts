@@ -50,8 +50,8 @@ export async function remember(state: State, page: Page, nodes: Node[]): Promise
   return seen;
 }
 
-export function storeView(state: State, page: Page, nodes: Node[], title: string): View {
-  const seen: View = {
+export function viewOf(state: State, page: Page, nodes: Node[], title: string): View {
+  return {
     target: page.targetId,
     loader: page.loader(viewFrame(state, page)) || "",
     url: page.url,
@@ -59,8 +59,6 @@ export function storeView(state: State, page: Page, nodes: Node[], title: string
     entries: entriesOf(nodes),
     containers: containersOf(nodes),
   };
-  state.views.set(page.targetId, seen);
-  return seen;
 }
 
 export function noteShown(state: State, seen: View): void {
@@ -68,18 +66,31 @@ export function noteShown(state: State, seen: View): void {
   for (const row of seen.entries) shown.set(row.ref, row.line);
 }
 
-export function markShown(state: State, report: Report, after: View): void {
-  const shown = shownOf(state);
+function exposedRows(report: Report): { exposed: Report["added"]; exposedSet: Set<string> | null } {
   const chromePrefix = report.chromePrefix ?? 0;
   const chromeSuffix = report.chromeSuffix ?? 0;
   const chromeCount = chromePrefix + chromeSuffix;
   const folded = chromeCount > 0 && chromeCount < report.added.length;
   const exposed = folded ? report.added.slice(chromePrefix, report.added.length - chromeSuffix) : report.added;
-  const exposedSet = folded ? new Set(exposed.map((row) => row.ref)) : null;
-  report.back = exposed.filter((row) => shown.get(row.ref) === row.line).map((row) => row.ref);
+  return { exposed, exposedSet: folded ? new Set(exposed.map((row) => row.ref)) : null };
+}
+
+export function markBack(state: State, report: Report): void {
+  const shown = shownOf(state);
+  report.back = exposedRows(report).exposed.filter((row) => shown.get(row.ref) === row.line).map((row) => row.ref);
+}
+
+export function noteShownRows(state: State, report: Report, after: View): void {
+  const shown = shownOf(state);
+  const { exposedSet } = exposedRows(report);
   for (const row of after.entries) {
     if (exposedSet === null || exposedSet.has(row.ref)) shown.set(row.ref, row.line);
   }
+}
+
+export function markShown(state: State, report: Report, after: View): void {
+  markBack(state, report);
+  noteShownRows(state, report, after);
 }
 
 export function previous(state: State, page: Page): View | null {

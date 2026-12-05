@@ -391,7 +391,13 @@ export async function collectLinks(ctx: Ctx, pattern: string): Promise<[string, 
   if ((await page.settledFrames()) === null) throw new BrowseError(LINKS_MOVED, null, "page_navigated");
   const frame = sourceFrame();
   const before = sourceMark(page, frame);
-  const got = await page.call(READPAGES_LINKS, [], { frame, read: true });
+  let got: unknown;
+  try {
+    got = await page.call(READPAGES_LINKS, [], { frame, read: true });
+  } catch (error) {
+    if (error instanceof BrowseError && error.code === "frame_gone") throw new BrowseError(LINKS_MOVED, null, "page_navigated");
+    throw error;
+  }
   if ((await page.settledFrames()) === null) throw new BrowseError(LINKS_MOVED, null, "page_navigated");
   let after: string;
   try {
@@ -497,22 +503,32 @@ export async function collectLinksFrom(
   };
   try {
     let page: Page | null = null;
+    let blocked = false;
+    const retire = async (): Promise<void> => {
+      const old: Page | null = page;
+      page = null;
+      if (old !== null && !(await retireReader(state, opened, old.targetId))) blocked = true;
+    };
     for (const listing of listings) {
       let found: string[];
+      let reader: Page;
       try {
         const listingDeadline = monotonic() + timeout;
-        if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, listingDeadline);
-        const reader: Page = page;
+        if (page !== null && page.sessionId === null) await retire();
+        if (blocked) throw new BrowseError(NO_FREE_READER, null, "tab_not_closed");
+        page ??= await openReader(ctx, opened, lean, listingDeadline);
+        reader = page;
         const navBudget = lean ? Math.max(0.05, listingDeadline - monotonic()) : timeout;
         found = await readers.linksIn(reader, listing, pattern, navBudget, (now, landed) => keep(now, landed).some((url) => !picked.includes(url)), lean);
       } catch (error) {
         if (!quiet(error) || error instanceof ConnectionLost || (error instanceof OutcomeUnknown && page !== null && state.targetInfos.has(page.targetId))) throw error;
         failures.push(listingFailure(listing, error as BrowseError));
-        page = null;
+        if (UNCLOSED_READERS.has(error as BrowseError)) blocked = true;
+        await retire();
         continue;
       }
-      const landed = page.url || listing;
-      const provenance = linkSource(page, page.mainFrame as string, landed);
+      const landed = reader.url || listing;
+      const provenance = linkSource(reader, reader.mainFrame as string, landed);
       skipped.add(sameUrlKey(landed));
       sources.push(landed);
       for (const url of found) if (!links.includes(url)) links.push(url);
@@ -683,6 +699,18 @@ function moved(page: Page, got: Record<string, unknown>): boolean {
   return Boolean(got["url"] && page.url && got["url"] !== page.url);
 }
 
+function scrubbedOf(text: string, url: string): string {
+  return withoutUserinfo(text.split(url).join(urlWithoutCredentials(url)));
+}
+
+class NavigationUnknown extends OutcomeUnknown {
+  constructor(text: string) {
+    super("`Page.navigate`", "");
+    Object.defineProperty(this, "text", { value: text });
+    this.message = text;
+  }
+}
+
 class SilentSite extends OutcomeUnknown {
   constructor(advice: string) {
     super("`Page.navigate`", advice);
@@ -709,7 +737,9 @@ export async function goto(page: Page, url: string, timeout: number, keepPartial
     if (error instanceof NavigationRefused) throw new BrowseError(`Ardia's policy only lets the ardia command open web pages; ${url} isn't one`, null, "policy_refused");
     if (error instanceof OutcomeUnknown) {
       const advised = siteSilent(url, timeout, error);
-      throw advised instanceof OutcomeUnknown ? advised : new SilentSite(advised.text);
+      const text = scrubbedOf(advised.text, url);
+      if (advised instanceof OutcomeUnknown) throw text === advised.text ? advised : new NavigationUnknown(text);
+      throw new SilentSite(text);
     }
     throw error;
   }

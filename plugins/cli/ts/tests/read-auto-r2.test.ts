@@ -1,5 +1,5 @@
 import "./libc-loaded.ts";
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -657,4 +657,74 @@ describe("R6-9 a self-closing <template/> still hides its links", () => {
     const found = htmlLinks('<template/><a href="/inert">x</a></template><a href="/real">r</a>', "https://site.example/list");
     expect(found).toEqual(["https://site.example/real"]);
   });
+});
+
+describe("R7-1 a silent site's error never shows URL userinfo", () => {
+  test("the command-wide error for a quoted-userinfo URL is clean in text and --json", async () => {
+    const quoted = 'https://us"er:pa"ss@example.com/';
+    const made = stalledRig(
+      () => ({ result: { type: "object", value: { title: "x", text: LONG, status: 200, matched: true } } }),
+      () => () => new Promise<Record<string, unknown>>(() => {}),
+    );
+    const page = await made.ctx.state.page();
+    const error = (await pages.readIn(page, quoted, null, 0.3, {}).catch((caught: unknown) => caught)) as OutcomeUnknown;
+    expect(error).toBeInstanceOf(OutcomeUnknown);
+    const [, plainOut, plainErr] = renderPlain({}, null, error, "read");
+    const [, jsonOut] = renderPlain({ json: true }, null, error, "read");
+    for (const shown of [error.text, plainOut + plainErr, jsonOut]) {
+      expect(shown).not.toMatch(/us"er|pa"ss|us%22er|pa%22ss|us\\"er/u);
+      expect(shown).toContain("example.com");
+    }
+  }, 10000);
+});
+
+describe("R7-3 only a redirect that is actually followed skips the PDF screen", () => {
+  test("a PDF-labelled redirect at the hop limit is refused as auto_pdf", async () => {
+    const site = serve((_request, base) => new Response(null, { status: 302, headers: { location: `${base}/loop`, "content-type": "application/pdf" } }));
+    const out = await readAuto([`${site.base}/loop`], 3, {});
+    expect(out[0]?.["code"]).toBe("auto_pdf");
+    expect(site.hits.length).toBe(11);
+  });
+
+  test("a PDF-labelled redirect to a location read won't follow is refused as auto_pdf", async () => {
+    const site = serve(() => new Response(null, { status: 302, headers: { location: "ftp://files.example/doc.pdf", "content-type": "application/pdf" } }));
+    const out = await readAuto([`${site.base}/doc`], 3, {});
+    expect(out[0]?.["code"]).toBe("auto_pdf");
+  });
+});
+
+describe("R7-6 PDF extraction stays inside its absolute deadline", () => {
+  test("a deadline that passes while the PDF is written never starts the extractor", async () => {
+    const dir = scratch();
+    const marker = path.join(dir, "started");
+    const script = path.join(dir, "extract.sh");
+    fs.writeFileSync(script, `#!/bin/sh\ntouch "${marker}"\nexec sleep 5\n`, { mode: 0o700 });
+    pdftext.tools.osascript = script;
+    const write = fs.writeSync;
+    const slowWrite = spyOn(fs, "writeSync").mockImplementation(((...args: Parameters<typeof fs.writeSync>) => {
+      Bun.sleepSync(400);
+      return (write as (...given: Parameters<typeof fs.writeSync>) => number)(...args);
+    }) as typeof fs.writeSync);
+    try {
+      const error = await pdftext.textFromBytes(Buffer.from("%PDF-1.4\n"), monotonic() + 0.2).catch((caught: unknown) => caught);
+      expect((error as BrowseError).code).toBe("timeout");
+      expect((error as BrowseError).text).toContain("before its PDF text could be read");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      slowWrite.mockRestore();
+    }
+  }, 10000);
+
+  test("the browser PDF fetch is bounded while its isolated world is still being set up", async () => {
+    let hang = false;
+    const made = rig((method) => (hang && method === "Page.createIsolatedWorld" ? () => new Promise<Record<string, unknown>>(() => {}) : undefined));
+    const page = await made.ctx.state.page();
+    hang = true;
+    (page as unknown as { worlds: Map<string, unknown> }).worlds.clear();
+    const started = monotonic();
+    const error = await pdftext.pageText(page, monotonic() + 0.3).catch((caught: unknown) => caught);
+    expect(monotonic() - started).toBeLessThan(1.5);
+    expect((error as BrowseError).code).toBe("timeout");
+  }, 10000);
 });

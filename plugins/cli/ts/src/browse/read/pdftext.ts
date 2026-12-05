@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pyStrip } from "../../pylib/str.ts";
-import { untilCancelled } from "../cdp/cancel.ts";
+import { currentSignal, later, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { PDFTEXT_FETCH, PDFTEXT_JXA } from "../js/index.ts";
 import { flag } from "../metrics.ts";
@@ -82,9 +82,31 @@ function timeLeft(deadline: number | null): number {
   return Math.min(EXTRACT_TIMEOUT, left);
 }
 
+class DeadlineReached extends Error {}
+
+async function beforeDeadline<T>(deadline: number | null, work: () => Promise<T>): Promise<T> {
+  if (deadline === null) return work();
+  const left = timeLeft(deadline);
+  const outer = currentSignal();
+  const stop = new AbortController();
+  const forward = () => stop.abort();
+  outer?.addEventListener("abort", forward, { once: true });
+  if (outer?.aborted) stop.abort();
+  const cancelTimer = later(left * 1000, () => stop.abort(new DeadlineReached()));
+  try {
+    return await untilCancelled(withSignal(stop.signal, work), stop.signal);
+  } catch (error) {
+    if (stop.signal.reason instanceof DeadlineReached && !outer?.aborted) throw new BrowseError("the page's time ran out while its PDF was fetched", null, "timeout");
+    throw error;
+  } finally {
+    cancelTimer();
+    outer?.removeEventListener("abort", forward);
+  }
+}
+
 export async function textFromBytes(data: Uint8Array, deadline: number | null = null): Promise<string> {
   if (!startsPdf(data)) throw new BrowseError("the document said it was a PDF but isn't one", null, "pdf_unreadable");
-  const allowed = timeLeft(deadline);
+  timeLeft(deadline);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-pdf-"));
   let status: number;
   let stdout: string;
@@ -96,6 +118,7 @@ export async function textFromBytes(data: Uint8Array, deadline: number | null = 
     } finally {
       fs.closeSync(fd);
     }
+    const allowed = timeLeft(deadline);
     const child = run(file);
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -127,7 +150,7 @@ export async function textFromBytes(data: Uint8Array, deadline: number | null = 
 }
 
 export async function pageText(page: Page, deadline: number | null = null): Promise<string> {
-  const got = record(await page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: timeLeft(deadline) }));
+  const got = record(await beforeDeadline(deadline, () => page.call(PDFTEXT_FETCH, [MAX_BYTES], { frame: page.mainFrame, read: true, timeout: timeLeft(deadline) })));
   if (got["error"]) throw new BrowseError(`couldn't fetch the PDF to read it: ${got["error"]}`, null, "pdf_unreadable");
   flag("read_pdf", true);
   return textFromBytes(Buffer.from(String(got["data"] ?? ""), "base64"), deadline);

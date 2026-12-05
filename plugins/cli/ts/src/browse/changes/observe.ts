@@ -29,7 +29,7 @@ import { background, knownCollector } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
-import { markShown, remember, storeView, titleOf, view, viewFrame } from "./views.ts";
+import { markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf } from "./views.ts";
 
 async function collect(state: State, page: Page): Promise<Node[]> {
   const snapshots = Refs.snapshots;
@@ -1126,6 +1126,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
   const state = ctx.state;
   let nodes: Node[];
   let after: View;
+  let report: Report;
   try {
     await page.refreshFrames();
     const frame = viewFrame(state, page);
@@ -1135,25 +1136,31 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
     if ((await page.settledFrames()) === null) return null;
-    sameIdentity(page, nodes);
-    if (viewFrame(state, page) !== frame || page.url !== url || page.loader(frame) !== loader) return null;
-    after = storeView(state, page, nodes, title);
+    const unchanged = () => {
+      sameIdentity(page, nodes);
+      if (viewFrame(state, page) !== frame || page.url !== url || page.loader(frame) !== loader) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
+    };
+    unchanged();
+    after = viewOf(state, page, nodes, title);
+    report = diff(null, after);
+    if (foldsArrivalChrome(priorView, after.url, after.loader)) {
+      const { chromePrefix, chromeSuffix } = foldSameOriginChrome(priorView, report.added, after.url);
+      if (chromePrefix > 0) report.chromePrefix = chromePrefix;
+      if (chromeSuffix > 0) report.chromeSuffix = chromeSuffix;
+    }
+    report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
+    markBack(state, report);
+    await addText(ctx, page, nodes, report, null, unchanged);
+    unchanged();
+    state.views.set(page.targetId, after);
     adoptRefs(state, page, nodes);
     const batch = batches.get(state);
-    if (batch !== undefined) batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
+    if (batch !== undefined) batch.current = { page, view: after, frame, loader, navigations: page.navigations };
+    noteShownRows(state, report, after);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return null;
   }
-  const report = diff(null, after);
-  if (foldsArrivalChrome(priorView, after.url, after.loader)) {
-    const { chromePrefix, chromeSuffix } = foldSameOriginChrome(priorView, report.added, after.url);
-    if (chromePrefix > 0) report.chromePrefix = chromePrefix;
-    if (chromeSuffix > 0) report.chromeSuffix = chromeSuffix;
-  }
-  report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
-  markShown(state, report, after);
-  await addText(ctx, page, nodes, report, null);
   flag("open_report", true);
   return report;
 }
@@ -1181,7 +1188,9 @@ function arrivalNotes(state: State, before: View | null, after: View): string | 
   return observeHooks.arrivalNotes(state, before, after);
 }
 
-async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, before: View | null): Promise<void> {
+const ARRIVAL_MOVED = "The page changed document while its arrival was being read, so nothing from it was kept";
+
+async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, before: View | null, unchanged: () => void = () => {}): Promise<void> {
   if (ctx.options["no_text"] || report.document === "unknown") return;
   const frame = viewFrame(ctx.state, page);
   let anchors: Node[];
@@ -1198,7 +1207,7 @@ async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, befo
   for (const node of walk(nodes)) if (node.ref && node.backend !== null) refs.set(JSON.stringify([node.frame, node.backend]), node.ref);
   let text: TextBlock | null;
   try {
-    text = await pageText(ctx.state, page, frame, budget, anchors, refs);
+    text = await pageText(ctx.state, page, frame, budget, anchors, refs, false, unchanged);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return;
@@ -1234,16 +1243,18 @@ async function resolveAnchors(page: Page, anchors: readonly Node[]): Promise<Ele
   return results.filter((element): element is Element => element !== null);
 }
 
-async function pageText(state: State, page: Page, frame: string, budget: number, anchors: readonly Node[], refs: Map<string, string>, nested = false): Promise<TextBlock | null> {
+async function pageText(state: State, page: Page, frame: string, budget: number, anchors: readonly Node[], refs: Map<string, string>, nested = false, unchanged: () => void = () => {}): Promise<TextBlock | null> {
   const elements = await resolveAnchors(page, anchors);
   if (anchors.length > 0 && elements.length === 0) return null;
   const found = dict(await page.call(CHANGES_TEXT_JS, [budget, ...elements], { frame, read: true }));
+  unchanged();
   if (!found["text"]) return null;
   const kinds = Array.isArray(found["kinds"]) ? (found["kinds"] as unknown[]) : [];
   const names = Array.isArray(found["names"]) ? (found["names"] as unknown[]) : [];
   let marked: Element[] = [];
   if (kinds.length > 0) {
     const ids = await backendsOf(page, frame, "ardiaBrowseTextEls", MAX_TEXT_MARKS);
+    unchanged();
     const usable = ids.indexOf(0);
     marked = (usable < 0 ? ids : ids.slice(0, usable)).map((id) => new Element(frame, "", id, "text"));
   }
@@ -1280,8 +1291,9 @@ async function pageText(state: State, page: Page, frame: string, budget: number,
   let left = budget - lines.reduce((total, line) => total + pyLen(line) + 1, 0);
   for (const [at, index] of nested ? [] : [...framesAt].reverse()) {
     const child = await frameOf(page, marked[index] as Element);
+    unchanged();
     if (child === null || left < MIN_FRAME_TEXT) continue;
-    const sub = await pageText(state, page, child, left, [], refs, true);
+    const sub = await pageText(state, page, child, left, [], refs, true, unchanged);
     if (sub) {
       lines.splice(at, 0, ...sub.lines);
       for (const ref of sub.refs) inline.add(ref);

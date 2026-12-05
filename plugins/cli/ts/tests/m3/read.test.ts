@@ -700,6 +700,42 @@ describe("ReadingTabs", () => {
     }
   });
 
+  test("test_a_detached_listing_reader_is_closed_before_its_replacement_opens", async () => {
+    const run = scene();
+    const { log } = logged(run);
+    const previous = pages.readers.linksIn;
+    pages.readers.linksIn = async (page, listing) => {
+      if (listing.endsWith("/a")) (page as unknown as { sessionId: string | null }).sessionId = null;
+      return ["http://s/p/1"];
+    };
+    try {
+      const [, , , failures] = await pages.collectLinksFrom(run.ctx, ["http://s/a", "http://s/b"], "/p/", 5);
+      expect(failures).toEqual([]);
+      expect(log.indexOf("close:R1")).toBeGreaterThanOrEqual(0);
+      expect(log.indexOf("close:R1")).toBeLessThan(log.indexOf("create:R2"));
+    } finally {
+      pages.readers.linksIn = previous;
+      run.restore();
+    }
+  });
+
+  test("test_a_listing_reader_whose_close_is_unconfirmed_stops_new_readers", async () => {
+    const run = scene();
+    run.refuseAttach.add("R1");
+    const { attempts } = logged(run, new Set(["R1"]));
+    const previous = pages.readers.linksIn;
+    pages.readers.linksIn = async () => ["http://s/p/1"];
+    try {
+      const [, , , failures] = await pages.collectLinksFrom(run.ctx, ["http://s/a", "http://s/b"], "/p/", 5);
+      expect(failures.map((failure) => failure.url)).toEqual(["http://s/a", "http://s/b"]);
+      expect(run.created).toEqual(["R1"]);
+      expect(attempts.get("R1") ?? 0).toBeGreaterThanOrEqual(2);
+    } finally {
+      pages.readers.linksIn = previous;
+      run.restore();
+    }
+  }, 20000);
+
   test("test_a_lost_connection_still_fails_the_whole_read", async () => {
     const run = scene();
     pages.readers.readIn = async () => {

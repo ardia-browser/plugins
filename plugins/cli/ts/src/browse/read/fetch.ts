@@ -87,8 +87,16 @@ function kindOf(headers: Headers): string {
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
-function followed(status: number, headers: Headers): boolean {
-  return REDIRECT_STATUSES.has(status) && Boolean(headers.get("location"));
+function nextHop(from: string, hop: number, status: number, headers: Headers): string | null {
+  const location = headers.get("location");
+  if (!REDIRECT_STATUSES.has(status) || !location || hop >= REDIRECTS) return null;
+  try {
+    const joined = urljoin(from, locationText(location));
+    if (!WEB_SCHEMES.has(urlsplit(joined).scheme.toLowerCase())) return null;
+    return requestUrl(joined);
+  } catch {
+    return null;
+  }
 }
 
 function pdfType(headers: Headers): boolean {
@@ -230,6 +238,8 @@ export async function fetchUrl(
       let target = requested;
       let landed = url;
       for (let hop = 0; ; hop += 1) {
+        const from = target;
+        const onward = (status: number, headers: Headers): string | null => nextHop(from, hop, status, headers);
         const pinned = guard === null ? null : await untilCancelled(raceSignal(guard.check(target), controller.signal));
         if (guard !== null && pinned === null) throw new UnsafeAddress(target);
         response = await untilCancelled(
@@ -240,7 +250,7 @@ export async function fetchUrl(
                 ca,
                 maxBytes: MAX_BODY + 1,
                 connectMs: Math.max(1, timeout * 1000),
-                ...(speculative ? { responseMs: Math.max(1, timeout * 1000), screen: (status: number, headers: Headers) => (!followed(status, headers) && pdfType(headers) ? new AutoPdf(url) : null) } : {}),
+                ...(speculative ? { responseMs: Math.max(1, timeout * 1000), screen: (status: number, headers: Headers) => (onward(status, headers) === null && pdfType(headers) ? new AutoPdf(url) : null) } : {}),
               })
             : fetch(target, {
                 headers: { Accept: accept, "User-Agent": USER_AGENT },
@@ -249,22 +259,14 @@ export async function fetchUrl(
                 ...(ca ? { tls: { ca } } : {}),
               } as RequestInit),
         );
-        const location = response.headers.get("location");
-        if (!REDIRECT_STATUSES.has(response.status) || !location || hop >= REDIRECTS) break;
-        let next: string;
-        try {
-          const joined = urljoin(target, locationText(location));
-          if (!WEB_SCHEMES.has(urlsplit(joined).scheme.toLowerCase())) break;
-          next = requestUrl(joined);
-        } catch {
-          break;
-        }
+        const next = onward(response.status, response.headers);
+        if (next === null) break;
         response.body?.cancel().catch(() => {});
         target = next;
         landed = next;
         arm();
       }
-      if (speculative && !followed(response.status, response.headers) && pdfType(response.headers)) {
+      if (speculative && pdfType(response.headers)) {
         response.body?.cancel().catch(() => {});
         throw new AutoPdf(url);
       }

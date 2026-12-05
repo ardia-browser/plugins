@@ -1263,7 +1263,7 @@ describe("R-C arrival never stores old rows under a document that committed whil
     });
   }
 
-  function childFrameRig(commit: "cached" | "invalidated" | "session" | "none") {
+  function childFrameRig(commit: "cached" | "invalidated" | "session" | "text-session" | "none") {
     let page: Page | null = null;
     let childLoader = "child-old";
     let titleReads = 0;
@@ -1291,10 +1291,14 @@ describe("R-C arrival never stores old rows under a document that committed whil
       if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
       if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
         const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
+        if (declaration.includes("(budget, ...anchors) =>") && commit === "text-session") {
+          page!.sessionId = "SESSION-SWAPPED";
+          return { result: { value: { text: "Pay now on the new page", kinds: [], names: [], more: false, where: "" } } };
+        }
         if (declaration.includes("=> document.title")) {
           titleReads += 1;
           if (commit === "session") page!.sessionId = "SESSION-SWAPPED";
-          else if (commit !== "none") {
+          else if (commit === "cached" || commit === "invalidated") {
             childLoader = "child-new";
             if (commit === "cached") {
               const current = page!.frames.get("child")!;
@@ -1318,6 +1322,22 @@ describe("R-C arrival never stores old rows under a document that committed whil
       },
     };
   }
+
+  test("a session swap while the arrival text is read publishes no view, no refs, no batch state and no report", async () => {
+    const { ctx, bind } = childFrameRig("text-session");
+    const page = await bind();
+    const batch = observeModule.beginBatch(ctx.state);
+    try {
+      const report = await arrival(ctx, page, "about:blank", null);
+      expect(page.session).toBe("SESSION-SWAPPED");
+      expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+      expect([...ctx.state.refs.values()]).toEqual([]);
+      expect(batch.current).toBeNull();
+      expect(report).toBeNull();
+    } finally {
+      await observeModule.endBatch(ctx.state, batch);
+    }
+  });
 
   test("a top-level session swap during the title lookup, with every loader unchanged, leaves no saved view, no report and no refs", async () => {
     const { ctx, titleReads, bind } = childFrameRig("session");
@@ -1439,6 +1459,31 @@ describe("R5-1 collectLinks checks the source document against a settled frame t
       },
     };
   }
+
+  test("a picked frame that vanishes while the links are being read fails with page_navigated, and one gone before the read keeps frame_gone", async () => {
+    const { ctx, bind } = linkRig("stay");
+    const page = await bind();
+    await page.refreshFrames(true);
+    page.frames.set("picked", { id: "picked", url: "https://public.example/embed", loader: "LF", parent: "main", name: "", origin: "https://public.example" });
+    ctx.state.frames.set(page.targetId, "picked");
+    const settled = spyOn(page, "settledFrames").mockImplementation(async () => page.frames);
+    const call = spyOn(page, "call").mockImplementation(async () => {
+      page.frames.delete("picked");
+      throw new BrowseError("That frame is gone. Run `ardia browse frame main` or snapshot again", null, "frame_gone");
+    });
+    try {
+      const during = await collectLinks(ctx, "*").catch((caught: unknown) => caught);
+      expect(during).toBeInstanceOf(BrowseError);
+      expect((during as BrowseError).code).toBe("page_navigated");
+      const before = await collectLinks(ctx, "*").catch((caught: unknown) => caught);
+      expect(before).toBeInstanceOf(BrowseError);
+      expect((before as BrowseError).code).toBe("frame_gone");
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally {
+      call.mockRestore();
+      settled.mockRestore();
+    }
+  });
 
   test("a frame picked with `frame` that is gone after the read fails with page_navigated, not frame_gone", async () => {
     const { ctx, bind } = linkRig("drop-frame");
