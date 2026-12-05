@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import { PyException, reprText } from "../../pylib/str.ts";
 import { shield } from "../cdp/cancel.ts";
-import { BrowseError, CdpError } from "../daemon-errors.ts";
+import { BrowseError, CdpError, Gated } from "../daemon-errors.ts";
 import { REACT_HOOK } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { controlSocket, socketProblem } from "../state/apptabs.ts";
-import type { Page } from "../state/page.ts";
+import type { Page, SendOptions } from "../state/page.ts";
 import type { State } from "../state/state.ts";
 import type { Ctx } from "./ctx.ts";
 import { startConsole } from "../capture/console.ts";
@@ -37,21 +37,36 @@ export type LeanModeResult = { mode: "engine" | "unsupported"; active: boolean }
 export const LEAN_UNSUPPORTED =
   "this browser has no engine filter for lean mode, and blocking image, font and media URLs by name would also block the page's own fetches, so nothing is blocked";
 
-export async function setLeanMode(state: State, page: Page, enabled: boolean): Promise<LeanModeResult> {
+const leanlessBrowsers = new WeakSet<object>();
+
+export function leanRefused(error: unknown): boolean {
+  return (error instanceof CdpError && error.cdpCode === -32601) || error instanceof Gated;
+}
+
+export async function sendLeanMode(state: State, page: Page, enabled: boolean, call: SendOptions = {}, policyRefusalFails = false): Promise<boolean | null> {
+  const browser = state.browser;
   const sock = controlSocket(state);
-  if (sock !== null && socketProblem(sock) === null) {
-    try {
-      const reply = await page.send("Ardia.setLeanMode", { enabled });
-      const active = typeof reply["enabled"] === "boolean" ? reply["enabled"] : enabled;
-      if (enabled) {
-        page.overrides.set("Ardia.setLeanMode", { enabled: true });
-        flag("lean_mode", true);
-      } else page.overrides.delete("Ardia.setLeanMode");
-      syncLeanLease(state);
-      return { mode: "engine", active };
-    } catch (error) {
-      if (!(error instanceof CdpError) || error.cdpCode !== -32601) throw error;
-    }
+  if (sock === null || socketProblem(sock) !== null) return null;
+  if (browser !== null && leanlessBrowsers.has(browser)) return null;
+  try {
+    const reply = await page.send("Ardia.setLeanMode", { enabled }, call);
+    return typeof reply["enabled"] === "boolean" ? reply["enabled"] : enabled;
+  } catch (error) {
+    if (!leanRefused(error) || (policyRefusalFails && error instanceof Gated)) throw error;
+    if (browser !== null && !(error instanceof Gated)) leanlessBrowsers.add(browser);
+    return null;
+  }
+}
+
+export async function setLeanMode(state: State, page: Page, enabled: boolean, policyRefusalFails = false): Promise<LeanModeResult> {
+  const active = await sendLeanMode(state, page, enabled, {}, policyRefusalFails);
+  if (active !== null) {
+    if (enabled) {
+      page.overrides.set("Ardia.setLeanMode", { enabled: true });
+      flag("lean_mode", true);
+    } else page.overrides.delete("Ardia.setLeanMode");
+    syncLeanLease(state);
+    return { mode: "engine", active };
   }
   page.overrides.delete("Ardia.setLeanMode");
   syncLeanLease(state);
@@ -118,7 +133,10 @@ async function holdInstantMotion(state: State, page: Page): Promise<MotionResult
     try {
       await shield(() => applyMotionRate(state, page));
     } catch {
-      page.overrides.set("Animation.setPlaybackRate", params);
+      if (!wasInstant) {
+        page.overrides.set("Animation.setPlaybackRate", params);
+        state.registry.motionClaim(page.targetId, "hold");
+      }
     }
     syncMotionLease(state);
     throw error;

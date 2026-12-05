@@ -1209,8 +1209,9 @@ can be the last line: it ends the session once every other line ran and succeede
 session stays); anywhere else the error points at `tab close`. For a loop the page has to run itself, `eval`
 takes JavaScript (`eval --stdin` from a heredoc) and runs it in the page's main world.
 
-A line whose ref went stale because an earlier line redrew the page runs again on the new element when the stale-ref
-check can follow it, and its answer starts with `↻ @e14→@e352` (`--json`: `healed`); a line follows up to four such
+A read-only line (any command outside `MUTATING` in `ts/src/browse/daemon/names.ts` and `SIDE_EFFECTS` in
+`ts/src/browse/act/retry.ts`: `get`, `is`, `read`, `screenshot`, `wait`, …) whose ref went stale because an earlier line
+redrew the page runs again on the new element when the stale-ref check can follow it, and its answer starts with `↻ @e14→@e352` (`--json`: `healed`); a line follows up to four such
 redraws. It follows only when the old ref was the only one with its role and name in its snapshot and the new one is
 still the only one, in the same frame, the same dialog instance (the same dialog element, not one that closed and
 another with the same name opened) and the same named containers (`sameScope` in `ts/src/browse/state/refs.ts`), so a
@@ -1218,7 +1219,11 @@ another with the same name opened) and the same named containers (`sameScope` in
 another command hands out (`form`, `find`) or renames keeps that verified uniqueness and scope only while its role, name
 and document stay the same (a name cleared to empty counts as a change); otherwise it starts unverified and is never
 followed. When a single command's error names a successor (`is now @e352`) that fails those checks, the batch line fails and
-says `→ not followed for you: …; on the page now: …` (telemetry `batch_ref_not_followed`). The rebinding replaces the ref only at the
+says `→ not followed for you: …; on the page now: …` (telemetry `batch_ref_not_followed`). An action line (`click`,
+`fill`, `type`, `select`, `check`, `press`, `drag`, `upload`, `hover`, …) is never replayed on a redrawn element, however
+well it matches, since a lookalike may be a different control: it fails as a stale ref with `--json` `matches` naming the
+new ref and `→ not followed for you: an action isn't replayed on a redrawn element for you…`, the same in `script`. The
+same-site reload follow is for `get` and `is` only. The rebinding replaces the ref only at the
 command's selector, read as the command's own parser reads it: the last `-s`/`--selector` value when there is one
 (`scroll down 300 -s @e14`, `click -s '#a' -s @e14`), else its selector arguments (`click`'s first, `drag`'s two, `get
 text`'s second), skipping the values of every flag that takes one (`--delay`, `-b`/`--baseline`, …: `VALUE_FLAGS_TAKEN` and
@@ -3376,7 +3381,7 @@ Its page core (slice D3: `browse/state/page.ts`, `state.ts`, `refs.ts`, `apptabs
 - A ref resolves only to the backend node it was issued for. Python follows a ref whose page reloaded the same address,
   or whose element was redrawn, to the one node with the same role and name; TypeScript fails single CLI commands as a stale ref, with
   the same `stale_ref` code, exit status and wording (naming the likely successor's ref), so a standalone command never acts on a
-  node it wasn't given. `batch` and `script` retry automatically when a redrawn ref has a unique same-scope successor (`↻ @old→@new`, setting `followed_redrawn_ref` in scripts and `batch_ref_healed` in batches).
+  node it wasn't given. `batch` and `script` retry read-only commands automatically when a redrawn ref has a unique same-scope successor (`↻ @old→@new`, setting `followed_redrawn_ref` in scripts and `batch_ref_healed` in batches); an action fails as a stale ref naming that successor instead of being replayed on it.
 - A page call is bound to the document and frame its isolated world was made for. Each world gets a handle (one more
   `Runtime.evaluate` of `globalThis`, kept as its remote object id), and every call is `Runtime.callFunctionOn` on that
   handle rather than on a numeric execution context id, which Chromium can reuse in another process. Right after the

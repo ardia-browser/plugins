@@ -24,7 +24,8 @@ import type { Report } from "../changes/report.ts";
 import { parseRef, type Ref } from "../state/refs.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
 import { openDialog } from "../changes/dialogs.ts";
-import { mayRetry, noteReadRetry } from "../act/retry.ts";
+import { mayRetry, noteReadRetry, SIDE_EFFECTS } from "../act/retry.ts";
+import { MUTATING } from "../daemon/names.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta } from "./read-page.ts";
@@ -250,6 +251,24 @@ type Outcome = { command: unknown; success: boolean; result: unknown; error: str
 
 const MAX_HEALS = 4;
 const NOT_FOLLOWED = "it wasn't the only one with its role and name, or the new one is in another frame, dialog or container, so check it before using it";
+export const ACTION_NOT_FOLLOWED = "an action isn't replayed on a redrawn element for you, since a lookalike may be a different control; check it's the one you meant and run the action again with the new ref";
+const actionsNotFollowed = new WeakSet<StaleRef>();
+
+export function followsRedrawnRefs(command: readonly string[]): boolean {
+  const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
+  return !MUTATING.has(name) && !SIDE_EFFECTS.has(name);
+}
+
+export function refuseRedrawnAction(command: readonly string[], error: unknown): void {
+  if (!(error instanceof StaleRef) || error.successor === null || followsRedrawnRefs(command)) return;
+  error.matches = [error.successor];
+  error.successor = null;
+  actionsNotFollowed.add(error);
+}
+
+export function actionNotFollowed(error: unknown): boolean {
+  return error instanceof StaleRef && actionsNotFollowed.has(error);
+}
 const SELECTOR_PREFIX = "--selector=";
 const SELECTOR_FLAGS = new Set(["-s", "--selector"]);
 const WITHIN_PREFIX = "--within=";
@@ -434,11 +453,12 @@ function staleMatches(state: State, error: StaleRef): string {
     return ref === undefined ? `[ref=${id}]` : `${ref.role}${ref.name ? ` "${ref.name}"` : ""} [ref=${id}]`;
   });
   if (error.ambiguous) return `→ ${listed.length} match it now, so nothing was picked: ${listed.join(", ")}`;
+  if (actionsNotFollowed.has(error)) return `→ not followed for you: ${ACTION_NOT_FOLLOWED}; on the page now: ${listed.join(", ")}`;
   if (error.text.includes(" is now @")) return `→ not followed for you: ${NOT_FOLLOWED}; on the page now: ${listed.join(", ")}`;
   return `→ on the page now: ${listed.join(", ")}`;
 }
 
-const NAV_HEAL_COMMANDS = new Set(["hover", "focus", "scrollintoview", "get", "is"]);
+const NAV_HEAL_COMMANDS = new Set(["get", "is"]);
 const NAV_HEAL_RISKY = /\b(delete|remove|erase|destroy|pay|payment|buy|purchase|order|checkout|check out|place|confirm|submit|send|transfer|subscribe|unsubscribe|cancel|sign out|log ?out|book|donate|publish|post|reset|refund|withdraw)\b/iu;
 
 export type NavOrigins = Map<string, Set<string>>;
@@ -949,6 +969,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
             [result, error] = await runOne(ctx, command, entry.lineOptions);
           }
           const heals: string[] = [];
+          refuseRedrawnAction(command, error);
           while (error instanceof StaleRef && error.successor !== null && heals.length < MAX_HEALS) {
             const swapped = rebound(command, error.staleRef, error.successor);
             if (swapped === null) break;
@@ -1127,6 +1148,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       [result, error] = await runOne(ctx, command, lineOptions);
     }
     const heals: string[] = [];
+    refuseRedrawnAction(command, error);
     while (error instanceof StaleRef && error.successor !== null && heals.length < MAX_HEALS) {
       const swapped = rebound(command, error.staleRef, error.successor);
       if (swapped === null) break;

@@ -14,7 +14,40 @@ import { begin, clean as cleanMetrics } from "../src/browse/metrics.ts";
 import { pluginVerdict } from "../src/browse/plugin-grammar.ts";
 import { targetScope } from "../src/browse/state/state.ts";
 import { cleanMetrics as cleanTelemetryMetrics, isMetricFlag } from "../src/command-metrics.ts";
-import { cleanup, rig } from "./m3/capture-helpers.ts";
+import { browseDir, closeFd, takeLock } from "../src/browse/paths.ts";
+import { State } from "../src/browse/state/state.ts";
+import { cleanup, cleanups, rig, scratchDir } from "./m3/capture-helpers.ts";
+import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
+
+type MotionFaults = { media: boolean; rate: boolean; normalRate: boolean };
+
+function motionSessions(): { a: State; b: State; faults: MotionFaults; ratesOf: (state: State) => number[] } {
+  const fd = browseDir(scratchDir());
+  const locks = [takeLock("a.lock", fd), takeLock("b.lock", fd)];
+  cleanups.push(() => {
+    for (const lock of locks) if (lock !== null) closeFd(lock);
+    closeFd(fd);
+  });
+  const faults: MotionFaults = { media: false, rate: false, normalRate: false };
+  const make = (key: string): State => {
+    const plain = stateWith(new FakeBrowser((method, params) => {
+      if (method === "Emulation.setEmulatedMedia" && faults.media) return new CdpError("Emulation.setEmulatedMedia", "media refused");
+      const normal = params["playbackRate"] === 1;
+      if (method === "Animation.setPlaybackRate" && (faults.rate || (faults.normalRate && normal))) return new CdpError("Animation.setPlaybackRate", "rate refused");
+      return {};
+    }));
+    const state = new State({ session: key, key, browseFd: fd, noAutoDialog: false, pinTab: false }, () => Promise.reject(new Error("unused")));
+    state.browser = plain.browser;
+    state.instance = plain.instance;
+    state.endpoint = plain.endpoint;
+    state.targetInfos = plain.targetInfos;
+    state.current = "TARGET";
+    state.hadTab = true;
+    return state;
+  };
+  const ratesOf = (state: State) => (state.browser as unknown as FakeBrowser).sent.filter((entry) => entry.method === "Animation.setPlaybackRate").map((entry) => Number(entry.params["playbackRate"]));
+  return { a: make("a"), b: make("b"), faults, ratesOf };
+}
 
 function attachControlSocketDir(state: { endpoint: unknown }, dir: string): void {
   Object.defineProperty(state, "dataDir", { value: dir, configurable: true });
@@ -184,6 +217,42 @@ describe("lean mode and instant motion", () => {
 
       await expect(cmdSet(ctx, ["motion", "bogus"])).rejects.toBeInstanceOf(Usage);
       await expect(cmdSet(ctx, ["lean", "bogus"])).rejects.toBeInstanceOf(Usage);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("instant motion keeps its shared claim in step with the override when a rollback or a reconnect replay fails", async () => {
+    try {
+      const { a, b, faults, ratesOf } = motionSessions();
+      const pageA = await a.page("TARGET");
+      const pageB = await b.page("TARGET");
+
+      faults.media = true;
+      faults.normalRate = true;
+      await expect(setInstantMotion(a, pageA, true)).rejects.toBeInstanceOf(BrowseError);
+      expect(ratesOf(a)).toEqual([INSTANT_MOTION_RATE, 1]);
+      expect(pageA.overrides.has("Animation.setPlaybackRate")).toBe(true);
+      expect(a.leases.has("motion")).toBe(true);
+      expect(b.registry.motionClaim("TARGET", "peek")).toBe(1);
+      faults.media = false;
+      faults.normalRate = false;
+      expect(await setInstantMotion(a, pageA, false)).toEqual({ active: false });
+      expect(ratesOf(a).at(-1)).toBe(1);
+      expect(b.registry.motionClaim("TARGET", "peek")).toBe(0);
+
+      await setInstantMotion(a, pageA, true);
+      expect(b.registry.motionClaim("TARGET", "peek")).toBe(1);
+      faults.rate = true;
+      pageA.needsRestore = true;
+      await pageA.restoreSetup().catch(() => undefined);
+      faults.rate = false;
+      expect(pageA.overrides.has("Animation.setPlaybackRate")).toBe(false);
+      expect(a.leases.has("motion")).toBe(false);
+      expect(b.registry.motionClaim("TARGET", "peek")).toBe(0);
+      await setInstantMotion(b, pageB, true);
+      expect(await setInstantMotion(b, pageB, false)).toEqual({ active: false });
+      expect(ratesOf(b)).toEqual([INSTANT_MOTION_RATE, 1]);
     } finally {
       cleanup();
     }

@@ -11,7 +11,7 @@ import { Ctx } from "../commands/ctx.ts";
 import { canonical, dispatch, OWNERS, register, SKIPPED } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
-import { rebound } from "../commands/batch.ts";
+import { ACTION_NOT_FOLLOWED, actionNotFollowed, followsRedrawnRefs, rebound, refuseRedrawnAction } from "../commands/batch.ts";
 import { MUTATING } from "../daemon/names.ts";
 import { safeCode } from "../codes.ts";
 import { Result } from "../daemon/render.ts";
@@ -282,11 +282,12 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
   try {
     for (;;) {
       const willHeal = (err: StaleRef): boolean =>
-        heals.length < SCRIPT_MAX_HEALS && err.successor !== null && err.successor !== err.staleRef && rebound(current, err.staleRef, err.successor) !== null;
+        followsRedrawnRefs(current) && heals.length < SCRIPT_MAX_HEALS && err.successor !== null && err.successor !== err.staleRef && rebound(current, err.staleRef, err.successor) !== null;
       const sub = new Ctx(ctx.state, { ...options, will_heal_stale_ref: willHeal }, ctx.cwd, ctx.env, null, name);
       if (target !== null) sub.boundTarget = target;
       ran = await withTarget(target, () => runOne(sub, current));
       const err = ran[1];
+      refuseRedrawnAction(current, err);
       if (!(err instanceof StaleRef) || err.successor === null || err.successor === err.staleRef || heals.length >= SCRIPT_MAX_HEALS) break;
       const swapped = rebound(current, err.staleRef, err.successor);
       if (swapped === null) break;
@@ -303,7 +304,8 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
   if (error instanceof OutcomeUnknown || error instanceof ConnectionLost) throw error;
   if (error !== null) {
     const prefix = heals.length > 0 ? `${heals.join("\n")}\n` : "";
-    return { ok: false, error: `${prefix}${error.text}`, code: error.code ?? null };
+    const refusal = actionNotFollowed(error) ? `\n→ not followed for you: ${ACTION_NOT_FOLLOWED}` : "";
+    return { ok: false, error: `${prefix}${error.text}${refusal}`, code: error.code ?? null };
   }
   const done = result as Result;
   const outcomes = Array.isArray(done.batch) ? (done.batch as Record<string, unknown>[]) : [];

@@ -280,6 +280,12 @@ export function unchanged(before: Uint8Array, after: Uint8Array, fmt: string, pe
   return result.diffPixels !== null && (result.diffPercent ?? 100) <= percent;
 }
 
+function refuseByteThreshold(fmt: string, threshold: unknown): void {
+  if (threshold === undefined || threshold === null || fmt === "png") return;
+  if (thresholdOf(threshold) === 0) return;
+  throw new Usage(`--threshold counts changed PNG pixels; a ${fmt} screenshot compares exact bytes, so drop --threshold (or give --threshold 0) or use --screenshot-format png`);
+}
+
 export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(
     argv,
@@ -329,6 +335,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
     if (marks && requested !== "png") throw new BrowseError(`--marks draws on a PNG; drop --screenshot-format ${requested}`);
   }
   const fmt = screenshotFormat(explicitFmt, fallbackFmt, target);
+  refuseByteThreshold(fmt, options["threshold"]);
   if (annotate && fmt !== "png") throw new BrowseError(`--annotate draws on a PNG; drop --screenshot-format ${fmt}`);
   const scale = parseScale(options["scale"]);
   const region = parseRegion(options["region"]);

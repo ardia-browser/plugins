@@ -4,6 +4,7 @@ import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { imageSize } from "../src/browse/media/marks.ts";
 import { cmdSnapshot } from "../src/browse/commands/snapshot.ts";
 import { fitWithNotice, isBare } from "../src/browse/snapshot/budget.ts";
+import { itemRuns, type Row } from "../src/browse/changes/report.ts";
 import { foldLines } from "../src/browse/snapshot/fold.ts";
 import { lastSeen, newIndexes, rememberSeen } from "../src/browse/snapshot/fresh.ts";
 import { line as renderLine } from "../src/browse/snapshot/render.ts";
@@ -154,6 +155,27 @@ describe("WebP screenshots and imageSize parsing", () => {
     await expect(cmdScreenshot(ctx, ["--annotate", "--screenshot-format", "webp"])).rejects.toThrow("--annotate draws on a PNG; drop --screenshot-format webp");
     await expect(cmdScreenshot(ctx, ["--marks", "--screenshot-format", "webp"])).rejects.toThrow("--marks draws on a PNG; drop --screenshot-format webp");
     await expect(cmdScreenshot(ctx, ["--with-snapshot", "--screenshot-format", "webp"])).rejects.toThrow("screenshot --with-snapshot pairs the whole viewport");
+  });
+
+  test("--if-changed refuses a nonzero --threshold for WebP and JPEG before capturing, and still compares their exact bytes", async () => {
+    const vp8 = makeVp8Webp(640, 360);
+    const { browser, ctx } = rig((method) => {
+      if (method === "Page.captureScreenshot") return { data: Buffer.from(vp8).toString("base64") };
+      return undefined;
+    });
+    const captures = () => browser.sent.filter((entry) => entry.method === "Page.captureScreenshot").length;
+
+    await expect(cmdScreenshot(ctx, ["--if-changed", "--threshold", "2", "--screenshot-format", "webp"])).rejects.toThrow(
+      "--threshold counts changed PNG pixels; a webp screenshot compares exact bytes, so drop --threshold (or give --threshold 0) or use --screenshot-format png",
+    );
+    await expect(cmdScreenshot(ctx, ["shot.jpg", "--if-changed", "--threshold", "1%", "--screenshot-format", "jpeg"])).rejects.toThrow("a jpeg screenshot compares exact bytes");
+    await expect(cmdScreenshot(ctx, ["--scale", "0.5", "--if-changed", "--threshold", "3", "--screenshot-format", "webp"])).rejects.toThrow("a webp screenshot compares exact bytes");
+    expect(captures()).toBe(0);
+
+    await cmdScreenshot(ctx, ["first.webp", "--if-changed", "--threshold", "0", "--screenshot-format", "webp"]);
+    const again = await cmdScreenshot(ctx, ["second.webp", "--if-changed", "--screenshot-format", "webp"]);
+    expect(again.data).toEqual({ path: null, unchanged: true });
+    expect(captures()).toBe(2);
   });
 });
 
@@ -325,6 +347,45 @@ describe("repeated-list snapshot folding (--fold)", () => {
     const elapsed = performance.now() - start;
     expect(out.length).toBe(4000);
     expect(elapsed).toBeLessThan(200);
+  });
+
+  test("folding reads each line a bounded number of times on deep chains and wide nested lists alike", () => {
+    const deepChain: Line[] = [];
+    for (let level = 0; level < 3000; level += 1) deepChain.push(makeLine(makeNode("generic", ""), level, { tier: 3 }));
+    const nestedLists: Line[] = [];
+    for (let depth = 0; depth < 600; depth += 1) {
+      nestedLists.push(makeLine(makeNode("list", ""), depth, { tier: 2 }));
+      for (let item = 0; item < 5; item += 1) nestedLists.push(makeLine(makeNode("link", `Item ${depth}.${item}`, { ref: `e${depth * 5 + item}` }), depth + 1));
+    }
+    for (const lines of [deepChain, nestedLists]) {
+      let lineReads = 0;
+      const counted = new Proxy(lines, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) lineReads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const out = foldLines(counted, false);
+      expect(out.length).toBeGreaterThan(0);
+      expect(lineReads).toBeLessThan(lines.length * 40);
+    }
+  });
+
+  test("change-report runs read each row a bounded number of times on deep chains and long sibling lists", () => {
+    const row = (index: number, level: number, role: string): Row => ({ ref: `e${index}`, level, role, name: `Row ${index}`, value: "", attrs: [], line: role });
+    const deepChain = Array.from({ length: 3000 }, (_, index) => row(index, index, "generic"));
+    const longHeadings = Array.from({ length: 3000 }, (_, index) => row(index, 0, "heading"));
+    for (const rows of [deepChain, longHeadings]) {
+      let rowReads = 0;
+      const counted = new Proxy(rows, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) rowReads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      expect(itemRuns(counted).length).toBe(rows.length);
+      expect(rowReads).toBeLessThan(rows.length * 40);
+    }
   });
 
   test("does not fold runs under 4 items or disabled summary lines", () => {

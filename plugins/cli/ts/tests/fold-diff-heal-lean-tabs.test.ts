@@ -13,7 +13,7 @@ import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { cmdSnapshot } from "../src/browse/commands/snapshot.ts";
 import { cmdTab } from "../src/browse/commands/tabs.ts";
-import { BrowseError, StaleRef } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpError, Gated, StaleRef } from "../src/browse/daemon-errors.ts";
 import { Result } from "../src/browse/daemon/render.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { cmdScript } from "../src/browse/script/script.ts";
@@ -381,6 +381,35 @@ describe("lean and instantMotion on tab new, page.goto, and openTab", () => {
     expect(failCtx.state.hadTab).toBe(false);
   });
 
+  test("open --lean and tab new --lean go on without lean when the engine predates Ardia.setLeanMode or the token policy refuses it", async () => {
+    let leanFailure: () => Error = () => new Gated("Ardia.setLeanMode", null, null, "token policy");
+    const { browser, ctx } = rig((method) => {
+      if (method === "Target.createTarget") return { targetId: "T-lean" };
+      if (method === "Target.attachToTarget") return { sessionId: "S-lean" };
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F-lean", url: "about:blank", securityOrigin: "null" }, childFrames: [] } };
+      if (method === "Ardia.setLeanMode") throw leanFailure();
+      return {};
+    });
+    await withControlSocket(ctx.state);
+    await ctx.state.page();
+    const leanCalls = () => browser.sent.filter((entry) => entry.method === "Ardia.setLeanMode").length;
+
+    const opened = await cmdOpen(ctx, ["--lean"]);
+    expect((opened.data as Record<string, unknown>)["lean"]).toBe(false);
+    expect(opened.text).toContain("→ --lean is off:");
+    expect(ctx.state.leases.has("lean")).toBe(false);
+
+    const tabbed = await cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--lean"]);
+    expect((tabbed.data as Record<string, unknown>)["targetId"]).toBe("T-lean");
+    expect(ctx.state.pages.get("T-lean")?.overrides.has("Ardia.setLeanMode")).toBe(false);
+    expect(leanCalls()).toBe(2);
+
+    leanFailure = () => new CdpError("Ardia.setLeanMode", "'Ardia.setLeanMode' wasn't found", null, -32601);
+    await cmdOpen(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "open"), ["--lean"]);
+    await cmdOpen(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "open"), ["--lean"]);
+    expect(leanCalls()).toBe(3);
+  });
+
   test("cmdScript openTab puts url after -- and isolates lean/instantMotion per tab; page.goto forwards flags before --", async () => {
     const liveTargets = new Set<string>(["TARGET"]);
     let createdCount = 0;
@@ -480,7 +509,49 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
     expect(rebound(["fill", "@e2", "@e1"], "e1", "e9")).toBeNull();
   });
 
-  test("answerCall auto-heals unique same-scope StaleRef.successor (including --within), surfaces swap in text/error, abandons intermediate flow step, and caps retries", async () => {
+  test("batch and script follow a redrawn ref only for read-only commands and refuse to replay an action on the lookalike", async () => {
+    const { ctx } = rig();
+    const calls: string[][] = [];
+    const origDispatch = commandsIndex.dispatch;
+    const spy = spyOn(commandsIndex, "dispatch").mockImplementation(async (sub: Ctx, name: string, argv: string[]) => {
+      if (name !== "click" && name !== "get" && name !== "hover") return origDispatch(sub, name, argv);
+      calls.push([name, ...argv]);
+      if (argv.includes("@e1")) {
+        const err = new StaleRef("e1", 'the element was removed from the page; the page redrew it, and the same button "Delete" is now @e9');
+        err.successor = "e9";
+        throw err;
+      }
+      return new Result({ ran: name }, `✓ ${name} ${argv.join(" ")}`);
+    });
+    try {
+      const batched = await origDispatch(new Ctx(ctx.state, { ...ctx.options }, ctx.cwd, ctx.env, null, "batch"), "batch", ["click @e1", "hover @e1", "get text @e1"]);
+      const rows = (batched.data as { results: { success: boolean; healed?: string[]; matches?: string[]; error?: string | null }[] }).results;
+      expect(rows[0]?.success).toBe(false);
+      expect(rows[0]?.healed).toBeUndefined();
+      expect(rows[0]?.matches).toEqual(["e9"]);
+      expect(rows[0]?.error).toContain("is now @e9");
+      expect(rows[1]?.success).toBe(false);
+      expect(rows[1]?.healed).toBeUndefined();
+      expect(rows[2]?.success).toBe(true);
+      expect(rows[2]?.healed).toEqual(["@e1→@e9"]);
+      expect(batched.text).toContain("isn't replayed on a redrawn element");
+      expect(calls).toEqual([["click", "@e1"], ["hover", "@e1"], ["get", "text", "@e1"], ["get", "text", "@e9"]]);
+
+      calls.length = 0;
+      const script = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'let clicked; try { await page.click("@e1"); clicked = "clicked"; } catch (e) { clicked = e.code + ": " + e.message; } return [clicked, await browse("get", "text", "@e1")];', "script");
+      const scripted = await cmdScript(script, []);
+      const [clicked, read] = (scripted.data as { value: string[] }).value;
+      expect(clicked).toStartWith("stale_ref: ");
+      expect(clicked).toContain("is now @e9");
+      expect(clicked).toContain("isn't replayed on a redrawn element");
+      expect(JSON.stringify(read)).toContain("@e1→@e9");
+      expect(calls).toEqual([["click", "@e1"], ["get", "text", "@e1"], ["get", "text", "@e9"]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("answerCall auto-heals a read-only command's unique same-scope StaleRef.successor, refuses it for --within actions, surfaces swap in text/error, abandons intermediate flow step, and caps retries", async () => {
     const { ctx } = rig();
     const calls: string[][] = [];
     const flowEnded: { ok: boolean }[] = [];
@@ -501,7 +572,7 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
 
     const origDispatch = commandsIndex.dispatch;
     const spy = spyOn(commandsIndex, "dispatch").mockImplementation(async (sub: Ctx, name: string, argv: string[]) => {
-      if (name === "click") {
+      if (name === "highlight" || name === "click") {
         calls.push([...argv]);
         const runClick = async () => {
           if (mode === "heal") {
@@ -555,7 +626,7 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
     try {
       let healedFlag: unknown = false;
       await begin({ argv: ["script"], telemetry: true }, async (m) => {
-        const s1 = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'await page.click("@e1"); return "done";', "script");
+        const s1 = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'await browse("highlight", "@e1"); return "done";', "script");
         const ok = await cmdScript(s1, []);
         expect((ok.data as Record<string, unknown>)["value"]).toBe("done");
         expect((ok.data as Record<string, unknown>)["healed"]).toEqual(["@e1→@e9"]);
@@ -571,7 +642,7 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
       calls.length = 0;
       const beforeAbandoned = abandoned;
       const beforeEnded = flowEnded.length;
-      const sAfterDashes = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await browse("click", "--", "@e1"); return "ok"; } catch (e) { return e.code; }', "script");
+      const sAfterDashes = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await browse("highlight", "--", "@e1"); return "ok"; } catch (e) { return e.code; }', "script");
       const afterDashesRes = await cmdScript(sAfterDashes, []);
       expect((afterDashesRes.data as Record<string, unknown>)["value"]).toBe("ok");
       expect(calls).toEqual([["--", "@e1"], ["--", "@e9"]]);
@@ -581,14 +652,14 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
 
       calls.length = 0;
       mode = "within";
-      const sWithin = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'return await page.click("Save", { within: "@e1" })', "script");
+      const sWithin = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await page.click("Save", { within: "@e1" }); return "ok"; } catch (e) { return e.code; }', "script");
       const withinRes = await cmdScript(sWithin, []);
-      expect((withinRes.data as Record<string, unknown>)["value"]).toBe("↻ @e1→@e7\n✓ Clicked Save");
-      expect(calls).toEqual([["Save", "--within", "@e1"], ["Save", "--within", "@e7"]]);
+      expect((withinRes.data as Record<string, unknown>)["value"]).toBe("stale_ref");
+      expect(calls).toEqual([["Save", "--within", "@e1"]]);
 
       calls.length = 0;
       mode = "failAfterHeal";
-      const sFail = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await page.click("@e1"); return "ok"; } catch (e) { return e.message; }', "script");
+      const sFail = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await browse("highlight", "@e1"); return "ok"; } catch (e) { return e.message; }', "script");
       const failRes = await cmdScript(sFail, []);
       expect(String((failRes.data as Record<string, unknown>)["value"])).toContain("↻ @e1→@e9");
       expect(String((failRes.data as Record<string, unknown>)["value"])).toContain("covered by modal on @e9");
@@ -603,7 +674,7 @@ describe("script StaleRef.successor auto-healing and rebound coverage", () => {
       calls.length = 0;
       mode = "loop";
       loopCount = 0;
-      const s3 = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await page.click("@e1"); return "ok"; } catch (e) { return e.code; }', "script");
+      const s3 = new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, 'try { await browse("highlight", "@e1"); return "ok"; } catch (e) { return e.code; }', "script");
       const capRes = await cmdScript(s3, []);
       expect((capRes.data as Record<string, unknown>)["value"]).toBe("stale_ref");
       expect(calls.length).toBe(5);

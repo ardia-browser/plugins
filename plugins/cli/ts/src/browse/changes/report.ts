@@ -244,27 +244,37 @@ export function keptWhole(row: Row): boolean {
 
 export type Part = { kind: "row"; row: Row } | { kind: "run"; rows: Row[]; items: Row[]; parent: Row | undefined };
 
+function rowSubtreeEnds(rows: readonly Row[]): number[] {
+  const ends = new Array<number>(rows.length).fill(rows.length);
+  const open: number[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const level = (rows[index] as Row).level;
+    while (open.length > 0 && (rows[open.at(-1) as number] as Row).level >= level) ends[open.pop() as number] = index;
+    open.push(index);
+  }
+  return ends;
+}
+
 export function itemRuns(rows: readonly Row[], parents: ReadonlyMap<string, Row> = new Map()): Part[] {
   const out: Part[] = [];
+  const ends = rowSubtreeEnds(rows);
   let index = 0;
   while (index < rows.length) {
     const row = rows[index] as Row;
+    const run = Object.hasOwn(COLLAPSED_ROLES, row.role) ? (COLLAPSED_ROLES[row.role] as number) : null;
+    if (run === null) {
+      out.push({ kind: "row", row });
+      index += 1;
+      continue;
+    }
     const items: Row[] = [row];
-    let end = index + 1;
+    let end = ends[index] as number;
     while (end < rows.length) {
       const other = rows[end] as Row;
-      if (other.level > row.level) {
-        end += 1;
-        continue;
-      }
-      if (other.level === row.level && other.role === row.role) {
-        items.push(other);
-        end += 1;
-        continue;
-      }
-      break;
+      if (other.level !== row.level || other.role !== row.role) break;
+      items.push(other);
+      end = ends[end] as number;
     }
-    const run = Object.hasOwn(COLLAPSED_ROLES, row.role) ? (COLLAPSED_ROLES[row.role] as number) : items.length + 1;
     if (items.length >= run) {
       out.push({ kind: "run", rows: rows.slice(index, end), items, parent: parents.get(row.ref) });
       index = end;

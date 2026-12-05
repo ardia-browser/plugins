@@ -6,14 +6,14 @@ import { urljoin, urlsplit } from "../../pylib/urllib.ts";
 import { codePoints } from "../../pystr.ts";
 import { redact } from "../../redact.ts";
 import { checkCancelled, currentSignal, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
-import { BrowseError, CdpError, CdpTimeout, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
+import { BrowseError, CdpError, CdpTimeout, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { capNotice, OUTPUT_CAP, Result, spill } from "../daemon/render.ts";
 import { HTTPS_ONLY_NOTE, NavigationRefused, siteSilent, startNavigation, waitForLoad } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { normalizeUrl } from "../commands/parse.ts";
+import { sendLeanMode } from "../commands/setup.ts";
 import { READPAGES_EXTRACT, READPAGES_LINKS } from "../js/index.ts";
 import { add, count, flag } from "../metrics.ts";
-import { controlSocket, socketProblem } from "../state/apptabs.ts";
 import { CRASHED, Page, quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
 import { REATTACH_TRIES } from "../state/state.ts";
@@ -463,28 +463,22 @@ export async function collectLinksFrom(
 }
 
 const READER_LEAN_TIMEOUT = 2;
-const leanReaderUnsupported = new WeakSet<object>();
 const leanAttemptedSession = new WeakMap<Page, string>();
 
 async function armReaderLean(state: Ctx["state"], page: Page, deadline?: number): Promise<boolean> {
-  const browser = state.browser;
   const session = page.sessionId;
-  if (browser === null || session === null) return false;
+  if (state.browser === null || session === null) return false;
   if (leanAttemptedSession.get(page) === session) return false;
   const remaining = deadline === undefined ? READER_LEAN_TIMEOUT : deadline - monotonic();
   if (remaining <= 0) return false;
-  const callTimeout = Math.min(READER_LEAN_TIMEOUT, remaining);
   leanAttemptedSession.set(page, session);
-  const sock = controlSocket(state);
-  if (sock === null || socketProblem(sock) !== null || leanReaderUnsupported.has(browser)) return false;
   try {
-    const reply = await page.send("Ardia.setLeanMode", { enabled: true }, { timeout: callTimeout, markBusy: false });
-    if (reply["enabled"] === false) return false;
+    const active = await sendLeanMode(state, page, true, { timeout: Math.min(READER_LEAN_TIMEOUT, remaining), markBusy: false });
+    if (active !== true) return false;
     flag("read_lean_mode", true);
     return true;
   } catch (error) {
-    if (error instanceof CdpError && error.cdpCode === -32601) leanReaderUnsupported.add(browser);
-    else if (!(error instanceof CdpError || error instanceof Gated || error instanceof CdpTimeout)) throw error;
+    if (!(error instanceof CdpError || error instanceof CdpTimeout)) throw error;
     return false;
   }
 }

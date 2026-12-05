@@ -12,25 +12,36 @@ type Block = readonly Line[];
 function buildParentMap(roots: readonly Node[] | null): Map<Node, Node | null> | null {
   if (roots === null) return null;
   const parents = new Map<Node, Node | null>();
-  const visit = (node: Node, parent: Node | null): void => {
+  const pending: [Node, Node | null][] = roots.map((root) => [root, null]);
+  while (pending.length > 0) {
+    const [node, parent] = pending.pop() as [Node, Node | null];
     parents.set(node, parent);
-    for (const child of node.children) visit(child, node);
-  };
-  for (const root of roots) visit(root, null);
+    for (const child of node.children) pending.push([child, node]);
+  }
   return parents;
 }
 
 type Span = { start: number; end: number };
 
-function splitSpans(lines: readonly Line[], start: number, end: number): Span[] {
+function subtreeEnds(lines: readonly Line[]): number[] {
+  const ends = new Array<number>(lines.length).fill(lines.length);
+  const levels = lines.map((entry) => entry.level);
+  const open: number[] = [];
+  for (let index = 0; index < levels.length; index += 1) {
+    const level = levels[index] as number;
+    while (open.length > 0 && (levels[open.at(-1) as number] as number) >= level) ends[open.pop() as number] = index;
+    open.push(index);
+  }
+  return ends;
+}
+
+function splitSpans(ends: readonly number[], start: number, end: number): Span[] {
   const spans: Span[] = [];
   let index = start;
   while (index < end) {
-    const first = index;
-    const level = (lines[first] as Line).level;
-    index += 1;
-    while (index < end && (lines[index] as Line).level > level) index += 1;
-    spans.push({ start: first, end: index });
+    const stop = Math.min(ends[index] as number, end);
+    spans.push({ start: index, end: stop });
+    index = stop;
   }
   return spans;
 }
@@ -232,18 +243,21 @@ function sameParent(a: Node | null, b: Node | null, parentMap: ReadonlyMap<Node,
   return parentMap.get(a) === parentMap.get(b);
 }
 
-function emitUnfolded(out: Line[], lines: readonly Line[], spans: readonly Span[], from: number, to: number, urls: boolean, parentMap: ReadonlyMap<Node, Node | null> | null): void {
-  for (let pos = from; pos < to; pos += 1) {
-    const span = spans[pos] as Span;
-    out.push(lines[span.start] as Line);
-    if (span.end - span.start > 1) foldSequence(out, lines, span.start + 1, span.end, urls, parentMap);
+type Pending = { line: Line } | { start: number; end: number };
+
+function unfoldedSpans(spans: readonly Span[], lines: readonly Line[]): Pending[] {
+  const items: Pending[] = [];
+  for (const span of spans) {
+    items.push({ line: lines[span.start] as Line });
+    if (span.end - span.start > 1) items.push({ start: span.start + 1, end: span.end });
   }
+  return items;
 }
 
-function foldSequence(out: Line[], lines: readonly Line[], start: number, end: number, urls: boolean, parentMap: ReadonlyMap<Node, Node | null> | null): void {
-  if (end <= start) return;
-  const spans = splitSpans(lines, start, end);
+function foldSequence(lines: readonly Line[], ends: readonly number[], start: number, end: number, urls: boolean, parentMap: ReadonlyMap<Node, Node | null> | null): Pending[] {
+  const spans = splitSpans(ends, start, end);
   const keys = spans.map((span) => shapeKey(lines, span));
+  const items: Pending[] = [];
   let index = 0;
   while (index < spans.length) {
     const rootLine = lines[(spans[index] as Span).start] as Line;
@@ -256,21 +270,34 @@ function foldSequence(out: Line[], lines: readonly Line[], start: number, end: n
         stop += 1;
       }
       if (stop - index >= MIN_FOLD_RUN) {
-        const folded = foldRun(spans.slice(index, stop).map((span) => lines.slice(span.start, span.end)), urls);
-        if (folded !== null) for (const line of folded) out.push(line);
-        else emitUnfolded(out, lines, spans, index, stop, urls, parentMap);
+        const run = spans.slice(index, stop);
+        const folded = foldRun(run.map((span) => lines.slice(span.start, span.end)), urls);
+        if (folded !== null) for (const line of folded) items.push({ line });
+        else items.push(...unfoldedSpans(run, lines));
         index = stop;
         continue;
       }
     }
-    emitUnfolded(out, lines, spans, index, index + 1, urls, parentMap);
+    items.push(...unfoldedSpans(spans.slice(index, index + 1), lines));
     index += 1;
   }
+  return items;
 }
 
 export function foldLines(lines: readonly Line[], urls: boolean, roots: readonly Node[] | null = null): Line[] {
   if (lines.length < MIN_FOLD_RUN) return [...lines];
+  const parentMap = buildParentMap(roots);
+  const ends = subtreeEnds(lines);
   const out: Line[] = [];
-  foldSequence(out, lines, 0, lines.length, urls, buildParentMap(roots));
+  const pending: Pending[] = [{ start: 0, end: lines.length }];
+  while (pending.length > 0) {
+    const item = pending.pop() as Pending;
+    if ("line" in item) {
+      out.push(item.line);
+      continue;
+    }
+    const items = foldSequence(lines, ends, item.start, item.end, urls, parentMap);
+    for (let index = items.length - 1; index >= 0; index -= 1) pending.push(items[index] as Pending);
+  }
   return out;
 }

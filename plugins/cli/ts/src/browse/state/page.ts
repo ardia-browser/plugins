@@ -390,6 +390,7 @@ export class Page {
             this.state.leases.delete("lean");
           }
         } else if (method === "Animation.setPlaybackRate") {
+          this.state.registry.motionClaim(this.targetId, "release");
           if (this.userMediaFeatures === null) {
             this.overrides.delete("Emulation.setEmulatedMedia");
           } else {
