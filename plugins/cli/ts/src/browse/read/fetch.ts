@@ -81,8 +81,16 @@ export class AutoPdf extends BrowseError {
   }
 }
 
+function kindOf(headers: Headers): string {
+  return pyStrip((headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
+}
+
+function pdfType(headers: Headers): boolean {
+  return kindOf(headers) === "application/pdf";
+}
+
 function declaredKind(response: Response): string {
-  return pyStrip((response.headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
+  return kindOf(response.headers);
 }
 
 async function readBody(response: Response, limit: number, arm: () => void): Promise<Uint8Array> {
@@ -226,7 +234,7 @@ export async function fetchUrl(
                 ca,
                 maxBytes: MAX_BODY + 1,
                 connectMs: Math.max(1, timeout * 1000),
-                ...(speculative ? { responseMs: Math.max(1, timeout * 1000) } : {}),
+                ...(speculative ? { responseMs: Math.max(1, timeout * 1000), screen: (status: number, headers: Headers) => (status >= 200 && status < 300 && pdfType(headers) ? new AutoPdf(url) : null) } : {}),
               })
             : fetch(target, {
                 headers: { Accept: accept, "User-Agent": USER_AGENT },
@@ -254,7 +262,7 @@ export async function fetchUrl(
         response.body?.cancel().catch(() => {});
         return [response.status, "", "", url];
       }
-      if (speculative && declaredKind(response) === "application/pdf") {
+      if (speculative && pdfType(response.headers)) {
         response.body?.cancel().catch(() => {});
         throw new AutoPdf(url);
       }

@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { untilCancelled } from "../src/browse/cdp/cancel.ts";
 import type { Ctx } from "../src/browse/commands/ctx.ts";
-import { BrowseError } from "../src/browse/daemon-errors.ts";
+import { cmdRead } from "../src/browse/commands/read-page.ts";
+import { BrowseError, Usage } from "../src/browse/daemon-errors.ts";
 import { renderPlain, Result } from "../src/browse/daemon/render.ts";
 import { hopGuard, type Pinned, type PinnedInit } from "../src/browse/read/netguard.ts";
 import * as pages from "../src/browse/read/pages.ts";
@@ -336,5 +337,88 @@ describe("R-A guarded requests never reuse a pooled socket", () => {
       .catch((error: unknown) => String((error as { code?: string }).code ?? error));
     expect(agents).toEqual([false, false]);
     expect(second).toBe("ECONNREFUSED");
+  });
+});
+
+describe("R4-1 current-tab links keep the provenance of the document they came from", () => {
+  function navigatingPage(navigates: boolean): Page {
+    const frames = new Map([["M", { id: "M", url: "https://public.example/list", loader: "L1", parent: null, name: "", origin: "https://public.example" }]]);
+    const page = {
+      url: "https://public.example/list",
+      mainFrame: "M",
+      frames,
+      network: {
+        requests: new Map([
+          ["L1", { url: "https://public.example/list", remoteIPAddress: "93.184.216.34" }],
+          ["L2", { url: "https://intranet.example/home", remoteIPAddress: "10.0.0.5" }],
+        ]),
+      },
+      refreshFrames: async () => {},
+      sessionFor: () => "S1",
+      call: async () => {
+        if (navigates) {
+          frames.set("M", { id: "M", url: "https://intranet.example/home", loader: "L2", parent: null, name: "", origin: "https://intranet.example" });
+          page.url = "https://intranet.example/home";
+        }
+        return ["https://intranet.example/admin"];
+      },
+    };
+    return page as unknown as Page;
+  }
+
+  test("a navigation while the links are read fails the read instead of pinning old links to the new document's address", async () => {
+    const page = navigatingPage(true);
+    const ctx = { state: { page: async () => page, frameFor: () => null } } as unknown as Ctx;
+    const error = await pages.collectLinks(ctx, "*").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BrowseError);
+    expect((error as BrowseError).code).toBe("page_navigated");
+  });
+
+  test("a page that stays put keeps its own document's provenance", async () => {
+    const page = navigatingPage(false);
+    const ctx = { state: { page: async () => page, frameFor: () => null } } as unknown as Ctx;
+    const got = await pages.collectLinks(ctx, "*");
+    expect(got[3]).toEqual({ url: "https://public.example/list", address: "93.184.216.34" });
+  });
+});
+
+describe("R4-2 --auto is never silently ignored", () => {
+  function untouchedTab(): Ctx {
+    const ctx = fakeReaderCtx();
+    (ctx.state as unknown as { page: () => Promise<Page> }).page = async () => {
+      throw new Error("touched the session's tab");
+    };
+    return ctx;
+  }
+
+  for (const [name, argv, said] of [
+    ["--data", ["--auto", "--data"], "--data"],
+    ["--scroll", ["--auto", "--scroll"], "--scroll"],
+    ["--match", ["--auto", "--match", "x"], "--scroll"],
+    ["no URL and no --links", ["--auto"], "needs URLs"],
+  ] as const) {
+    test(`read --auto with ${name} is a usage error`, async () => {
+      const error = await cmdRead(untouchedTab(), [...argv]).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Usage);
+      expect((error as Usage).text).toContain(said);
+    });
+  }
+});
+
+describe("R4-3 auto_pdf keeps its code and is decided before any decoding", () => {
+  test("the page record of a refused PDF carries code auto_pdf", async () => {
+    const site = serve(() => new Response(Buffer.from("%PDF-1.4\n"), { headers: { "content-type": "application/pdf" } }));
+    const record = await readers.readHttpOne(`${site.base}/doc.pdf`, { http: true, speculative: true, timeout: 3000 }, hopGuard(`${site.base}/doc.pdf`));
+    expect(record["code"]).toBe("auto_pdf");
+    const result = pages.resultFor([record], {}, { json: true });
+    expect(JSON.stringify(result.data)).toContain('"code":"auto_pdf"');
+  });
+
+  test("a PDF sent in an encoding read doesn't decode is still refused as a PDF", async () => {
+    const site = serve(() => new Response(Buffer.from("not really compressed"), { headers: { "content-type": "Application/PDF", "content-encoding": "x-unheard-of" } }));
+    noTabs();
+    const out = await readAuto([`${site.base}/doc.pdf`], 3, {});
+    expect(out[0]?.["code"]).toBe("auto_pdf");
+    expect(String(out[0]?.["error"])).toContain("--auto doesn't extract PDFs");
   });
 });

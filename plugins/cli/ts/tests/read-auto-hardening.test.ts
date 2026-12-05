@@ -173,6 +173,7 @@ describe("P1-2 private-network trust needs a verified source", () => {
         ]),
       },
       refreshFrames: async () => {},
+      sessionFor: () => "S",
       call: async () => ["http://frame.example/a"],
     };
     const ctx = { state: { page: async () => page, frameFor: () => "F" } } as unknown as Ctx;

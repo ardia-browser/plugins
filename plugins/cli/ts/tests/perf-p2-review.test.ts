@@ -1261,6 +1261,56 @@ describe("R-C arrival never stores old rows under a document that committed whil
       expect(got.report).toBeNull();
     });
   }
+
+  test("a child frame that commits a new document during the title lookup leaves no saved view, no report and no refs", async () => {
+    let page: Page | null = null;
+    let childLoader = "child-old";
+    let titleReads = 0;
+    const mainTree = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["main"], backendDOMNodeId: 1 },
+      { nodeId: "main", parentId: "root", role: { value: "main" }, childIds: ["b", "frame"], backendDOMNodeId: 4 },
+      { nodeId: "b", parentId: "main", role: { value: "button" }, name: { value: "Top buy" }, childIds: [], backendDOMNodeId: 14 },
+      { nodeId: "frame", parentId: "main", role: { value: "Iframe" }, childIds: [], backendDOMNodeId: 15 },
+    ];
+    const childTree = [
+      { nodeId: "croot", role: { value: "RootWebArea" }, childIds: ["cb"], backendDOMNodeId: 101 },
+      { nodeId: "cb", parentId: "croot", role: { value: "button" }, name: { value: "Pay now" }, childIds: [], backendDOMNodeId: 102 },
+    ];
+    const { ctx } = rig((method, params) => {
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: { id: "main", url: "https://shop.example/a", securityOrigin: "https://shop.example", loaderId: "loader-main" },
+            childFrames: [{ frame: { id: "child", parentId: "main", url: "https://shop.example/pay", securityOrigin: "https://shop.example", loaderId: childLoader, name: "" } }],
+          },
+        };
+      }
+      if (method === "Accessibility.getFullAXTree") return { nodes: params["frameId"] === "child" ? childTree : mainTree };
+      if (method === "DOM.describeNode") return params["backendNodeId"] === 15 ? { node: { nodeName: "IFRAME", frameId: "child" } } : { node: { nodeName: "DIV" } };
+      if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
+      if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
+        const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
+        if (declaration.includes("=> document.title")) {
+          titleReads += 1;
+          childLoader = "child-new";
+          const current = page!.frames.get("child")!;
+          page!.frames.set("child", { ...current, loader: "child-new" });
+          page!.framesChanged();
+          return { result: { value: "Shop" } };
+        }
+        if (method === "Runtime.evaluate") return undefined;
+        return { result: { value: null } };
+      }
+      return undefined;
+    });
+    page = await ctx.state.page();
+    const report = await arrival(ctx, page, "about:blank", null);
+    expect(titleReads).toBe(1);
+    expect(page.loader("child")).toBe("child-new");
+    expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+    expect(report).toBeNull();
+    expect([...ctx.state.refs.values()].filter((ref) => ref.frame === "child")).toEqual([]);
+  });
 });
 
 describe("R3-8 the first page saves its chrome link destinations so the next arrival folds them", () => {

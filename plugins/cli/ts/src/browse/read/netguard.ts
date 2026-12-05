@@ -8,7 +8,15 @@ import { BrowseError } from "../daemon-errors.ts";
 import { MAX_BODY } from "./readurl.ts";
 
 export type Resolver = (host: string) => Promise<string[]>;
-export type PinnedInit = { headers: Record<string, string>; signal: AbortSignal; ca?: string[] | null; maxBytes?: number; connectMs?: number; responseMs?: number };
+export type PinnedInit = {
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  ca?: string[] | null;
+  maxBytes?: number;
+  connectMs?: number;
+  responseMs?: number;
+  screen?: (status: number, headers: Headers) => Error | null;
+};
 export type Pinned = { url: string; address: string };
 export type HopGuard = { check(url: string): Promise<Pinned | null>; request(pinned: Pinned, init: PinnedInit): Promise<Response> };
 export type HomeTrust = { kind: "origin" } | { kind: "exact" } | { kind: "peer"; address: string | null };
@@ -248,6 +256,11 @@ function pinnedRequest(pinned: Pinned, init: PinnedInit): Promise<Response> {
         answered = true;
         release();
         resolveResponse(new Response(null, { status: shownStatus, headers }));
+        return;
+      }
+      const refused = init.screen?.(status, headers) ?? null;
+      if (refused !== null) {
+        abandon(refused);
         return;
       }
       try {

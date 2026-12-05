@@ -129,8 +129,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
       }
       return new Result(data, text);
     } catch (error) {
-      const duplicateLabel = label !== null && !hasMode && state.labels.has(label) && state.labels.get(label) !== createdId;
-      if (createdId !== null && !duplicateLabel) {
+      if (createdId !== null) {
         const targetId = createdId;
         await shield(async () => {
           const app = state.appTabs.get(targetId);
@@ -148,7 +147,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
           if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
           state.tabOpenFailed(targetId);
         });
-      } else if (createdId !== null) state.openingTabs.delete(createdId);
+      }
       throw error;
     }
   }

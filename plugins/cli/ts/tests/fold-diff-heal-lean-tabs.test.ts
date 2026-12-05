@@ -859,6 +859,41 @@ describe("edge-case regressions", () => {
     expect(rebound(["find", "role", "button", "click", "--within", "@e1"], "e1", "e9")).toEqual(["find", "role", "button", "click", "--within", "@e9"]);
   });
 
+  test("tab new --label with a label another tab holds leaves no new target, keeps the old label and errors as before", async () => {
+    const created: string[] = [];
+    const closed: string[] = [];
+    let takeDuringCreate: string | null = null;
+    const { ctx } = rig((method, params) => {
+      if (method === "Target.createTarget") {
+        created.push(`T-DUP-${created.length + 1}`);
+        if (takeDuringCreate !== null) ctx.state.labels.set(takeDuringCreate, "TARGET");
+        return { targetId: created.at(-1) };
+      }
+      if (method === "Target.closeTarget") {
+        closed.push(String(params?.["targetId"] ?? ""));
+        return { success: true };
+      }
+      return undefined;
+    });
+    ctx.state.labels.set("taken", "TARGET");
+    const hadTabBefore = ctx.state.hadTab;
+    await expect(cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--label", "taken"])).rejects.toThrow("The label taken is already used by another tab");
+    expect(created.filter((id) => !closed.includes(id))).toEqual([]);
+    expect([...ctx.state.opened].filter((id) => id.startsWith("T-DUP-"))).toEqual([]);
+    expect(ctx.state.labels.get("taken")).toBe("TARGET");
+    expect(ctx.state.openingTabs.size).toBe(0);
+    expect(ctx.state.hadTab).toBe(hadTabBefore);
+
+    takeDuringCreate = "racy";
+    await expect(cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--label", "racy"])).rejects.toThrow("The label racy is already used by another tab");
+    expect(created.length).toBe(1);
+    expect(created.filter((id) => !closed.includes(id))).toEqual([]);
+    expect([...ctx.state.opened].filter((id) => id.startsWith("T-DUP-"))).toEqual([]);
+    expect(ctx.state.labels.get("racy")).toBe("TARGET");
+    expect(ctx.state.openingTabs.size).toBe(0);
+    expect(ctx.state.hadTab).toBe(hadTabBefore);
+  });
+
   function overlappingFailures() {
     let created = 0;
     const alive = new Set<string>();

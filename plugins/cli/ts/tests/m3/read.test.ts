@@ -7,7 +7,7 @@ import { Cancelled, sleep, withSignal } from "../../src/browse/cdp/cancel.ts";
 import { parseCookieFile } from "../../src/browse/commands/storage.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { parse } from "../../src/browse/commands/parse.ts";
-import { BrowseError, Usage } from "../../src/browse/daemon-errors.ts";
+import { BrowseError, ConnectionLost, Usage } from "../../src/browse/daemon-errors.ts";
 import { OUTPUT_CAP, render as renderAnswer } from "../../src/browse/daemon/render.ts";
 import { begin } from "../../src/browse/metrics.ts";
 import { browseDir, closeFd } from "../../src/browse/paths.ts";
@@ -534,8 +534,53 @@ describe("ReadingTabs", () => {
     const run = scene();
     run.refuseAttach.add("R1");
     try {
-      await expect(pages.readTabs(run.ctx, ["http://s/p/1"], null, 5, {})).rejects.toBeInstanceOf(BrowseError);
+      const records = await pages.readTabs(run.ctx, ["http://s/p/1"], null, 5, {});
+      expect(String(records[0]?.["error"])).toContain("No target with given id found");
       expect(run.closed).toEqual(["R1"]);
+    } finally {
+      run.restore();
+    }
+  });
+
+  test("test_a_reader_that_fails_to_attach_fails_its_page_only", async () => {
+    const run = scene();
+    run.refuseAttach.add("R1");
+    try {
+      const urls = ["http://s/p/1", "http://s/p/2", "http://s/p/3"];
+      const records = await pages.readTabs(run.ctx, urls, null, 5, {});
+      expect(records.map((item) => item["url"])).toEqual(urls);
+      expect(records.filter((item) => item["error"]).length).toBe(1);
+      expect(records.filter((item) => String(item["text"] ?? "").startsWith("text of ")).length).toBe(2);
+      expect([...run.closed].sort()).toEqual([...run.created].sort());
+    } finally {
+      run.restore();
+    }
+  });
+
+  test("test_a_reader_tab_that_crashes_fails_its_page_only", async () => {
+    const run = scene();
+    const readIn = pages.readers.readIn;
+    pages.readers.readIn = async (page, url, ...rest) => {
+      if (url.endsWith("/crash")) throw new BrowseError("the tab crashed", null, "tab_crashed");
+      return readIn(page, url, ...rest);
+    };
+    try {
+      const records = await pages.readTabs(run.ctx, ["http://s/crash", "http://s/p/2"], null, 5, {});
+      expect(records[0]?.["error"]).toBe("the tab crashed");
+      expect(records[1]?.["text"]).toBe("text of http://s/p/2");
+    } finally {
+      run.restore();
+    }
+  });
+
+  test("test_a_lost_connection_still_fails_the_whole_read", async () => {
+    const run = scene();
+    pages.readers.readIn = async () => {
+      throw new ConnectionLost();
+    };
+    try {
+      await expect(pages.readTabs(run.ctx, ["http://s/p/1", "http://s/p/2"], null, 5, {})).rejects.toBeInstanceOf(ConnectionLost);
+      expect([...run.closed].sort()).toEqual([...run.created].sort());
     } finally {
       run.restore();
     }

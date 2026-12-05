@@ -1262,8 +1262,9 @@ describe("server-side target isolation, borrowed tab safety, reactions, get text
       expect(state.current).toBe("T_OWN");
       expect(String(out["failedMsg"])).toContain("taken");
       expect(closedTargets).toContain("T_NEW_10");
-      expect(closedTargets).toContain("T_NEW_11");
+      expect(closedTargets).not.toContain("T_NEW_11");
       expect(state.targetInfos.has("T_NEW_11")).toBe(false);
+      expect(state.labels.get("taken")).toBe("T_OWN");
     } finally {
       dropRepl(state);
     }

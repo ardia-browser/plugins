@@ -20,7 +20,7 @@ import { Refs } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
-import { backendsOf, linkUrls } from "../snapshot/collect.ts";
+import { backendsOf, linkUrls, sameIdentity } from "../snapshot/collect.ts";
 import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
@@ -1131,8 +1131,12 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const frame = viewFrame(state, page);
     const url = page.url;
     const loader = page.loader(frame);
-    const sameDocument = () => viewFrame(state, page) === frame && page.url === url && page.loader(frame) === loader;
     nodes = await collect(state, page);
+    const collected = nodes;
+    const sameDocument = () => {
+      sameIdentity(page, collected);
+      return viewFrame(state, page) === frame && page.url === url && page.loader(frame) === loader;
+    };
     await readChromeDestinations(page, nodes);
     const seen = await rememberIf(state, page, nodes, sameDocument);
     if (seen === null) return null;

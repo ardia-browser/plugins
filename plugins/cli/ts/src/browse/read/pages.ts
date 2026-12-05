@@ -342,13 +342,33 @@ export function linkSource(page: Page, frameId: string, fallbackUrl = ""): LinkS
   return { url, address: sameDocument && typeof address === "string" && address ? address.replace(/^\[|\]$/gu, "") : null };
 }
 
+type SourceMark = { frame: string; loader: string | null; session: string | null; url: string; source: LinkSource };
+
+function sourceMark(page: Page, frame: string): SourceMark {
+  return { frame, loader: page.frames?.get(frame)?.loader ?? null, session: page.sessionFor(frame), url: page.url, source: linkSource(page, frame, page.url) };
+}
+
+function sameMark(before: SourceMark, after: SourceMark): boolean {
+  return (
+    before.frame === after.frame &&
+    before.loader === after.loader &&
+    before.session === after.session &&
+    before.url === after.url &&
+    before.source.url === after.source.url &&
+    before.source.address === after.source.address
+  );
+}
+
 export async function collectLinks(ctx: Ctx, pattern: string): Promise<[string, string[], string[], LinkSource]> {
   const page = await ctx.state.page();
   await page.refreshFrames();
   const frame = (ctx.state.frameFor(page) || page.mainFrame) as string;
+  const before = sourceMark(page, frame);
   const got = await page.call(READPAGES_LINKS, [], { frame, read: true });
+  await page.refreshFrames();
+  if (!sameMark(before, sourceMark(page, frame))) throw new BrowseError("the page navigated while its links were read; run the command again", null, "page_navigated");
   const links = distinctLinks(Array.isArray(got) ? got.map(String) : []);
-  return [page.url, links, pickLinks(links, pattern, page.url), linkSource(page, frame, page.url)];
+  return [before.url, links, pickLinks(links, pattern, before.url), before.source];
 }
 
 async function linksOn(page: Page, frame: string, until: number): Promise<string[]> {
@@ -793,14 +813,20 @@ export async function readTabs(ctx: Ctx, urls: readonly string[], selector: stri
         let page: Page | null = null;
         for (let item = take(); item !== undefined; item = take()) {
           const [index, url] = item;
-          for (let attempt = 0; attempt < READER_TRIES; attempt += 1) {
-            const pageDeadline = monotonic() + timeout;
-            if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, pageDeadline);
-            const sent = page.navigationsSent;
-            const remaining = lean ? Math.max(0.05, pageDeadline - monotonic()) : timeout;
-            records[index] = await readers.readIn(page, url, selector, remaining, options);
-            if (page.sessionId !== null || !("error" in (records[index] as PageRecord)) || page.navigationsSent !== sent || attempt + 1 === READER_TRIES) break;
-            add("read_tabs_reopened");
+          try {
+            for (let attempt = 0; attempt < READER_TRIES; attempt += 1) {
+              const pageDeadline = monotonic() + timeout;
+              if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, pageDeadline);
+              const sent = page.navigationsSent;
+              const remaining = lean ? Math.max(0.05, pageDeadline - monotonic()) : timeout;
+              records[index] = await readers.readIn(page, url, selector, remaining, options);
+              if (page.sessionId !== null || !("error" in (records[index] as PageRecord)) || page.navigationsSent !== sent || attempt + 1 === READER_TRIES) break;
+              add("read_tabs_reopened");
+            }
+          } catch (error) {
+            if (commandWide(error)) throw error;
+            records[index] = { url, source: "browser", error: failureText(error) };
+            page = null;
           }
         }
       },
@@ -809,6 +835,14 @@ export async function readTabs(ctx: Ctx, urls: readonly string[], selector: stri
     await temptabs.release(state, opened);
   }
   return records;
+}
+
+function commandWide(error: unknown): boolean {
+  return error instanceof Cancelled || error instanceof ConnectionLost || error instanceof OutcomeUnknown || currentSignal()?.aborted === true;
+}
+
+function failureText(error: unknown): string {
+  return error instanceof BrowseError ? error.text : `couldn't read it: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 async function eachPage(urls: readonly string[], width: number, records: PageRecord[], read: (index: number, url: string) => Promise<void>): Promise<void> {
@@ -821,8 +855,8 @@ async function eachPage(urls: readonly string[], width: number, records: PageRec
         try {
           await read(index, url);
         } catch (error) {
-          if (error instanceof Cancelled || error instanceof ConnectionLost || currentSignal()?.aborted) throw error;
-          records[index] = { url, source: "http", error: error instanceof BrowseError ? error.text : `couldn't read it: ${error instanceof Error ? error.message : String(error)}` };
+          if (commandWide(error)) throw error;
+          records[index] = { url, source: "http", error: failureText(error) };
         }
       }
     },
@@ -843,6 +877,7 @@ export async function fetchOneOrPage(url: string, options: Options, globalOption
   } catch (error) {
     if (!quiet(error)) throw error;
     const rec: PageRecord = { url, source: "http", error: (error as BrowseError).text };
+    if (error instanceof AutoPdf) rec["code"] = error.code;
     if (error instanceof BrowseError && (error.code === "unsafe_address" || error instanceof AutoPdf)) TERMINAL_HTTP_ERRORS.add(rec);
     return rec;
   }
