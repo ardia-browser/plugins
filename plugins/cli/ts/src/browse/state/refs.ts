@@ -233,7 +233,8 @@ export abstract class Refs {
       const journal = this.journals.get(page.targetId);
       if (journal !== undefined) {
         journal.ordinals.push(key);
-        journal.tabs.set(tab, { before: journal.tabs.get(tab)?.before ?? before, after: ordinal });
+        const saved = journal.tabs.get(tab);
+        journal.tabs.set(tab, { before: saved !== undefined ? saved.before : before, after: ordinal });
       }
     }
     return `f${ordinal}`;

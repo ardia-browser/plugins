@@ -1368,6 +1368,74 @@ describe("R-C arrival never stores old rows under a document that committed whil
     }
   });
 
+  test("a child the snapshot skipped but the text reader read, navigating during the text read, rejects the arrival with nothing published", async () => {
+    let page: Page | null = null;
+    let childLoader = "child-old";
+    const textReads: string[] = [];
+    const mainTree = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["main"], backendDOMNodeId: 1 },
+      { nodeId: "main", parentId: "root", role: { value: "main" }, childIds: ["b", "frame"], backendDOMNodeId: 4 },
+      { nodeId: "b", parentId: "main", role: { value: "button" }, name: { value: "Top buy" }, childIds: [], backendDOMNodeId: 14 },
+      { nodeId: "frame", parentId: "main", role: { value: "Iframe" }, childIds: [], backendDOMNodeId: 15 },
+    ];
+    const { ctx } = rig((method, params) => {
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: { id: "main", url: "https://shop.example/a", securityOrigin: "https://shop.example", loaderId: "loader-main" },
+            childFrames: [{ frame: { id: "child", parentId: "main", url: "https://pay.example/embed", securityOrigin: "https://pay.example", loaderId: childLoader, name: "" } }],
+          },
+        };
+      }
+      if (method === "Accessibility.getFullAXTree") return { nodes: mainTree };
+      if (method === "DOM.describeNode") return params["backendNodeId"] === 900 ? { node: { nodeName: "IFRAME", frameId: "child" } } : { node: { nodeName: "DIV" } };
+      if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
+      if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
+        const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
+        const args = (params["arguments"] as { value?: unknown }[] | undefined) ?? [];
+        if (declaration.includes("(budget, ...anchors) =>")) {
+          textReads.push(String(params["executionContextId"] ?? params["sessionId"] ?? ""));
+          if (textReads.length === 1) return { result: { value: { text: "Checkout\n\x010\x01", kinds: ["frame"], names: ["Pay"], more: false, where: "" } } };
+          childLoader = "child-new";
+          page!.framesChanged();
+          return { result: { value: { text: "Card number", kinds: [], names: [], more: false, where: "" } } };
+        }
+        if (declaration.includes("ardiaBrowseBackends") && args[0]?.value === "ardiaBrowseTextEls") return { result: { value: [900] } };
+        if (declaration.includes("=> document.title")) return { result: { value: "Shop" } };
+        if (method === "Runtime.evaluate") return undefined;
+        return { result: { value: null } };
+      }
+      return undefined;
+    });
+    page = await ctx.state.page();
+    const batch = observeModule.beginBatch(ctx.state);
+    try {
+      const report = await arrival(ctx, page, "about:blank", null);
+      expect(textReads.length).toBe(2);
+      expect(report).toBeNull();
+      expect(ctx.state.views.get(page.targetId)).toBeUndefined();
+      expect([...ctx.state.refs.values()]).toEqual([]);
+      expect(batch.current).toBeNull();
+      expect(page.frames.get("child")?.loader).toBe("child-new");
+    } finally {
+      await observeModule.endBatch(ctx.state, batch);
+    }
+  });
+
+  test("a rejected journal that allocated two child-frame ordinals in a fresh tab leaves no tab counter behind", async () => {
+    const { ctx } = rig();
+    const page = await ctx.state.page();
+    const tab = JSON.stringify([ctx.state.instance, page.targetId]);
+    expect(ctx.state.framesPerTab.has(tab)).toBe(false);
+    const journal = ctx.state.beginRefJournal(page);
+    ctx.state.refForNode(page, "child-a", 5);
+    ctx.state.refForNode(page, "child-b", 6);
+    expect(ctx.state.framesPerTab.get(tab)).toBe(2);
+    ctx.state.endRefJournal(journal, false);
+    expect(ctx.state.framesPerTab.has(tab)).toBe(false);
+    expect(ctx.state.frameOrdinals.size).toBe(0);
+  });
+
   test("a rejected arrival's journal undoes inline image and frame refs from the text read, restoring an overwritten one, and a kept journal leaves them", async () => {
     const { ctx } = rig();
     const page = await ctx.state.page();

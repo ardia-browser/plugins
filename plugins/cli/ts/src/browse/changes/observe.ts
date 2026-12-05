@@ -1138,10 +1138,21 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
     if ((await page.settledFrames()) === null) return null;
-    const unchanged = () => {
-      sameIdentity(page, nodes);
-      if (viewFrame(state, page) !== frame || page.url !== url || page.loader(frame) !== loader) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
-    };
+    const textFrames = new Map<string, { loader: string | null; session: string | null }>();
+    const unchanged: TextGuard = Object.assign(
+      () => {
+        sameIdentity(page, nodes);
+        if (viewFrame(state, page) !== frame || page.url !== url || page.loader(frame) !== loader) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
+        for (const [read, seen] of textFrames) {
+          if (!page.frames.has(read) || page.loader(read) !== seen.loader || page.sessionFor(read) !== seen.session) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
+        }
+      },
+      {
+        reading: (read: string) => {
+          if (!textFrames.has(read)) textFrames.set(read, { loader: page.loader(read), session: page.sessionFor(read) });
+        },
+      },
+    );
     unchanged();
     after = viewOf(state, page, nodes, title);
     report = diff(null, after);
@@ -1196,7 +1207,11 @@ function arrivalNotes(state: State, before: View | null, after: View): string | 
 
 const ARRIVAL_MOVED = "The page changed document while its arrival was being read, so nothing from it was kept";
 
-async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, before: View | null, unchanged: () => void = () => {}): Promise<void> {
+type TextGuard = (() => void) & { reading: (frame: string) => void };
+
+const UNGUARDED: TextGuard = Object.assign(() => {}, { reading: () => {} });
+
+async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, before: View | null, unchanged: TextGuard = UNGUARDED): Promise<void> {
   if (ctx.options["no_text"] || report.document === "unknown") return;
   const frame = viewFrame(ctx.state, page);
   let anchors: Node[];
@@ -1249,7 +1264,8 @@ async function resolveAnchors(page: Page, anchors: readonly Node[]): Promise<Ele
   return results.filter((element): element is Element => element !== null);
 }
 
-async function pageText(state: State, page: Page, frame: string, budget: number, anchors: readonly Node[], refs: Map<string, string>, nested = false, unchanged: () => void = () => {}): Promise<TextBlock | null> {
+async function pageText(state: State, page: Page, frame: string, budget: number, anchors: readonly Node[], refs: Map<string, string>, nested = false, unchanged: TextGuard = UNGUARDED): Promise<TextBlock | null> {
+  unchanged.reading(frame);
   const elements = await resolveAnchors(page, anchors);
   if (anchors.length > 0 && elements.length === 0) return null;
   const found = dict(await page.call(CHANGES_TEXT_JS, [budget, ...elements], { frame, read: true }));
