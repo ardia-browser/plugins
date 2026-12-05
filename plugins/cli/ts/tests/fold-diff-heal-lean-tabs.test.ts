@@ -859,6 +859,87 @@ describe("edge-case regressions", () => {
     expect(rebound(["find", "role", "button", "click", "--within", "@e1"], "e1", "e9")).toEqual(["find", "role", "button", "click", "--within", "@e9"]);
   });
 
+  function overlappingFailures() {
+    let created = 0;
+    const alive = new Set<string>();
+    const gates: (() => void)[] = [];
+    const reached: Promise<void>[] = [];
+    const arrive: (() => void)[] = [];
+    for (let at = 0; at < 2; at += 1) {
+      reached.push(new Promise<void>((resolve) => arrive.push(resolve)));
+    }
+    let motionCalls = 0;
+    const { ctx } = rig((method, params) => {
+      if (method === "Target.createTarget") {
+        created += 1;
+        alive.add(`T-OV-${created}`);
+        return { targetId: `T-OV-${created}` };
+      }
+      if (method === "Target.getTargets") {
+        return async () => {
+          if (created > 0) await reached[0];
+          return { targetInfos: [...alive].map((targetId) => ({ targetId, type: "page", url: "about:blank", title: "" })) };
+        };
+      }
+      if (method === "Target.closeTarget") {
+        alive.delete(String(params?.["targetId"] ?? ""));
+        return { success: true };
+      }
+      if (method === "Animation.setPlaybackRate") {
+        const at = motionCalls;
+        motionCalls += 1;
+        if (at > 1) return {};
+        return async () => {
+          await new Promise<void>((resolve) => {
+            gates[at] = resolve;
+            arrive[at]!();
+          });
+          throw new BrowseError("animation setup failed", null, "cdp_error");
+        };
+      }
+      if (method === "Runtime.evaluate") return { result: { value: "OK" } };
+      return undefined;
+    });
+    ctx.state.current = null;
+    ctx.state.hadTab = false;
+    ctx.state.opened.clear();
+    ctx.state.created.clear();
+    const release = async (firstFails: boolean) => {
+      await Promise.all(reached);
+      const order = firstFails ? [0, 1] : [1, 0];
+      gates[order[0]!]!();
+      await Bun.sleep(0);
+      gates[order[1]!]!();
+    };
+    return { ctx, reached, release };
+  }
+
+  for (const firstFails of [true, false]) {
+    test(`two overlapping failed tab new --instant-motion leave hadTab false (${firstFails ? "first" : "second"} fails first)`, async () => {
+      const { ctx, reached, release } = overlappingFailures();
+      const one = cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--background", "--instant-motion"]).then(() => "ok", () => "failed");
+      await reached[0];
+      expect(ctx.state.hadTab).toBe(true);
+      const two = cmdTab(new Ctx(ctx.state, {}, ctx.cwd, ctx.env, null, "tab"), ["new", "--background", "--instant-motion"]).then(() => "ok", () => "failed");
+      await release(firstFails);
+      expect(await Promise.all([one, two])).toEqual(["failed", "failed"]);
+      expect(ctx.state.opened.size).toBe(0);
+      expect(ctx.state.hadTab).toBe(false);
+    }, 30000);
+
+    test(`two overlapping failed background openTab calls leave hadTab false (${firstFails ? "first" : "second"} fails first)`, async () => {
+      const { ctx, release } = overlappingFailures();
+      const failing = 'openTab(null, { background: true, instantMotion: true }).then(() => "ok", () => "failed")';
+      const code = `const one = ${failing}; await listTabs(); const two = ${failing}; return [await one, await two];`;
+      const running = cmdScript(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, code, "script"), []);
+      await release(firstFails);
+      const res = await running;
+      expect((res.data as Record<string, unknown>)["value"]).toEqual(["failed", "failed"]);
+      expect(ctx.state.opened.size).toBe(0);
+      expect(ctx.state.hadTab).toBe(false);
+    }, 30000);
+  }
+
   test("a failed background openTab never erases hadTab that an overlapping open established, whichever starts first", async () => {
     for (const failingFirst of [true, false]) {
       let created = 0;

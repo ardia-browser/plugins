@@ -213,32 +213,7 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly views = new Map<string, unknown>();
   readonly snapshotsShown = new Map<string, unknown>();
   readonly readsShown = new Map<string, { origin: string; text: string }>();
-  readonly spaOrigins = new Map<string, number>();
   private readsShownChars = 0;
-
-  isSpaOrigin(origin: string, now = Date.now()): boolean {
-    if (!origin) return false;
-    const expires = this.spaOrigins.get(origin);
-    if (expires === undefined) return false;
-    if (expires <= now) {
-      this.spaOrigins.delete(origin);
-      return false;
-    }
-    this.spaOrigins.delete(origin);
-    this.spaOrigins.set(origin, expires);
-    return true;
-  }
-
-  rememberSpaOrigin(origin: string, ttlMs = 10 * 60 * 1000, now = Date.now()): void {
-    if (!origin) return;
-    if (this.spaOrigins.has(origin)) this.spaOrigins.delete(origin);
-    this.spaOrigins.set(origin, now + ttlMs);
-    while (this.spaOrigins.size > 256) {
-      const oldest = this.spaOrigins.keys().next().value;
-      if (oldest === undefined) break;
-      this.spaOrigins.delete(oldest);
-    }
-  }
 
   rememberRead(key: string, origin: string, text: string): void {
     const existing = this.readsShown.get(key);
@@ -289,7 +264,8 @@ export class State extends Refs implements temptabs.TempTabState {
   pinTab: boolean;
   backgroundLive: boolean | null = null;
   hadTab = false;
-  tabsOpened = 0;
+  readonly openingTabs = new Set<string>();
+  private committedTab = false;
   attached: string | null = null;
   lostTab: LostTab | null = null;
   notice: string | null = null;
@@ -757,8 +733,25 @@ export class State extends Refs implements temptabs.TempTabState {
       attached.dialogAttach = false;
     }
     this.hadTab = true;
+    if (!this.openingTabs.has(targetId)) this.committedTab = true;
     spent("attach_ms", started);
     return page;
+  }
+
+  tabOpening(targetId: string): void {
+    if (this.hadTab && this.openingTabs.size === 0) this.committedTab = true;
+    this.openingTabs.add(targetId);
+  }
+
+  tabOpened(targetId: string): void {
+    this.openingTabs.delete(targetId);
+    this.committedTab = true;
+    this.hadTab = true;
+  }
+
+  tabOpenFailed(targetId: string): void {
+    this.openingTabs.delete(targetId);
+    if (!this.committedTab && this.openingTabs.size === 0) this.hadTab = false;
   }
 
   attachedFully(page: Page): boolean {

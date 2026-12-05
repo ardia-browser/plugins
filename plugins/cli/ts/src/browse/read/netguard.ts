@@ -10,7 +10,7 @@ import { MAX_BODY } from "./readurl.ts";
 export type Resolver = (host: string) => Promise<string[]>;
 export type PinnedInit = { headers: Record<string, string>; signal: AbortSignal; ca?: string[] | null; maxBytes?: number; connectMs?: number; responseMs?: number };
 export type Pinned = { url: string; address: string };
-export type HopGuard = { check(url: string): Promise<Pinned | null>; admits(url: string, address: string): Promise<boolean>; request(pinned: Pinned, init: PinnedInit): Promise<Response> };
+export type HopGuard = { check(url: string): Promise<Pinned | null>; request(pinned: Pinned, init: PinnedInit): Promise<Response> };
 export type HomeTrust = { kind: "origin" } | { kind: "exact" } | { kind: "peer"; address: string | null };
 
 export const ORIGIN_TRUST: HomeTrust = { kind: "origin" };
@@ -142,10 +142,6 @@ function withoutFragment(url: string): string {
 
 function localName(host: string): boolean {
   return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".");
-}
-
-function bare(address: string): string {
-  return (address.replace(/^\[|\]$/gu, "").split("%")[0] as string).toLowerCase();
 }
 
 function hostOf(url: string): string {
@@ -286,7 +282,9 @@ function pinnedRequest(pinned: Pinned, init: PinnedInit): Promise<Response> {
     const headersTimer = setTimeout(() => abandon(new TransportError("timed out waiting for the response headers")), init.connectMs ?? CONNECT_TIMEOUT_MS);
     const responseTimer = setTimeout(() => abandon(new TransportError("timed out reading the response")), init.responseMs ?? RESPONSE_TIMEOUT_MS);
     responseTimer.unref?.();
-    init.signal.addEventListener("abort", stopTimers, { once: true });
+    const aborted = () => abandon(init.signal.reason instanceof Error ? init.signal.reason : new TransportError("the request was stopped"));
+    if (init.signal.aborted) aborted();
+    else init.signal.addEventListener("abort", aborted, { once: true });
     outgoing.on("error", (error: Error) => abandon(error));
     outgoing.end();
   });
@@ -297,7 +295,6 @@ export function hopGuard(base: string, resolve: Resolver = dnsResolve, trust: Ho
   const homeTarget = withoutFragment(base);
   let pinnedHome: string | null = home !== null && trust.kind === "peer" ? trust.address : null;
   let homeSeenPublic = false;
-  const homePrivate = new Set<string>(pinnedHome === null ? [] : [bare(pinnedHome)]);
   const trusted = (url: string) => home !== null && (trust.kind === "exact" ? withoutFragment(url) === homeTarget : originOf(url) === home);
   const pick = async (url: string): Promise<string | null> => {
     const host = hostOf(url);
@@ -317,22 +314,10 @@ export function hopGuard(base: string, resolve: Resolver = dnsResolve, trust: Ho
       return addresses[0] as string;
     }
     if (atHome && trust.kind !== "peer" && !homeSeenPublic && addresses.every(privateAddress)) {
-      for (const address of addresses) homePrivate.add(bare(address));
-      pinnedHome ??= addresses[0] as string;
+      pinnedHome = addresses[0] as string;
       return pinnedHome;
     }
     return null;
-  };
-  const admits = async (url: string, address: string): Promise<boolean> => {
-    if (originOf(url) === null || carriesCredentials(url)) return false;
-    const peer = bare(address);
-    if (!net.isIP(peer)) return false;
-    if (!privateAddress(peer)) return true;
-    if (!trusted(url)) return false;
-    const host = hostOf(url);
-    if (net.isIP(host)) return bare(host) === peer;
-    if (trust.kind !== "peer" && homePrivate.size === 0 && !homeSeenPublic) await pick(url);
-    return !homeSeenPublic && homePrivate.has(peer);
   };
   const check = async (url: string): Promise<Pinned | null> => {
     if (originOf(url) === null) return null;
@@ -340,5 +325,5 @@ export function hopGuard(base: string, resolve: Resolver = dnsResolve, trust: Ho
     const address = await pick(url);
     return address === null ? null : { url, address };
   };
-  return { check, admits, request: pinnedRequest };
+  return { check, request: pinnedRequest };
 }

@@ -29,7 +29,7 @@ import { background, knownCollector } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
-import { markShown, remember, view, viewFrame } from "./views.ts";
+import { markShown, remember, rememberIf, view, viewFrame } from "./views.ts";
 
 async function collect(state: State, page: Page): Promise<Node[]> {
   const snapshots = Refs.snapshots;
@@ -1128,14 +1128,16 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
   let after: View;
   try {
     await page.refreshFrames();
+    const frame = viewFrame(state, page);
+    const url = page.url;
+    const loader = page.loader(frame);
+    const sameDocument = () => viewFrame(state, page) === frame && page.url === url && page.loader(frame) === loader;
     nodes = await collect(state, page);
-    const collectedFrame = viewFrame(state, page);
-    const collectedUrl = page.url;
-    const collectedLoader = page.loader(collectedFrame);
-    adoptRefs(state, page, nodes);
     await readChromeDestinations(page, nodes);
-    if (viewFrame(state, page) !== collectedFrame || page.url !== collectedUrl || page.loader(collectedFrame) !== collectedLoader) return null;
-    after = await remember(state, page, nodes);
+    const seen = await rememberIf(state, page, nodes, sameDocument);
+    if (seen === null) return null;
+    adoptRefs(state, page, nodes);
+    after = seen;
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return null;

@@ -684,8 +684,6 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
     const state = run.ctx.state;
     const prevCurrent = state.current;
     const prevPinned = state.pinnedTarget;
-    const prevHadTab = state.hadTab;
-    const prevTabsOpened = state.tabsOpened;
     const prevLostTab = state.lostTab;
     let createdId: string | null = null;
     try {
@@ -700,12 +698,13 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
           (id) => {
             createdId = id;
             run.openedInRun.add(id);
+            state.tabOpening(id);
           },
           activate,
         );
         return [opened, await pageTitle(opened)] as const;
       });
-      state.tabsOpened += 1;
+      state.tabOpened(page.targetId);
       const tabId = run.ctx.state.tabId(page.targetId);
       return { ok: true, text: page.url || "about:blank", data: { tabId, targetId: page.targetId, url: page.url, title, owned: true, openedBySession: true }, url: page.url };
     } catch (error) {
@@ -726,7 +725,7 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
             if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = prevPinned;
           }
           if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
-          if (!prevHadTab && state.tabsOpened === prevTabsOpened && state.current === null && state.opened.size === 0) state.hadTab = false;
+          state.tabOpenFailed(targetId);
         });
       }
       return pageFailure(error, index);

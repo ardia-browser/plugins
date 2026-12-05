@@ -101,8 +101,6 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
     const activate = options["background"] !== true;
     const prevCurrent = state.current;
     const prevPinned = state.pinnedTarget;
-    const prevHadTab = state.hadTab;
-    const prevTabsOpened = state.tabsOpened;
     const prevLostTab = state.lostTab;
     let createdId: string | null = null;
     try {
@@ -115,11 +113,12 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
         abandonedTab(ctx),
         (id) => {
           createdId = id;
+          state.tabOpening(id);
         },
         activate,
         profile,
       );
-      state.tabsOpened += 1;
+      state.tabOpened(page.targetId);
       const data: Record<string, unknown> = { tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}) };
       let text = page.url || "about:blank";
       if (options["lean"] && !pageModes(page).lean) {
@@ -147,9 +146,9 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
             if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = prevPinned;
           }
           if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
-          if (!prevHadTab && state.tabsOpened === prevTabsOpened && state.current === null && state.opened.size === 0) state.hadTab = false;
+          state.tabOpenFailed(targetId);
         });
-      }
+      } else if (createdId !== null) state.openingTabs.delete(createdId);
       throw error;
     }
   }

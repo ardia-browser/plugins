@@ -12,11 +12,9 @@ import { run as fetchRun, fetchUrl } from "../src/browse/read/fetch.ts";
 import * as netguard from "../src/browse/read/netguard.ts";
 import { hopGuard, privateAddress } from "../src/browse/read/netguard.ts";
 import * as pages from "../src/browse/read/pages.ts";
-import { type PageRecord, readAuto, readers } from "../src/browse/read/pages.ts";
+import { AUTO_NEEDS_BROWSER, type PageRecord, readAuto, readers } from "../src/browse/read/pages.ts";
 import * as pdftext from "../src/browse/read/pdftext.ts";
 import { extractHtml } from "../src/browse/read/readurl.ts";
-import type { Page } from "../src/browse/state/page.ts";
-import { State } from "../src/browse/state/state.ts";
 import { BOUNDARY_OPEN, SPOOF_REPLACEMENT } from "../src/browse/untrusted.ts";
 
 const origReadIn = readers.readIn;
@@ -62,41 +60,6 @@ function scratch(): string {
   return dir;
 }
 
-function fakeReaderCtx(): Ctx {
-  const fakePage = {
-    targetId: "T_TMP",
-    sessionId: "S_TMP",
-    navigationsSent: 0,
-    attach: async () => {},
-    keepAwake: async () => {},
-    enableNetwork: async () => {},
-    detach: () => {},
-    state: { targetInfos: new Map() },
-  } as unknown as Page;
-  const state = new State({} as never, {} as never);
-  (state as unknown as { registry: Record<string, unknown> }).registry = {
-    claimOrphans: () => [],
-    reserveTemporary: () => "slot-1",
-    noteTemporary: () => {},
-    dropTemporary: () => {},
-    reserveClose: () => false,
-    nonces: () => new Map(),
-  };
-  const fakeBrowser = {
-    closed: false,
-    send: async (method: string) => {
-      if (method === "Target.createTarget") return { targetId: "T_TMP" };
-      if (method === "Target.getTargets") return { targetInfos: [] };
-      return {};
-    },
-    sendToTarget: async () => ({}),
-  };
-  state.browser = fakeBrowser as never;
-  state.connect = async () => fakeBrowser as never;
-  readers.makePage = () => fakePage;
-  return { state, options: {}, stdin: null } as unknown as Ctx;
-}
-
 async function failure(work: Promise<unknown>): Promise<unknown> {
   try {
     await work;
@@ -127,7 +90,7 @@ describe("P1-1 read --auto guards explicit URLs and their redirects", () => {
       return { url, finalUrl: url, source: "browser", title: "Tab", text: LONG };
     };
     const start = `http://127.0.0.1:${site.port}/start`;
-    const out = await readAuto(fakeReaderCtx(), [start], null, 5, {});
+    const out = await readAuto([start], 5, {});
     expect(tabs).toEqual([]);
     expect(String(out[0]?.["error"] ?? "")).toContain("private, local or link-local");
     expect(String(out[0]?.["text"] ?? "")).not.toContain("SECRET");
@@ -139,17 +102,22 @@ describe("P1-1 read --auto guards explicit URLs and their redirects", () => {
     readers.readIn = async () => {
       throw new Error("must not open a tab");
     };
-    const out = await readAuto(fakeReaderCtx(), [`http://127.0.0.1:${site.port}/doc`], null, 5, {});
+    const out = await readAuto([`http://127.0.0.1:${site.port}/doc`], 5, {});
     expect(out[0]?.["source"]).toBe("http");
     expect(String(out[0]?.["text"])).toContain("Readable article text");
   });
 
-  test("a browser fallback that lands on another origin the policy denies returns no content", async () => {
+  test("a page that needs the browser is reported and never opened in a tab, so no browser landing is ever read", async () => {
+    const tabs: string[] = [];
     readers.readHttpOne = async (url) => ({ url, finalUrl: url, source: "http", title: "App", text: SHELL });
-    readers.readIn = async (_page, url) => ({ url, finalUrl: "http://127.0.0.1:9/internal", source: "browser", title: "Internal", text: "INTERNAL ONLY" });
-    const out = await readAuto(fakeReaderCtx(), ["https://93.184.216.34/app"], null, 5, {});
+    readers.readIn = async (_page, url) => {
+      tabs.push(url);
+      return { url, finalUrl: "http://127.0.0.1:9/internal", source: "browser", title: "Internal", text: "INTERNAL ONLY" };
+    };
+    const out = await readAuto(["https://93.184.216.34/app"], 5, {});
+    expect(tabs).toEqual([]);
     expect(String(out[0]?.["text"] ?? "")).not.toContain("INTERNAL ONLY");
-    expect(String(out[0]?.["error"] ?? "")).toContain("private, local or link-local");
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
   });
 });
 
@@ -221,7 +189,7 @@ describe("P1-2 private-network trust needs a verified source", () => {
     };
     const link = "http://127.0.0.1:8123/doc";
     const sources = new Map<string, unknown>([[link, { url: "http://127.0.0.1:8123/list", address: "127.0.0.1" }]]);
-    const out = await readAuto(fakeReaderCtx(), [link], null, 5, {}, sources as never);
+    const out = await readAuto([link], 5, {}, sources as never);
     expect(out[0]?.["source"]).toBe("http");
     expect(await (seen as netguard.HopGuard | null)?.check(link)).toEqual({ url: link, address: "127.0.0.1" });
   });
@@ -371,19 +339,14 @@ describe("P2-7 URL credentials never leave as Basic auth or in output", () => {
   });
 });
 
-describe("P2-8 the browser fallback starts as HTTP results arrive", () => {
-  test("a page that needs the browser starts in a tab while other HTTP reads are still running, and output keeps input order", async () => {
+describe("P2-8 read --auto keeps input order without a browser", () => {
+  test("pages that need the browser are reported beside HTTP reads in input order, and no tab opens", async () => {
     const tabs: string[] = [];
     const a = "https://a.example/";
     const b = "https://b.example/";
     const c = "https://c.example/";
-    let aSawTab = false;
     readers.readHttpOne = async (url) => {
-      if (url === a) {
-        for (let turn = 0; turn < 200 && !tabs.includes(c); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-        aSawTab = tabs.includes(c);
-        return { url, finalUrl: url, source: "http", title: "App", text: SHELL };
-      }
+      if (url === a) await new Promise((resolve) => setTimeout(resolve, 20));
       if (url === b) return { url, finalUrl: url, source: "http", title: "Docs", text: LONG };
       return { url, finalUrl: url, source: "http", title: "App", text: SHELL };
     };
@@ -391,13 +354,12 @@ describe("P2-8 the browser fallback starts as HTTP results arrive", () => {
       tabs.push(url);
       return { url, finalUrl: url, source: "browser", title: "Tab", text: LONG };
     };
-    const out = await readAuto(fakeReaderCtx(), [a, b, c], null, 5, {});
-    expect(aSawTab).toBe(true);
-    expect(tabs).toEqual([c, a]);
-    expect(out.map((record) => [record["url"], record["source"]])).toEqual([
-      [a, "browser"],
+    const out = await readAuto([a, b, c], 5, {});
+    expect(tabs).toEqual([]);
+    expect(out.map((record) => [record["url"], record["code"] ?? record["source"]])).toEqual([
+      [a, AUTO_NEEDS_BROWSER],
       [b, "http"],
-      [c, "browser"],
+      [c, AUTO_NEEDS_BROWSER],
     ]);
   });
 });

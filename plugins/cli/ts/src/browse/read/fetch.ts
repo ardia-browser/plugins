@@ -75,6 +75,16 @@ export function reasonOf(error: unknown): string {
 
 class FetchTimeout extends Error {}
 
+export class AutoPdf extends BrowseError {
+  constructor(url: string) {
+    super(`${url} is a PDF, and read --auto doesn't extract PDFs; read it without --auto (ardia browse read ${url})`, null, "auto_pdf");
+  }
+}
+
+function declaredKind(response: Response): string {
+  return pyStrip((response.headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
+}
+
 async function readBody(response: Response, limit: number, arm: () => void): Promise<Uint8Array> {
   const reader = (response.body as ReadableStream<Uint8Array> | null)?.getReader();
   if (!reader) return new Uint8Array();
@@ -244,20 +254,24 @@ export async function fetchUrl(
         response.body?.cancel().catch(() => {});
         return [response.status, "", "", url];
       }
+      if (speculative && declaredKind(response) === "application/pdf") {
+        response.body?.cancel().catch(() => {});
+        throw new AutoPdf(url);
+      }
       arm();
       body = await readBody(response, MAX_BODY + 1, arm);
       Object.defineProperty(response, "finalUrl", { value: landed });
     } catch (error) {
-      if (error instanceof UnsafeAddress || error instanceof UrlCredentials) throw error;
+      if (error instanceof UnsafeAddress || error instanceof UrlCredentials || error instanceof AutoPdf) throw error;
       if (error instanceof Cancelled || controller.signal.reason instanceof Cancelled) throw new Cancelled();
       if (controller.signal.reason instanceof FetchTimeout) throw new BrowseError(`Couldn't fetch ${url}: timed out`);
       throw new BrowseError(`Couldn't fetch ${url}: ${reasonOf(error)}`);
     }
     const contentType = response.headers.get("content-type") ?? "";
     const final = (response as unknown as { finalUrl: string }).finalUrl;
-    const sentKind = pyStrip(contentType.split(";")[0] as string).toLowerCase();
+    const sentKind = declaredKind(response);
     const pdf = sentKind === "application/pdf" || (body[0] === 0x25 && body[1] === 0x50 && body[2] === 0x44 && body[3] === 0x46);
-    if (speculative && pdf) throw new BrowseError(`${url} is a PDF, and read --auto doesn't extract PDFs; read it without --auto (ardia browse read ${url})`, null, "auto_pdf");
+    if (speculative && pdf) throw new AutoPdf(url);
     const readableKind = speculative ? speculativeKind(sentKind, body) : sentKind;
     if (readableKind === null) throw new BrowseError(`${url} sent ${sentKind || "no content type"}, which HTTP reads don't take as a page`, null, "http_incomplete");
     const kind = readableKind;
@@ -384,9 +398,8 @@ const SPA_HTML_MARKER = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*
 
 export async function run(given: string, options: ReadOptions, globalOptions: ReadOptions, guard: HopGuard | null = null): Promise<Result> {
   const url = normalizeUrl(given);
-  const rawTimeout = Number(options["timeout"] || 10000) / 1000;
+  const timeout = Number(options["timeout"] || 10000) / 1000;
   const speculative = Boolean(options["speculative"]);
-  const timeout = speculative ? Math.min(rawTimeout, 4) : rawTimeout;
   const filter = (options["filter"] as string | undefined) ?? null;
   if (options["fast"]) {
     const probe: Probe = { tried: [], binary: null, guard: null };

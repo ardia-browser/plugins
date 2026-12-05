@@ -8,16 +8,14 @@ import { untilCancelled } from "../src/browse/cdp/cancel.ts";
 import type { Ctx } from "../src/browse/commands/ctx.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { renderPlain, Result } from "../src/browse/daemon/render.ts";
-import { PDFTEXT_FETCH, READPAGES_EXTRACT, READPAGES_LINKS, READPAGES_SETTLE_PROBE } from "../src/browse/js/index.ts";
-import { EXACT_TRUST, type HopGuard, hopGuard, type Pinned, type PinnedInit } from "../src/browse/read/netguard.ts";
+import { hopGuard, type Pinned, type PinnedInit } from "../src/browse/read/netguard.ts";
 import * as pages from "../src/browse/read/pages.ts";
-import { type PageRecord, readAuto, readers, readIn } from "../src/browse/read/pages.ts";
+import { AUTO_NEEDS_BROWSER, type LinkSource, type PageRecord, readAuto, readers } from "../src/browse/read/pages.ts";
 import * as pdftext from "../src/browse/read/pdftext.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 import { monotonic } from "../src/browse/state/wait.ts";
-import { cleanup, emit, type Rig, rig } from "./m3/capture-helpers.ts";
-import { MAIN, LOADER } from "./m3/core-helpers.ts";
+import { cleanup, rig } from "./m3/capture-helpers.ts";
 
 const origReadIn = readers.readIn;
 const origReadHttpOne = readers.readHttpOne;
@@ -43,18 +41,20 @@ afterAll(() => {
   for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function serve(handler: (request: Request) => Response): { port: number; hits: string[] } {
+function serve(handler: (request: Request, base: string) => Response | Promise<Response>): { base: string; hits: string[] } {
   const hits: string[] = [];
+  let base = "";
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch: (request) => {
       hits.push(new URL(request.url).pathname);
-      return handler(request);
+      return handler(request, base);
     },
   });
+  base = `http://127.0.0.1:${server.port}`;
   servers.push(server);
-  return { port: server.port as number, hits };
+  return { base, hits };
 }
 
 function scratch(): string {
@@ -63,7 +63,20 @@ function scratch(): string {
   return dir;
 }
 
-function fakeReaderCtx(): Ctx {
+function noTabs(): string[] {
+  const tabs: string[] = [];
+  readers.readIn = async (_page, url) => {
+    tabs.push(url);
+    return untilCancelled(new Promise<PageRecord>(() => {}));
+  };
+  readers.linksIn = async (_page, listing) => {
+    tabs.push(listing);
+    return untilCancelled(new Promise<string[]>(() => {}));
+  };
+  return tabs;
+}
+
+function fakeReaderCtx(extra: Record<string, unknown> = {}): Ctx {
   const fakePage = {
     targetId: "T_TMP",
     sessionId: "S_TMP",
@@ -95,217 +108,186 @@ function fakeReaderCtx(): Ctx {
   state.browser = fakeBrowser as never;
   state.connect = async () => fakeBrowser as never;
   readers.makePage = () => fakePage;
-  return { state, options: {}, stdin: null } as unknown as Ctx;
+  return { state, options: extra, stdin: null } as unknown as Ctx;
 }
 
 const LONG = "Static documentation body that reads fine over HTTP. ".repeat(6);
-const SHELL = "Please enable JavaScript to run this app.";
-const PUBLIC_APP = "https://93.184.216.34/app";
-const PRIVATE_ADMIN = "http://10.0.0.5/admin";
+const SHELL = `<html><head><title>App</title></head><body><div id="root"></div><noscript>Please enable JavaScript to run this app.</noscript></body></html>`;
+const ARTICLE = `<html><head><title>Article</title></head><body><main><p>${"Readable article text for the HTTP reader. ".repeat(10)}</p></main></body></html>`;
+const html = (body: string) => new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
 
-type Browsed = { rig: Rig; page: Page; answered: (requestId: string) => Promise<string | null> };
+describe("R3 P1-1 a guarded read never hands a page to the browser", () => {
+  test("read --auto on a page that needs JavaScript reports auto_needs_browser and opens no tab", async () => {
+    const site = serve(() => html(SHELL));
+    const tabs = noTabs();
+    const started = monotonic();
+    const result = await pages.run(fakeReaderCtx(), { auto: true }, [`${site.base}/app`]);
+    const record = (result.data as { pages: PageRecord[] }).pages[0] as PageRecord;
+    expect(tabs).toEqual([]);
+    expect(record["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(String(record["error"])).toContain("read it without --auto");
+    expect(result.failed).toBe(true);
+    expect(monotonic() - started).toBeLessThan(3);
+  }, 10000);
 
-type Navigation = (browsed: Browsed) => Promise<Record<string, unknown>>;
-
-async function browsing(navigate: Navigation, extract: () => unknown = () => ({ title: "Doc", text: LONG, status: 200, matched: true }), contentType = "text/html"): Promise<Browsed> {
-  let browsed: Browsed | null = null;
-  const made = rig((method, params) => {
-    if (method === "Page.navigate") return () => navigate(browsed as Browsed);
-    if (method !== "Runtime.callFunctionOn") return undefined;
-    const fn = String(params["functionDeclaration"]);
-    if (fn === READPAGES_SETTLE_PROBE) return { result: { type: "object", value: ["complete", "fp", false, true, 0] } };
-    if (fn === "() => document.readyState") return { result: { type: "string", value: "complete" } };
-    if (fn === "() => document.contentType") return { result: { type: "string", value: contentType } };
-    if (fn === READPAGES_EXTRACT) {
-      const answer = extract();
-      return answer instanceof Promise ? () => answer as Promise<Record<string, unknown>> : { result: { type: "object", value: answer } };
-    }
-    if (fn === READPAGES_LINKS) return { result: { type: "object", value: ["http://10.0.0.5/internal-page"] } };
-    if (fn === PDFTEXT_FETCH) return { result: { type: "object", value: { data: Buffer.from("%PDF-1.4\n").toString("base64") } } };
-    return undefined;
-  });
-  const page = await made.ctx.state.page();
-  const answered = async (requestId: string): Promise<string | null> => {
-    for (let turn = 0; turn < 60; turn += 1) {
-      const found = made.browser.sent.find((entry) => (entry.method === "Fetch.continueRequest" || entry.method === "Fetch.failRequest") && entry.params["requestId"] === requestId);
-      if (found) return found.method;
-      await Bun.sleep(5);
-    }
-    return null;
-  };
-  browsed = { rig: made, page, answered };
-  return browsed;
-}
-
-function paused(browsed: Browsed, requestId: string, url: string): void {
-  emit(browsed.rig.state, browsed.page, "Fetch.requestPaused", { requestId, request: { url, method: "GET" }, resourceType: "Document", frameId: MAIN });
-}
-
-function responded(browsed: Browsed, requestId: string, url: string, address: string): void {
-  emit(browsed.rig.state, browsed.page, "Network.responseReceived", {
-    requestId,
-    loaderId: LOADER,
-    type: "Document",
-    frameId: MAIN,
-    response: { url, status: 200, mimeType: "text/html", remoteIPAddress: address },
-  });
-}
-
-const redirectToPrivate: Navigation = async (browsed) => {
-  paused(browsed, "R1", PUBLIC_APP);
-  await browsed.answered("R1");
-  paused(browsed, "R2", PRIVATE_ADMIN);
-  if ((await browsed.answered("R2")) === "Fetch.failRequest") return { frameId: MAIN, loaderId: LOADER, errorText: "net::ERR_BLOCKED_BY_CLIENT" };
-  responded(browsed, "R2", PRIVATE_ADMIN, "10.0.0.5");
-  return { frameId: MAIN, loaderId: LOADER };
-};
-
-function landsAt(address: string): Navigation {
-  return async (browsed) => {
-    paused(browsed, "R1", PUBLIC_APP);
-    await browsed.answered("R1");
-    responded(browsed, "R1", PUBLIC_APP, address);
-    return { frameId: MAIN, loaderId: LOADER };
-  };
-}
-
-describe("P1-1 a policy-bound browser load is checked before Chromium sends it", () => {
-  test("a redirect to a private address during the --auto browser fallback is failed before the request goes out", async () => {
-    const browsed = await browsing(redirectToPrivate, () => ({ title: "Admin", text: `SECRET internal admin data. ${LONG}`, status: 200, matched: true }));
-    const got = await readIn(browsed.page, PUBLIC_APP, null, 3, {}, monotonic() + 3, hopGuard(PUBLIC_APP, undefined, EXACT_TRUST));
-    const methods = browsed.rig.browser.sent.map((entry) => entry.method);
-    expect(methods.indexOf("Fetch.enable")).toBeGreaterThanOrEqual(0);
-    expect(methods.indexOf("Fetch.enable")).toBeLessThan(methods.indexOf("Page.navigate"));
-    expect(await browsed.answered("R2")).toBe("Fetch.failRequest");
-    expect(await browsed.answered("R1")).toBe("Fetch.continueRequest");
-    expect(String(got["text"] ?? "")).not.toContain("SECRET");
-    expect(String(got["error"] ?? "")).toContain("private, local or link-local");
+  test("a named --links listing under --auto is fetched over pinned HTTP, never in a tab, and its private cross-host link is refused", async () => {
+    const site = serve((request) => {
+      const where = new URL(request.url).pathname;
+      if (where === "/list") return html(`<html><body><a href="/a">A</a> <a href="http://10.0.0.5:9/internal">internal</a> <a href="/list">self</a></body></html>`);
+      return html(ARTICLE);
+    });
+    const tabs = noTabs();
+    const result = await pages.run(fakeReaderCtx(), { auto: true, links: "*" }, [`${site.base}/list`]);
+    const records = (result.data as { pages: PageRecord[] }).pages;
+    expect(tabs).toEqual([]);
+    expect(records.map((record) => record["url"])).toEqual([`${site.base}/a`, "http://10.0.0.5:9/internal"]);
+    expect(String(records[0]?.["text"])).toContain("Readable article text");
+    expect(String(records[1]?.["error"])).toContain("private, local or link-local");
+    expect(site.hits).toEqual(["/list", "/a"]);
   });
 
-  test("a same-origin landing whose Chromium peer address is private is refused", async () => {
-    const browsed = await browsing(landsAt("10.0.0.5"), () => ({ title: "Internal", text: `INTERNAL ONLY. ${LONG}`, status: 200, matched: true }));
-    const got = await readIn(browsed.page, PUBLIC_APP, null, 3, {}, monotonic() + 3, hopGuard(PUBLIC_APP, undefined, EXACT_TRUST));
-    expect(String(got["text"] ?? "")).not.toContain("INTERNAL ONLY");
-    expect(String(got["error"] ?? "")).toContain("10.0.0.5");
-  });
-
-  test("the same landing from its public address is read normally", async () => {
-    const browsed = await browsing(landsAt("93.184.216.34"));
-    const got = await readIn(browsed.page, PUBLIC_APP, null, 3, {}, monotonic() + 3, hopGuard(PUBLIC_APP, undefined, EXACT_TRUST));
-    expect(got["error"]).toBeUndefined();
-    expect(String(got["text"])).toContain("Static documentation body");
-  });
-
-  test("a named --links listing that redirects to a private address is refused before that request goes out", async () => {
-    const browsed = await browsing(redirectToPrivate);
-    const listing = PUBLIC_APP;
-    const error = await readers
-      .linksIn(browsed.page, listing, "*", 3, () => true, false, hopGuard(listing, undefined, EXACT_TRUST))
-      .then(() => null)
-      .catch((caught: unknown) => caught);
+  test("a named private listing that redirects elsewhere on the private network is refused before the redirect is fetched", async () => {
+    const site = serve((request, base) => {
+      if (new URL(request.url).pathname === "/list") return new Response(null, { status: 302, headers: { location: `${base}/other` } });
+      return html(`<html><body><a href="/secret">secret</a></body></html>`);
+    });
+    const tabs = noTabs();
+    const error = await pages.run(fakeReaderCtx(), { auto: true, links: "*" }, [`${site.base}/list`]).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(BrowseError);
-    expect((error as BrowseError).code).toBe("unsafe_address");
-    expect(await browsed.answered("R2")).toBe("Fetch.failRequest");
+    expect((error as BrowseError).text).toContain("private, local or link-local");
+    expect(tabs).toEqual([]);
+    expect(site.hits).toEqual(["/list"]);
   });
 
-  test("listings collected for --auto or --http are loaded under the named URL's guard", async () => {
-    const ctx = fakeReaderCtx();
-    const seen: (HopGuard | null | undefined)[] = [];
-    readers.linksIn = async (_page, _listing, _pattern, _timeout, _wanted, _lean, guard?: HopGuard | null) => {
-      seen.push(guard);
-      return ["https://93.184.216.34/next"];
-    };
-    await pages.collectLinksFrom(ctx, [PUBLIC_APP], "*", 3, new Map(), false, true);
-    expect(seen.length).toBe(1);
-    expect(seen[0]).toBeTruthy();
-    expect(await (seen[0] as HopGuard).check(PRIVATE_ADMIN)).toBeNull();
-    expect(await (seen[0] as HopGuard).check(PUBLIC_APP)).not.toBeNull();
+  test("links on a named private listing are pinned to the exact address the listing was fetched from", async () => {
+    const site = serve(() => html(`<html><body><a href="/a">A</a></body></html>`));
+    const sources = new Map<string, LinkSource>();
+    const [, , picked] = await pages.collectLinksOverHttp([`${site.base}/list`], "*", 3, sources);
+    expect(picked).toEqual([`${site.base}/a`]);
+    expect(sources.get(`${site.base}/a`)).toEqual({ url: `${site.base}/list`, address: "127.0.0.1" });
   });
 });
 
+describe("R3 P1-2 read --auto never touches the browser's Fetch interception", () => {
+  test("a page that needs the browser sends no Fetch, Target or Page command", async () => {
+    const site = serve(() => html(SHELL));
+    const { browser, ctx } = rig();
+    noTabs();
+    await pages.run(ctx, { auto: true }, [`${site.base}/app`]);
+    expect(browser.sent.filter((entry) => /^(Fetch|Target|Page)\./u.test(entry.method))).toEqual([]);
+  });
+});
+
+describe("R3 P2-3 a declared PDF is refused before its body is read", () => {
+  test("a PDF whose body stalls is refused at once with auto_pdf and never opened in the browser", async () => {
+    pdftext.tools.osascript = "/nonexistent/should-not-run";
+    const site = serve(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("%PDF-1.4\n"));
+            },
+          }),
+          { headers: { "content-type": "Application/PDF; name=report.pdf" } },
+        ),
+    );
+    const tabs = noTabs();
+    const started = monotonic();
+    const out = await readAuto([`${site.base}/report.pdf`], 3, {});
+    expect(monotonic() - started).toBeLessThan(1.5);
+    expect(tabs).toEqual([]);
+    expect(String(out[0]?.["error"])).toContain("--auto doesn't extract PDFs");
+    expect(out[0]?.["text"]).toBeUndefined();
+  }, 10000);
+
+  test("a PDF found by sniffing a generic type is still refused and never opened in the browser", async () => {
+    pdftext.tools.osascript = "/nonexistent/should-not-run";
+    const site = serve(() => new Response(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")));
+    const tabs = noTabs();
+    const out = await readAuto([`${site.base}/doc`], 3, {});
+    expect(tabs).toEqual([]);
+    expect(String(out[0]?.["error"] ?? "")).toContain("--auto doesn't extract PDFs");
+  }, 10000);
+});
+
+describe("R3 P2-5 one failing page never cancels its siblings", () => {
+  test("an unexpected error on one --auto page keeps the other pages' reads, in input order", async () => {
+    const a = "https://a.example/";
+    const b = "https://b.example/";
+    const c = "https://c.example/";
+    noTabs();
+    readers.readHttpOne = async (url) => {
+      if (url === b) throw new TypeError("reader blew up");
+      if (url === c) await new Promise((resolve) => setTimeout(resolve, 30));
+      return { url, finalUrl: url, source: "http", title: "Doc", text: LONG };
+    };
+    const out = await readAuto([a, b, c], 5, {});
+    expect(out.map((record) => record["url"])).toEqual([a, b, c]);
+    expect(out[0]?.["text"]).toBe(LONG);
+    expect(String(out[1]?.["error"])).toContain("reader blew up");
+    expect(out[2]?.["text"]).toBe(LONG);
+  });
+
+  test("an unexpected error on one --http page keeps the other pages' reads", async () => {
+    const a = "https://a.example/";
+    const b = "https://b.example/";
+    readers.readHttpOne = async (url) => {
+      if (url === a) throw new TypeError("reader blew up");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { url, finalUrl: url, source: "http", title: "Doc", text: LONG };
+    };
+    const out = await pages.readHttp([a, b], { http: true });
+    expect(String(out[0]?.["error"])).toContain("reader blew up");
+    expect(out[1]?.["text"]).toBe(LONG);
+  });
+});
+
+describe("R3 P2-6 a guarded read ends at the page's deadline", () => {
+  test("a server that never answers ends the --auto read at its timeout and opens no tab", async () => {
+    const site = serve(() => new Promise<Response>(() => {}));
+    const tabs = noTabs();
+    const started = monotonic();
+    const out = await readAuto([`${site.base}/slow`], 0.4, {});
+    expect(monotonic() - started).toBeLessThan(1.5);
+    expect(tabs).toEqual([]);
+    expect(String(out[0]?.["error"])).toContain("timed out");
+  }, 10000);
+
+  test("a named listing that never answers ends at its timeout", async () => {
+    const site = serve(() => new Promise<Response>(() => {}));
+    const started = monotonic();
+    const [, , , failures] = await pages.collectLinksOverHttp([`${site.base}/list`], "*", 0.4);
+    expect(monotonic() - started).toBeLessThan(1.5);
+    expect(failures[0]?.error).toContain("timed out");
+  }, 10000);
+});
+
 describe("P1-2 --links --http keeps the links' source-bound guard", () => {
-  function linkedCtx(link: string, extraOptions: Record<string, unknown> = {}): Ctx {
-    const ctx = fakeReaderCtx();
-    (ctx as unknown as { options: Record<string, unknown> }).options = extraOptions;
-    readers.linksIn = async () => [link];
-    return ctx;
+  function listingSite(link: string): { base: string; hits: string[] } {
+    return serve((request) => (new URL(request.url).pathname === "/list" ? html(`<html><body><a href="${link}">link</a></body></html>`) : html(ARTICLE)));
   }
 
-  test("the batch path refuses a private link found on a public listing without fetching it", async () => {
-    const site = serve(() => new Response(`<html><body><main><p>${"INTERNAL link body. ".repeat(20)}</p></main></body></html>`, { headers: { "content-type": "text/html" } }));
-    const link = `http://127.0.0.1:${site.port}/internal`;
-    const result = await pages.run(linkedCtx(link), { http: true, links: "*" }, [PUBLIC_APP]);
+  test("the batch path refuses a private cross-host link found on a listing without fetching it", async () => {
+    const site = listingSite("http://10.0.0.5:9/internal");
+    const result = await pages.run(fakeReaderCtx(), { http: true, links: "*" }, [`${site.base}/list`]);
     const records = (result.data as { pages: PageRecord[] }).pages;
-    expect(site.hits).toEqual([]);
+    expect(site.hits).toEqual(["/list"]);
     expect(String(records[0]?.["error"] ?? "")).toContain("private, local or link-local");
   });
 
-  test("the single --out path refuses a private link found on a public listing without fetching it", async () => {
-    const site = serve(() => new Response("INTERNAL", { headers: { "content-type": "text/plain" } }));
-    const link = `http://127.0.0.1:${site.port}/internal.txt`;
-    const result = await pages.run(linkedCtx(link, { out_body: "saved.txt" }), { http: true, links: "*", limit: "1" }, [PUBLIC_APP]);
-    expect(site.hits).toEqual([]);
+  test("the single --out path refuses a private cross-host link found on a listing without fetching it", async () => {
+    const site = listingSite("http://10.0.0.5:9/internal.txt");
+    const result = await pages.run(fakeReaderCtx({ out_body: "saved.txt" }), { http: true, links: "*", limit: "1" }, [`${site.base}/list`]);
+    expect(site.hits).toEqual(["/list"]);
     expect(JSON.stringify(result.data)).toContain("private, local or link-local");
   });
 
   test("a link on a listing that was verified at a private peer is still fetched", async () => {
-    const site = serve(() => new Response(`<html><body><main><p>${"Intranet wiki page body. ".repeat(20)}</p></main></body></html>`, { headers: { "content-type": "text/html" } }));
-    const base = `http://127.0.0.1:${site.port}`;
-    const guardFor = pages.sourceGuards(new Map([[`${base}/page`, { url: `${base}/list`, address: "127.0.0.1" }]]));
-    const records = await pages.readHttp([`${base}/page`], { http: true }, guardFor);
+    const site = serve(() => html(`<html><body><main><p>${"Intranet wiki page body. ".repeat(20)}</p></main></body></html>`));
+    const guardFor = pages.sourceGuards(new Map([[`${site.base}/page`, { url: `${site.base}/list`, address: "127.0.0.1" }]]));
+    const records = await pages.readHttp([`${site.base}/page`], { http: true }, guardFor);
     expect(String(records[0]?.["text"] ?? "")).toContain("Intranet wiki page body");
-  });
-});
-
-describe("P1-3 --auto never extracts a PDF", () => {
-  test("a PDF found by the speculative probe is terminal and never opened in the browser", async () => {
-    pdftext.tools.osascript = "/nonexistent/should-not-run";
-    const site = serve(() => new Response(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"), { headers: { "content-type": "application/pdf" } }));
-    const tabs: string[] = [];
-    readers.readIn = async (_page, url) => {
-      tabs.push(url);
-      return { url, finalUrl: url, source: "pdf", title: "doc.pdf", text: "PDF TEXT" };
-    };
-    const url = `http://127.0.0.1:${site.port}/doc.pdf`;
-    const out = await readAuto(fakeReaderCtx(), [url], null, 5, {});
-    expect(tabs).toEqual([]);
-    expect(String(out[0]?.["error"] ?? "")).toContain("--auto doesn't extract PDFs");
-    expect(out[0]?.["text"]).toBeUndefined();
-  });
-
-  test("a policy-bound browser read that lands on a PDF never runs the PDF extraction", async () => {
-    const browsed = await browsing(landsAt("93.184.216.34"), undefined, "application/pdf");
-    const got = await readIn(browsed.page, PUBLIC_APP, null, 3, {}, monotonic() + 3, hopGuard(PUBLIC_APP, undefined, EXACT_TRUST));
-    const fetchedPdf = browsed.rig.browser.sent.some((entry) => entry.method === "Runtime.callFunctionOn" && entry.params["functionDeclaration"] === PDFTEXT_FETCH);
-    expect(fetchedPdf).toBe(false);
-    expect(String(got["error"] ?? "")).toContain("--auto doesn't extract PDFs");
-  });
-});
-
-describe("P2-6 one failing fallback lane keeps the other lanes' reads", () => {
-  test("a BrowseError in one lane keeps finished records and reports only unfinished entries, in input order", async () => {
-    const a = "https://a.example/";
-    const b = "https://b.example/";
-    const c = "https://c.example/";
-    let aDone = false;
-    readers.readHttpOne = async (url) => ({ url, finalUrl: url, source: "http", title: "App", text: SHELL });
-    readers.readIn = async (_page, url) => {
-      if (url === a) {
-        aDone = true;
-        return { url, finalUrl: url, source: "browser", title: "A", text: LONG };
-      }
-      if (url === b) {
-        for (let turn = 0; turn < 200 && !aDone; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-        throw new BrowseError("the reader tab went away", null, "tab_gone");
-      }
-      return untilCancelled(new Promise<PageRecord>(() => {}));
-    };
-    const out = await readAuto(fakeReaderCtx(), [a, b, c], null, 5, {});
-    expect(out.map((record) => record["url"])).toEqual([a, b, c]);
-    expect(String(out[0]?.["text"])).toContain("Static documentation body");
-    expect(out[0]?.["error"]).toBeUndefined();
-    expect(String(out[1]?.["error"])).toContain("the reader tab went away");
-    expect(String(out[2]?.["error"])).toContain("browser fallback failed");
   });
 });
 
@@ -343,7 +325,7 @@ describe("R-A guarded requests never reuse a pooled socket", () => {
       agents.push(options["agent"]);
       return (origRequest as unknown as (...args: unknown[]) => http.ClientRequest)(url, options, callback);
     }) as typeof http.request;
-    const url = `http://pinned.test:${site.port}/`;
+    const url = `http://pinned.test:${new URL(site.base).port}/`;
     const guard = hopGuard(url, async () => ["127.0.0.1"]);
     const init = (): PinnedInit => ({ headers: {}, signal: AbortSignal.timeout(3000) });
     const first = await guard.request({ url, address: "127.0.0.1" } as Pinned, init());
@@ -355,14 +337,4 @@ describe("R-A guarded requests never reuse a pooled socket", () => {
     expect(agents).toEqual([false, false]);
     expect(second).toBe("ECONNREFUSED");
   });
-});
-
-describe("R-B the shared deadline bounds browser extraction", () => {
-  test("an extraction that never answers ends at the shared deadline, not the default call timeout", async () => {
-    const browsed = await browsing(async () => ({ frameId: MAIN, loaderId: LOADER }), () => new Promise(() => {}));
-    const started = monotonic();
-    const got = await readIn(browsed.page, PUBLIC_APP, null, 0.6, {}, monotonic() + 0.6);
-    expect(monotonic() - started).toBeLessThan(3);
-    expect(String(got["error"])).toContain("timeout ran out");
-  }, 10000);
 });

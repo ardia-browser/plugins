@@ -21,13 +21,13 @@ import { Result } from "../src/browse/daemon/render.ts";
 import { capturePng, cmdScreenshot, imageFormat, screenshotFormat, screenshotQuality } from "../src/browse/media/commands.ts";
 import { metaCharset, run as fetchRun } from "../src/browse/read/fetch.ts";
 import {
+  AUTO_HTTP_ONLY,
+  AUTO_NEEDS_BROWSER,
   hashRouted,
-  LINKED_PAGE_FALLBACK,
   needsBrowserShell,
   type PageRecord,
   readAuto,
   readers,
-  readIn,
   readLocal,
   resultFor,
   run as readRun,
@@ -43,7 +43,6 @@ import { browseDir, closeFd, takeLock } from "../src/browse/paths.ts";
 import { Element, type Page } from "../src/browse/state/page.ts";
 import { type Ref, Refs, type Snapshots } from "../src/browse/state/refs.ts";
 import { State } from "../src/browse/state/state.ts";
-import { monotonic } from "../src/browse/state/wait.ts";
 import { cleanup, cleanups, rig, scratchDir } from "./m3/capture-helpers.ts";
 import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 
@@ -226,13 +225,13 @@ describe("P1-2 read --auto keeps page-discovered links inside the HTTP network b
     const listing = "http://93.184.216.34/list";
     const same = "http://93.184.216.34/a";
     const cross = "http://8.8.8.8/b";
-    const ctx = fakeReaderCtx();
-    const out = await readAuto(ctx, [same, cross], null, 5, {}, new Map([[same, listing], [cross, listing]]));
+    const out = await readAuto([same, cross], 5, {}, new Map([[same, listing], [cross, listing]]));
     expect(tabs).toEqual([]);
-    expect(out[0]?.["source"]).toBe("http");
-    expect(String(out[0]?.["note"])).toContain(LINKED_PAGE_FALLBACK);
-    expect(out[1]?.["source"]).toBe("http");
-    expect(String(out[1]?.["note"])).toContain(LINKED_PAGE_FALLBACK);
+    for (const record of out) {
+      expect(record["source"]).toBe("http");
+      expect(record["code"]).toBe(AUTO_NEEDS_BROWSER);
+      expect(String(record["error"])).toContain(AUTO_HTTP_ONLY);
+    }
   });
 
   test("a cross-site discovered link whose HTTP read failed reports why instead of retrying in a tab, and so does -s", async () => {
@@ -243,34 +242,41 @@ describe("P1-2 read --auto keeps page-discovered links inside the HTTP network b
       return { url, finalUrl: url, source: "browser", title: "x", text: LONG };
     };
     const cross = "http://8.8.8.8/b";
-    const ctx = fakeReaderCtx();
-    const out = await readAuto(ctx, [cross], null, 5, {}, new Map([[cross, "http://93.184.216.34/list"]]));
+    const out = await readAuto([cross], 5, {}, new Map([[cross, "http://93.184.216.34/list"]]));
     expect(tabs).toEqual([]);
     expect(String(out[0]?.["error"])).toContain("timed out");
-    expect(String(out[0]?.["error"])).toContain(LINKED_PAGE_FALLBACK);
-    const scoped = await readAuto(ctx, [cross], "main", 5, {}, new Map([[cross, "http://93.184.216.34/list"]]));
+    expect(String(out[0]?.["error"])).toContain(AUTO_HTTP_ONLY);
+    const scoped = await cmdRead(fakeReaderCtx(), ["--auto", "-s", "main", cross]).catch((error: unknown) => error);
+    expect(scoped).toBeInstanceOf(Usage);
     expect(tabs).toEqual([]);
-    expect(String(scoped[0]?.["error"])).toContain(LINKED_PAGE_FALLBACK);
   });
 
   test("a discovered link that points at a private address is refused before HTTP or the browser", async () => {
-    let httpCalls = 0;
-    readers.readHttpOne = async (url) => {
-      httpCalls += 1;
-      return { url, source: "http", text: LONG };
-    };
+    let hits = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => {
+        hits += 1;
+        return new Response(LONG);
+      },
+    });
     readers.readIn = async () => {
       throw new Error("must not open a tab");
     };
-    const target = "http://127.0.0.1/secret";
-    const out = await readAuto(fakeReaderCtx(), [target], null, 5, {}, new Map([[target, "http://93.184.216.34/list"]]));
-    expect(httpCalls).toBe(0);
-    expect(String(out[0]?.["error"])).toContain("private, local or link-local");
+    try {
+      const target = `http://127.0.0.1:${server.port}/secret`;
+      const out = await readAuto([target], 5, {}, new Map([[target, "http://93.184.216.34/list"]]));
+      expect(hits).toBe(0);
+      expect(String(out[0]?.["error"])).toContain("private, local or link-local");
+    } finally {
+      server.stop(true);
+    }
   });
 });
 
-describe("P2-1 hash routes go straight to the browser", () => {
-  test("#/ and #! routes skip HTTP, plain fragments don't", async () => {
+describe("P2-1 hash routes are reported as needing the browser", () => {
+  test("#/ and #! routes skip HTTP and open no tab, plain fragments read over HTTP", async () => {
     expect(hashRouted("https://app.example/#/article/1")).toBe(true);
     expect(hashRouted("https://app.example/#!/inbox")).toBe(true);
     expect(hashRouted("https://app.example/#!inbox")).toBe(true);
@@ -286,9 +292,11 @@ describe("P2-1 hash routes go straight to the browser", () => {
       tabs.push(url);
       return { url, finalUrl: url, source: "browser", title: "Article", text: LONG };
     };
-    await readAuto(fakeReaderCtx(), ["https://app.example/#/article/1", "https://docs.example/page#section-2"], null, 5, {});
+    const out = await readAuto(["https://app.example/#/article/1", "https://docs.example/page#section-2"], 5, {});
     expect(http).toEqual(["https://docs.example/page#section-2"]);
-    expect(tabs).toEqual(["https://app.example/#/article/1"]);
+    expect(tabs).toEqual([]);
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(out[1]?.["source"]).toBe("http");
   });
 });
 
@@ -328,39 +336,34 @@ describe("P2-2 speculative HTTP never reports mis-decoded or cut bodies as clean
   });
 });
 
-describe("P2-3 and P2-4 browser fallback failures stay local and every page keeps one budget", () => {
-  test("a browser that can't be reached marks only the pages that needed it and keeps the HTTP results", async () => {
+describe("P2-3 and P2-4 read --auto never needs the browser and every page keeps one budget", () => {
+  test("a browser that can't be reached doesn't matter: HTTP results are kept and pages that need the browser are reported", async () => {
     readers.readHttpOne = async (url) => (url.includes("static") ? { url, finalUrl: url, source: "http", title: "Docs", text: LONG } : { url, finalUrl: url, source: "http", title: "App", text: SHELL });
     const ctx = fakeReaderCtx(async () => {
       throw new ConnectionLost();
     });
-    const out = await readAuto(ctx, ["https://static.example/a", "https://spa.example/app"], null, 5, {});
+    const result = await cmdRead(ctx, ["--auto", "https://static.example/a", "https://spa.example/app"]);
+    const out = (result.data as { pages: PageRecord[] }).pages;
     expect(out[0]?.["source"]).toBe("http");
     expect(out[0]?.["text"]).toBe(LONG);
-    expect(String(out[1]?.["error"])).toContain("browser fallback failed");
-    const allBrowser = await readAuto(ctx, ["https://spa.example/app"], null, 5, {}).catch((error: unknown) => error);
-    expect(allBrowser).toBeInstanceOf(ConnectionLost);
+    expect(out[1]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(result.failed).toBe(true);
   });
 
-  test("the browser fallback only gets what the HTTP attempt left of the page's timeout", async () => {
+  test("the HTTP read gets the page's whole timeout and no tab is read", async () => {
     let httpTimeout = 0;
-    const seen: { timeout: number; deadline: number | null; at: number }[] = [];
+    let tabReads = 0;
     readers.readHttpOne = async (url, options) => {
       httpTimeout = Number(options["timeout"]);
-      await Bun.sleep(400);
       return { url, finalUrl: url, source: "http", title: "App", text: SHELL };
     };
-    readers.readIn = async (_page, url, _selector, timeout, _options, deadline) => {
-      seen.push({ timeout, deadline: deadline ?? null, at: performance.now() / 1000 });
+    readers.readIn = async (_page, url) => {
+      tabReads += 1;
       return { url, finalUrl: url, source: "browser", title: "App", text: LONG };
     };
-    const started = performance.now() / 1000;
-    await readAuto(fakeReaderCtx(), ["https://spa.example/app"], null, 1, {});
-    expect(httpTimeout).toBeLessThanOrEqual(1000);
-    expect(seen.length).toBe(1);
-    expect(seen[0]?.timeout).toBeLessThan(0.7);
-    expect(seen[0]?.deadline).not.toBeNull();
-    expect((seen[0]?.deadline as number) - started).toBeLessThan(1.05);
+    await readAuto(["https://spa.example/app"], 1, {});
+    expect(httpTimeout).toBe(1000);
+    expect(tabReads).toBe(0);
   });
 });
 
@@ -567,8 +570,8 @@ describe("P3 small fixes", () => {
   });
 });
 
-describe("R2-1 read --auto never hands a page-discovered link to the browser", () => {
-  test("same-origin shells, hash routes and SPA origins found through --links stay on pinned HTTP; a URL the user named still falls back", async () => {
+describe("R2-1 read --auto never hands a page to the browser", () => {
+  test("same-origin shells and hash routes found through --links stay on pinned HTTP, and so does a URL the user named", async () => {
     const tabs: string[] = [];
     const http: string[] = [];
     readers.readHttpOne = async (url) => {
@@ -583,17 +586,13 @@ describe("R2-1 read --auto never hands a page-discovered link to the browser", (
     const shell = "http://93.184.216.34/app";
     const routed = "http://93.184.216.34/#/inbox";
     const named = "http://93.184.216.34/named";
-    const ctx = fakeReaderCtx();
-    ctx.state.rememberSpaOrigin("http://93.184.216.34");
-    const out = await readAuto(ctx, [shell, routed], null, 5, {}, new Map([[shell, listing], [routed, listing]]));
+    const out = await readAuto([shell, routed], 5, {}, new Map([[shell, listing], [routed, listing]]));
     expect(tabs).toEqual([]);
     expect(http).toEqual([shell]);
-    expect(out[0]?.["source"]).toBe("http");
-    expect(String(out[0]?.["note"])).toContain(LINKED_PAGE_FALLBACK);
-    expect(out[1]?.["source"]).toBe("http");
-    expect(String(out[1]?.["error"])).toContain(LINKED_PAGE_FALLBACK);
-    await readAuto(ctx, [named], null, 5, {});
-    expect(tabs).toEqual([named]);
+    expect(out.map((record) => record["code"])).toEqual([AUTO_NEEDS_BROWSER, AUTO_NEEDS_BROWSER]);
+    const own = await readAuto([named], 5, {});
+    expect(tabs).toEqual([]);
+    expect(own[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
   });
 });
 
@@ -659,8 +658,8 @@ describe("R2-2 a ref never heals into a sibling when its own container was remov
   });
 });
 
-describe("R2-3 -s on a page read over pinned HTTP fails instead of returning the whole page", () => {
-  test("a discovered link with -s is refused before any fetch or tab, cross-site and same-site", async () => {
+describe("R2-3 -s with read --auto fails instead of returning the whole page", () => {
+  test("read --auto -s is refused before any fetch or tab", async () => {
     let httpCalls = 0;
     const tabs: string[] = [];
     readers.readHttpOne = async (url) => {
@@ -674,19 +673,16 @@ describe("R2-3 -s on a page read over pinned HTTP fails instead of returning the
     const listing = "http://93.184.216.34/list";
     const cross = "http://8.8.8.8/b";
     const same = "http://93.184.216.34/a";
-    const out = await readAuto(fakeReaderCtx(), [cross, same], "#missing", 5, {}, new Map([[cross, listing], [same, listing]]));
+    const refused = await cmdRead(fakeReaderCtx(), ["--auto", "-s", "#missing", "--links", "*", listing, cross, same]).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Usage);
+    expect(String((refused as Usage).text)).toContain("-s needs the browser's DOM");
     expect(httpCalls).toBe(0);
     expect(tabs).toEqual([]);
-    for (const record of out) {
-      expect(record["text"]).toBeUndefined();
-      expect(String(record["error"])).toContain("-s #missing can't be applied over HTTP");
-    }
-    expect(resultFor(out, {}, {}).failed).toBe(true);
   });
 });
 
-describe("R2-4 the browser fallback never starts after the page's deadline", () => {
-  test("a 50 ms page whose HTTP attempt used the whole budget opens no tab and reports the timeout", async () => {
+describe("R2-4 a page whose HTTP attempt used its whole budget opens no tab", () => {
+  test("a 50 ms page whose HTTP attempt used the whole budget opens no tab and reports why", async () => {
     let tabsMade = 0;
     let readsStarted = 0;
     readers.readHttpOne = async (url) => {
@@ -697,22 +693,15 @@ describe("R2-4 the browser fallback never starts after the page's deadline", () 
       readsStarted += 1;
       return { url, finalUrl: url, source: "browser", title: "App", text: LONG };
     };
-    const ctx = fakeReaderCtx();
     const makePage = readers.makePage;
     readers.makePage = (state, targetId) => {
       tabsMade += 1;
       return makePage(state, targetId);
     };
-    const out = await readAuto(ctx, ["https://spa.example/app"], null, 0.05, {});
+    const out = await readAuto(["https://spa.example/app"], 0.05, {});
     expect(tabsMade).toBe(0);
     expect(readsStarted).toBe(0);
-    expect(String(out[0]?.["error"])).toContain("timeout ran out before the browser could load it");
-  });
-
-  test("readIn with a deadline already past returns the timeout without navigating", async () => {
-    const page = { state: {}, url: "", targetId: "T" } as unknown as Page;
-    const got = await readIn(page, "https://spa.example/app", null, 5, {}, performance.now() / 1000 - 1);
-    expect(String(got["error"])).toContain("timeout ran out");
+    expect(out[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
   });
 });
 
@@ -781,7 +770,7 @@ describe("R2-6 URL credentials never reach any read output", () => {
     readers.readHttpOne = async (url) => ({ url, finalUrl: url, source: "http", title: "Item", text: LONG });
     try {
       const listed = await readRun(fakeReaderCtx(), { links: "item", list: true }, [good, bad]);
-      const read = await readRun(fakeReaderCtx(), { links: "item", auto: true }, [good, bad]);
+      const read = await readRun(fakeReaderCtx(), { links: "item", auto: true }, [good, bad]).catch((error: unknown) => error as BrowseError);
       for (const out of [listed, read]) {
         const shown = `${out.text}\n${JSON.stringify(out.data)}`;
         expect(shown).not.toContain("hunter2");
@@ -962,24 +951,10 @@ describe("R3-1 a stale ref never heals once its document's snapshot history is g
   });
 });
 
-describe("R3-2 the browser fallback never sends Page.navigate after the page's deadline", () => {
-  test("a 50 ms page whose reattach is slow returns the timeout and sends no navigation", async () => {
-    const { browser, ctx } = rig((method) => (method === "Page.navigate" ? { frameId: "F", loaderId: "L2" } : {}));
-    const page = await ctx.state.page();
-    const reattach = ctx.state.reattach.bind(ctx.state);
-    ctx.state.reattach = async (target: Page, url: string | null = null) => {
-      await Bun.sleep(130);
-      return reattach(target, url);
-    };
-    const got = await readIn(page, "https://spa.example/app", null, 0.05, {}, monotonic() + 0.05);
-    expect(browser.sent.some((entry) => entry.method === "Page.navigate")).toBe(false);
-    expect(String(got["error"])).toContain("timeout ran out before the browser could load it");
-  });
-});
-
 class FakeSelectElement {
   readonly tagName = "SELECT";
   readonly events: string[] = [];
+  isConnected = true;
   constructor(
     readonly options: { value: string; label: string; textContent: string; selected: boolean }[],
     readonly multiple = false,
@@ -1110,6 +1085,20 @@ describe("R2 P2-4 select --index checks every index after focus and before chang
       restore();
     }
   });
+
+  test("a focus handler that swaps the select for a clone fails with the detached one untouched and no events", async () => {
+    const { ctx } = rig();
+    const { select, restore } = indexRig((fake) => {
+      fake.isConnected = false;
+    });
+    try {
+      await expect(commandsIndex.dispatch(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, null, "select"), "select", ["#size", "--index", "2", "--within", "@e7"])).rejects.toThrow("nothing was selected");
+      expect(select.options.map((option) => option.selected)).toEqual([true, false, false]);
+      expect(select.events).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe("R3-4 a hash route found through --links is reported as needing the browser", () => {
@@ -1126,13 +1115,13 @@ describe("R3-4 a hash route found through --links is reported as needing the bro
     };
     const listing = "http://93.184.216.34/list";
     const routes = ["http://93.184.216.34/#/inbox", "http://93.184.216.34/#!inbox"];
-    const out = await readAuto(fakeReaderCtx(), routes, null, 5, {}, new Map(routes.map((url) => [url, listing])));
+    const out = await readAuto(routes, 5, {}, new Map(routes.map((url) => [url, listing])));
     expect(http).toEqual([]);
     expect(tabs).toEqual([]);
     for (const record of out) {
       expect(record["text"]).toBeUndefined();
       expect(String(record["error"])).toContain("hash route");
-      expect(String(record["error"])).toContain(LINKED_PAGE_FALLBACK);
+      expect(String(record["error"])).toContain(AUTO_HTTP_ONLY);
     }
     expect(resultFor(out, {}, {}).failed).toBe(true);
   });
@@ -1208,8 +1197,8 @@ describe("R3-7 screenshot bytes need each format's whole signature", () => {
   });
 });
 
-describe("R-C arrival never stores old rows under a document that committed during the link lookup", () => {
-  test("a commit while the chrome href lookup is pending leaves the saved view and the report off the new document", async () => {
+describe("R-C arrival never stores old rows under a document that committed while it was reading the page", () => {
+  async function arriveWithCommit(during: "rows" | "links" | "title", loaderAfter: string): Promise<{ committed: boolean; saved: View | undefined; report: unknown; titleReads: number }> {
     const names: Record<number, string> = { 10: "Home", 11: "Docs" };
     const tree = [
       { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["nav", "main"], backendDOMNodeId: 1 },
@@ -1221,21 +1210,37 @@ describe("R-C arrival never stores old rows under a document that committed duri
     ];
     let page: Page | null = null;
     let committed = false;
+    let titleReads = 0;
+    const commit = () => {
+      if (page === null || committed) return;
+      committed = true;
+      const current = page.frames.get("main")!;
+      page.frames.set("main", { ...current, url: "https://shop.example/new", loader: loaderAfter });
+      page.url = "https://shop.example/new";
+      page.framesChanged();
+    };
     const { ctx } = rig((method, params) => {
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main", url: "https://shop.example/old", securityOrigin: "https://shop.example", loaderId: "loader-old" }, childFrames: [] } };
-      if (method === "Accessibility.getFullAXTree") return { nodes: tree };
+      if (method === "Page.getFrameTree") {
+        const [url, loaderId] = committed ? ["https://shop.example/new", loaderAfter] : ["https://shop.example/old", "loader-old"];
+        return { frameTree: { frame: { id: "main", url, securityOrigin: "https://shop.example", loaderId }, childFrames: [] } };
+      }
+      if (method === "Accessibility.getFullAXTree") {
+        if (during === "rows") commit();
+        return { nodes: tree };
+      }
       if (method === "DOM.describeNode") return { node: { nodeName: "DIV" } };
       if (method === "DOM.resolveNode") return { object: { objectId: `obj-${String(params["backendNodeId"])}` } };
-      if (method === "Runtime.callFunctionOn") {
-        const declaration = String(params["functionDeclaration"]);
+      if (method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") {
+        const declaration = String(params["functionDeclaration"] ?? params["expression"] ?? "");
         const args = (params["arguments"] as { objectId?: string }[] | undefined) ?? [];
         const backends = args.map((arg) => Number(String(arg?.objectId ?? "").replace("obj-", "")));
-        if (declaration.includes("el.href || null") && page !== null && !committed) {
-          committed = true;
-          const current = page.frames.get("main")!;
-          page.frames.set("main", { ...current, url: "https://shop.example/new", loader: "loader-new" });
-          page.url = "https://shop.example/new";
+        if (declaration.includes("=> document.title")) {
+          titleReads += 1;
+          if (during === "title") commit();
+          return { result: { value: "Old page" } };
         }
+        if (method === "Runtime.evaluate") return undefined;
+        if (declaration.includes("el.href || null") && during === "links") commit();
         if (declaration.includes("el.href") && declaration.includes("els.map")) return { result: { value: backends.map((backend) => (names[backend] !== undefined ? `https://shop.example/${names[backend]}` : null)) } };
         if (declaration.includes("el.href") && names[backends[0] as number] !== undefined) return { result: { value: `https://shop.example/${names[backends[0] as number]}` } };
         return { result: { value: null } };
@@ -1244,11 +1249,18 @@ describe("R-C arrival never stores old rows under a document that committed duri
     });
     page = await ctx.state.page();
     const report = await arrival(ctx, page, "about:blank", null);
-    expect(committed).toBe(true);
-    const saved = ctx.state.views.get(page.targetId) as View | undefined;
-    expect(saved?.url === "https://shop.example/new" || saved?.loader === "loader-new").toBe(false);
-    expect(report).toBeNull();
-  });
+    return { committed, saved: ctx.state.views.get(page.targetId) as View | undefined, report, titleReads };
+  }
+
+  for (const [during, loaderAfter, what] of [["links", "loader-new", "link destinations are"], ["rows", "loader-old", "rows are"], ["title", "loader-new", "title is"]] as const) {
+    test(`a commit while the ${what} being read leaves no saved view and no report`, async () => {
+      const got = await arriveWithCommit(during, loaderAfter);
+      expect(got.committed).toBe(true);
+      if (during === "title") expect(got.titleReads).toBe(1);
+      expect(got.saved).toBeUndefined();
+      expect(got.report).toBeNull();
+    });
+  }
 });
 
 describe("R3-8 the first page saves its chrome link destinations so the next arrival folds them", () => {

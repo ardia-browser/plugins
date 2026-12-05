@@ -359,6 +359,32 @@ export function extractHtml(html: string, readable = false, keepChrome = false, 
   return { content, title: pyStrip(collapseSpaces(extractor.title)) };
 }
 
+export function htmlLinks(html: string, pageUrl: string): string[] {
+  let base = pageUrl;
+  let baseSeen = false;
+  const out: string[] = [];
+  const take = (tag: string, attrs: Attr[]) => {
+    const href = attrValue(attrs, "href");
+    if (href === null) return;
+    if (tag === "base" && !baseSeen) {
+      baseSeen = true;
+      try {
+        base = new URL(pyStrip(href), pageUrl).href;
+      } catch {}
+      return;
+    }
+    if (tag !== "a") return;
+    try {
+      const url = new URL(pyStrip(href), base);
+      if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
+    } catch {}
+  };
+  const parser = new HTMLParser({ starttag: take, startendtag: take });
+  parser.feed(html);
+  parser.close();
+  return out;
+}
+
 export function sections(markdown: string): [string, string[]][] {
   const out: [string, string[]][] = [["", []]];
   for (const line of splitlines(markdown)) {

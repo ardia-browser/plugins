@@ -50,6 +50,21 @@ export async function remember(state: State, page: Page, nodes: Node[]): Promise
   return seen;
 }
 
+export async function rememberIf(state: State, page: Page, nodes: Node[], sameDocument: () => boolean): Promise<View | null> {
+  const title = collectedTitles.get(nodes) ?? (await titleOf(page));
+  if (!sameDocument()) return null;
+  const seen: View = {
+    target: page.targetId,
+    loader: page.loader(viewFrame(state, page)) || "",
+    url: page.url,
+    title,
+    entries: entriesOf(nodes),
+    containers: containersOf(nodes),
+  };
+  state.views.set(page.targetId, seen);
+  return seen;
+}
+
 export function noteShown(state: State, seen: View): void {
   const shown = shownOf(state);
   for (const row of seen.entries) shown.set(row.ref, row.line);

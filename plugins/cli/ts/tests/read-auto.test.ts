@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cmdRead } from "../src/browse/commands/read-page.ts";
 import { clean as cleanMetrics } from "../src/browse/metrics.ts";
 import { hopGuard } from "../src/browse/read/netguard.ts";
-import { type PageRecord, fetchOneOrPage, hasPositiveSpaEvidence, needsBrowserShell, readAuto, readers } from "../src/browse/read/pages.ts";
+import { AUTO_NEEDS_BROWSER, type PageRecord, fetchOneOrPage, needsBrowserShell, readAuto, readers } from "../src/browse/read/pages.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
-import { cleanup, rig } from "./m3/capture-helpers.ts";
+import { cleanup } from "./m3/capture-helpers.ts";
 
 const origReadIn = readers.readIn;
 const origReadHttpOne = readers.readHttpOne;
@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe("read --auto speculative HTTP router", () => {
-  test("read --auto serves static pages via HTTP, falls back on SPA shells, and caches SPA origins", async () => {
+  test("read --auto serves static pages via HTTP and reports SPA shells as needing the browser without opening a tab", async () => {
     const httpCalls: string[] = [];
     const tabCalls: string[] = [];
     const longStatic = "Static documentation body. ".repeat(12);
@@ -73,21 +73,14 @@ describe("read --auto speculative HTTP router", () => {
     const firstPages = (first.data as Record<string, unknown>)["pages"] as PageRecord[];
     expect(firstPages.length).toBe(2);
     expect(firstPages[0]?.["source"]).toBe("http");
-    expect(firstPages[1]?.["source"]).toBe("browser");
+    expect(firstPages[1]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+    expect(String(firstPages[1]?.["error"])).toContain("read it without --auto");
+    expect(first.failed).toBe(true);
     expect(httpCalls).toEqual(["https://static.example/a", "https://spa.example/app"]);
-    expect(tabCalls).toEqual(["https://spa.example/app"]);
-    expect(state.spaOrigins.has("https://spa.example")).toBe(true);
-
-    httpCalls.length = 0;
-    tabCalls.length = 0;
-    const second = await cmdRead(ctx, ["--auto", "https://spa.example/settings"]);
-    const secondPages = (second.data as Record<string, unknown>)["pages"] as PageRecord[];
-    expect(secondPages[0]?.["source"]).toBe("browser");
-    expect(httpCalls).toEqual([]);
-    expect(tabCalls).toEqual(["https://spa.example/settings"]);
+    expect(tabCalls).toEqual([]);
   });
 
-  test("read --auto preserves --nav, does not poison origin on 404, and falls back on login redirect", async () => {
+  test("read --auto preserves --nav and reports a 404 or a login redirect as needing the browser", async () => {
     const httpSrv = Bun.serve({
       port: 0,
       fetch(req) {
@@ -151,11 +144,12 @@ describe("read --auto speculative HTTP router", () => {
     try {
       const ctx = { state, options: {}, stdin: null } as never;
       const base = `http://127.0.0.1:${httpSrv.port}`;
-      await cmdRead(ctx, ["--auto", `${base}/missing`]);
-      expect(state.isSpaOrigin(base)).toBe(false);
-      expect(tabCalls).toEqual([`${base}/missing`]);
+      const missing = await cmdRead(ctx, ["--auto", `${base}/missing`]);
+      const missingPages = (missing.data as Record<string, unknown>)["pages"] as PageRecord[];
+      expect(missingPages[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+      expect(String(missingPages[0]?.["error"])).toContain("HTTP 404");
+      expect(tabCalls).toEqual([]);
 
-      tabCalls.length = 0;
       const withNav = await cmdRead(ctx, ["--auto", "--nav", `${base}/article`]);
       const navPages = (withNav.data as Record<string, unknown>)["pages"] as PageRecord[];
       expect(navPages[0]?.["source"]).toBe("http");
@@ -169,16 +163,16 @@ describe("read --auto speculative HTTP router", () => {
       expect(tabCalls).toEqual([]);
 
       readers.readHttpOne = async (url: string): Promise<PageRecord> => ({ url, finalUrl: "https://login.example/login", source: "http", title: "Sign in", text: "Please sign in with your account credentials to continue. ".repeat(8) });
-      const loginFallback = await cmdRead(ctx, ["--auto", "https://app.example/private"]);
-      const loginPages = (loginFallback.data as Record<string, unknown>)["pages"] as PageRecord[];
-      expect(loginPages[0]?.["source"]).toBe("browser");
-      expect(tabCalls).toEqual(["https://app.example/private"]);
+      const loginRedirect = await cmdRead(ctx, ["--auto", "https://app.example/private"]);
+      const loginPages = (loginRedirect.data as Record<string, unknown>)["pages"] as PageRecord[];
+      expect(loginPages[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+      expect(tabCalls).toEqual([]);
     } finally {
       httpSrv.stop(true);
     }
   });
 
-  test("widgets and challenges do not poison spaOrigins", async () => {
+  test("a page with a widget mount reads over HTTP and a challenge page is reported, never opened in a tab", async () => {
     const httpSrv = Bun.serve({
       port: 0,
       fetch(req) {
@@ -229,35 +223,23 @@ describe("read --auto speculative HTTP router", () => {
     state.browser = fakeBrowser as never;
     state.connect = async () => fakeBrowser as never;
     readers.makePage = () => fakePage;
-    readers.readIn = async (_page: Page, url: string): Promise<PageRecord> => ({
-      url,
-      finalUrl: url,
-      source: "browser",
-      title: "Browser",
-      text: "Browser fallback body",
-    });
+    const tabCalls: string[] = [];
+    readers.readIn = async (_page: Page, url: string): Promise<PageRecord> => {
+      tabCalls.push(url);
+      return { url, finalUrl: url, source: "browser", title: "Browser", text: "Browser fallback body" };
+    };
     try {
       const ctx = { state, options: {}, stdin: null } as never;
       const base = `http://127.0.0.1:${httpSrv.port}`;
       const widgetRes = await cmdRead(ctx, ["--auto", `${base}/widget`]);
       const widgetPages = (widgetRes.data as Record<string, unknown>)["pages"] as PageRecord[];
       expect(widgetPages[0]?.["source"]).toBe("http");
-      expect(state.isSpaOrigin(base)).toBe(false);
 
       const chalRes = await cmdRead(ctx, ["--auto", `${base}/challenge`]);
       const chalPages = (chalRes.data as Record<string, unknown>)["pages"] as PageRecord[];
-      expect(chalPages[0]?.["source"]).toBe("browser");
-      expect(state.isSpaOrigin(base)).toBe(false);
-
-      expect(
-        hasPositiveSpaEvidence({
-          url: `${base}/challenge-root`,
-          source: "http",
-          text: "",
-          spaHint: true,
-          note: "Cloudflare challenge",
-        }),
-      ).toBe(false);
+      expect(chalPages[0]?.["code"]).toBe(AUTO_NEEDS_BROWSER);
+      expect(String(chalPages[0]?.["note"])).toContain("bot check");
+      expect(tabCalls).toEqual([]);
     } finally {
       httpSrv.stop(true);
     }
@@ -266,7 +248,6 @@ describe("read --auto speculative HTTP router", () => {
 
 describe("read --auto address guards", () => {
   test("read --auto treats unsafe_address as terminal, never falls back to browser tabs, and leaks no errorCode", async () => {
-    const { ctx } = rig(() => undefined);
     const prevReadIn = readers.readIn;
     let tabReadCalled = false;
     readers.readIn = async () => {
@@ -280,18 +261,11 @@ describe("read --auto address guards", () => {
       expect("errorCode" in (one as Record<string, unknown>)).toBe(false);
       expect(needsBrowserShell(one as Record<string, unknown>, "http://127.0.0.1/secret")).toBe(false);
 
-      const out = await readAuto(ctx, ["http://127.0.0.1/secret"], null, 5, {}, new Map([["http://127.0.0.1/secret", "https://public.example/"]]));
+      const out = await readAuto(["http://127.0.0.1/secret"], 5, {}, new Map([["http://127.0.0.1/secret", "https://public.example/"]]));
       expect(tabReadCalled).toBe(false);
       expect(out.length).toBe(1);
       expect(typeof out[0]?.["error"]).toBe("string");
       expect("errorCode" in (out[0] as Record<string, unknown>)).toBe(false);
-
-      ctx.state.rememberSpaOrigin("http://127.0.0.1");
-      const outSpa = await readAuto(ctx, ["http://127.0.0.1/secret"], null, 5, {}, new Map([["http://127.0.0.1/secret", "https://public.example/"]]));
-      expect(tabReadCalled).toBe(false);
-      expect(outSpa.length).toBe(1);
-      expect(typeof outSpa[0]?.["error"]).toBe("string");
-      expect("errorCode" in (outSpa[0] as Record<string, unknown>)).toBe(false);
     } finally {
       readers.readIn = prevReadIn;
       cleanup();
