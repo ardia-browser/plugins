@@ -15,6 +15,9 @@ export const MAX_BYTES = 40 * 1024 * 1024;
 export const EXTRACT_TIMEOUT = 120;
 export const NO_TEXT = "(this PDF has no text layer, so it is probably scanned pages; look at it with `ardia browse screenshot`)";
 export const tools = { osascript: process.platform === "darwin" ? "/usr/bin/osascript" : "osascript" };
+export const limits = { textBytes: 32 * 1024 * 1024 };
+
+class TextTooLong extends Error {}
 
 export function isPdfType(kind: unknown): boolean {
   return pyStrip(String(kind ?? "").split(";")[0] as string).toLowerCase() === "application/pdf";
@@ -37,13 +40,28 @@ function run(file: string): { done: Promise<[string, number]>; kill: () => Promi
   const started = spawnGroup([tools.osascript, "-l", "JavaScript", "-e", PDFTEXT_JXA, file], { stdout: "pipe" });
   let group: GroupChild | null = null;
   let killed = false;
+  const cap = limits.textBytes;
   const done = started.then((child) => {
     group = child;
     if (killed) child.terminate().catch(() => {});
     const chunks: Buffer[] = [];
-    child.child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let size = 0;
+    let overflowed = false;
+    child.child.stdout?.on("data", (chunk: Buffer) => {
+      if (overflowed) return;
+      size += chunk.length;
+      if (size > cap) {
+        overflowed = true;
+        chunks.length = 0;
+        child.child.stdout?.destroy();
+        child.terminate().catch(() => {});
+        return;
+      }
+      chunks.push(chunk);
+    });
     return child.closed.then((code): [string, number] => {
       child.forget();
+      if (overflowed) throw new TextTooLong();
       return [new TextDecoder("utf-8").decode(Buffer.concat(chunks)).replace(/\r\n?/gu, "\n"), code < 0 ? 1 : code];
     });
   });
@@ -79,6 +97,7 @@ export async function textFromBytes(data: Uint8Array): Promise<string> {
       [stdout, status] = await untilCancelled(child.done);
     } catch (error) {
       await child.kill();
+      if (error instanceof TextTooLong) throw new BrowseError(`the PDF's text is over ${limits.textBytes} bytes, more than read takes`, null, "pdf_unreadable");
       throw error;
     } finally {
       clearTimeout(timer);

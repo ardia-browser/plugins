@@ -77,7 +77,12 @@ function resolveHref(raw: string | null, baseUrl: string): string | null {
   try {
     parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
   } catch {}
-  if (parsed !== null) return LINK_SCHEMES.has(parsed.protocol) ? linkDestination(parsed.href) : null;
+  if (parsed !== null) {
+    if (!LINK_SCHEMES.has(parsed.protocol)) return null;
+    parsed.username = "";
+    parsed.password = "";
+    return linkDestination(parsed.href);
+  }
   if (/^[a-z][a-z0-9+.-]*:/iu.test(trimmed.replace(/[\u0000-\u0020]/gu, ""))) return null;
   return linkDestination(trimmed.replace(/\s+/gu, "%20"));
 }

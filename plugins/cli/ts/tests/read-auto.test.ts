@@ -162,10 +162,17 @@ describe("read --auto speculative HTTP router", () => {
       expect(String(navPages[0]?.["text"])).toContain("NAV_MARKER_UNIQUE");
       expect(tabCalls).toEqual([]);
 
-      const loginFallback = await cmdRead(ctx, ["--auto", `${base}/private`]);
+      const localRedirect = await cmdRead(ctx, ["--auto", `${base}/private`]);
+      const localPages = (localRedirect.data as Record<string, unknown>)["pages"] as PageRecord[];
+      expect(localPages[0]?.["source"]).toBe("http");
+      expect(String(localPages[0]?.["error"])).toContain("private, local or link-local");
+      expect(tabCalls).toEqual([]);
+
+      readers.readHttpOne = async (url: string): Promise<PageRecord> => ({ url, finalUrl: "https://login.example/login", source: "http", title: "Sign in", text: "Please sign in with your account credentials to continue. ".repeat(8) });
+      const loginFallback = await cmdRead(ctx, ["--auto", "https://app.example/private"]);
       const loginPages = (loginFallback.data as Record<string, unknown>)["pages"] as PageRecord[];
       expect(loginPages[0]?.["source"]).toBe("browser");
-      expect(tabCalls).toEqual([`${base}/private`]);
+      expect(tabCalls).toEqual(["https://app.example/private"]);
     } finally {
       httpSrv.stop(true);
     }

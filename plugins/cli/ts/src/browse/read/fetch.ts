@@ -9,7 +9,7 @@ import { Result } from "../daemon/render.ts";
 import { normalizeUrl } from "../commands/parse.ts";
 import { decode } from "./charset.ts";
 import { type FastResult, fastRead, type Probe } from "./fastpath.ts";
-import { type HopGuard, UnsafeAddress } from "./netguard.ts";
+import { type HopGuard, UnsafeAddress, UrlCredentials } from "./netguard.ts";
 import { textFromBytes } from "./pdftext.ts";
 import { extractHtml, llmsCandidates, llmsHrefs, llmsLinks, MARKDOWN_TYPES, MAX_BODY, postProcess, sameDocument } from "./readurl.ts";
 
@@ -210,7 +210,14 @@ export async function fetchUrl(
         if (guard !== null && pinned === null) throw new UnsafeAddress(target);
         response = await untilCancelled(
           guard !== null && pinned !== null
-            ? guard.request(pinned, { headers: { Accept: accept, "User-Agent": USER_AGENT }, signal: controller.signal, ca })
+            ? guard.request(pinned, {
+                headers: { Accept: accept, "User-Agent": USER_AGENT },
+                signal: controller.signal,
+                ca,
+                maxBytes: MAX_BODY + 1,
+                connectMs: Math.max(1, timeout * 1000),
+                ...(speculative ? { responseMs: Math.max(1, timeout * 1000) } : {}),
+              })
             : fetch(target, {
                 headers: { Accept: accept, "User-Agent": USER_AGENT },
                 redirect: "manual",
@@ -241,15 +248,19 @@ export async function fetchUrl(
       body = await readBody(response, MAX_BODY + 1, arm);
       Object.defineProperty(response, "finalUrl", { value: landed });
     } catch (error) {
-      if (error instanceof UnsafeAddress) throw error;
+      if (error instanceof UnsafeAddress || error instanceof UrlCredentials) throw error;
       if (error instanceof Cancelled || controller.signal.reason instanceof Cancelled) throw new Cancelled();
       if (controller.signal.reason instanceof FetchTimeout) throw new BrowseError(`Couldn't fetch ${url}: timed out`);
       throw new BrowseError(`Couldn't fetch ${url}: ${reasonOf(error)}`);
     }
     const contentType = response.headers.get("content-type") ?? "";
     const final = (response as unknown as { finalUrl: string }).finalUrl;
-    const kind = pyStrip(contentType.split(";")[0] as string).toLowerCase();
-    const pdf = kind === "application/pdf" || (body[0] === 0x25 && body[1] === 0x50 && body[2] === 0x44 && body[3] === 0x46);
+    const sentKind = pyStrip(contentType.split(";")[0] as string).toLowerCase();
+    const pdf = sentKind === "application/pdf" || (body[0] === 0x25 && body[1] === 0x50 && body[2] === 0x44 && body[3] === 0x46);
+    if (speculative && pdf) throw new BrowseError(`${url} is a PDF, which the browser reads`, null, "http_incomplete");
+    const readableKind = speculative ? speculativeKind(sentKind, body) : sentKind;
+    if (readableKind === null) throw new BrowseError(`${url} sent ${sentKind || "no content type"}, which HTTP reads don't take as a page`, null, "http_incomplete");
+    const kind = readableKind;
     if (pdf && binary === "skip") return [response.status, "application/pdf", "", final, new Uint8Array()];
     if (pdf && binary === "keep") {
       if (body.length > MAX_BODY) throw new BrowseError(`${url} sent a binary file over ${groupThousands(String(MAX_BODY))} bytes; read --http --out saves files up to that size`, null, "result_too_large");
@@ -278,6 +289,21 @@ export async function fetchUrl(
     clearTimeout(timer);
     outer?.removeEventListener("abort", stop);
   }
+}
+
+const SPECULATIVE_KINDS: ReadonlyMap<string, string> = new Map([
+  ["text/html", "text/html"],
+  ["application/xhtml+xml", "text/html"],
+  ["text/plain", "text/plain"],
+  ["text/markdown", "text/markdown"],
+  ["text/x-markdown", "text/markdown"],
+]);
+const HTML_START = /^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/iu;
+
+export function speculativeKind(kind: string, body: Uint8Array): string | null {
+  if (holdsControlBytes(body.subarray(0, MAX_BODY))) return null;
+  if (kind === "") return HTML_START.test(Buffer.from(body.subarray(0, 512)).toString("latin1").replace(/^\uFEFF|^\xEF\xBB\xBF/u, "")) ? "text/html" : null;
+  return SPECULATIVE_KINDS.get(kind) ?? null;
 }
 
 const META_SNIFF_BYTES = 1024;

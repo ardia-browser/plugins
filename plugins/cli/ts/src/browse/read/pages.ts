@@ -7,7 +7,7 @@ import { codePoints } from "../../pystr.ts";
 import { redact } from "../../redact.ts";
 import { checkCancelled, currentSignal, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, CdpTimeout, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
-import { capNotice, OUTPUT_CAP, Result, spill } from "../daemon/render.ts";
+import { capNotice, OUTPUT_CAP, Result, spillPageContent } from "../daemon/render.ts";
 import { HTTPS_ONLY_NOTE, NavigationRefused, siteSilent, startNavigation, waitForLoad } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { normalizeUrl } from "../commands/parse.ts";
@@ -23,7 +23,7 @@ import { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStd
 export { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch };
 import { postProcess } from "./readurl.ts";
 import { dedupeChrome } from "./chrome.ts";
-import { type HopGuard, hopGuard, UnsafeAddress } from "./netguard.ts";
+import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, UnsafeAddress, UrlCredentials } from "./netguard.ts";
 import { run as fetchRun } from "./fetch.ts";
 import { pageIsPdf, pageText } from "./pdftext.ts";
 import { afterSameDocument, arrivedText, beforeNavigating, settle, SETTLE_LIMIT } from "./settle.ts";
@@ -321,7 +321,7 @@ export function render(records: readonly PageRecord[], options: Options, extra =
   const whole = join(heads, texts, [tail]);
   const size = len(whole);
   if (!limit || limit <= 0 || size <= limit) return whole;
-  const saved = options["json"] ? "" : (spill(whole) ?? "");
+  const saved = options["json"] ? "" : (spillPageContent(whole, options) ?? "");
   for (let shown = records.length; shown >= 0; shown -= 1) {
     const out = fit(heads.slice(0, shown), texts.slice(0, shown), records.length - shown, limit, tail, size + 300, saved);
     if (out !== null) return out;
@@ -329,13 +329,24 @@ export function render(records: readonly PageRecord[], options: Options, extra =
   return footer(limit, false, records.length, size + 300, saved);
 }
 
-export async function collectLinks(ctx: Ctx, pattern: string): Promise<[string, string[], string[]]> {
+export type LinkSource = { url: string; address: string | null };
+
+export function linkSource(page: Page, frameId: string, fallbackUrl = ""): LinkSource {
+  const frame = page.frames?.get(frameId);
+  const url = frame?.url || fallbackUrl;
+  const loaded = frame?.loader ? page.network?.requests.get(frame.loader) : undefined;
+  const address = loaded?.["remoteIPAddress"];
+  const sameDocument = typeof loaded?.["url"] === "string" && originOfUrl(loaded["url"]) !== "" && originOfUrl(loaded["url"]) === originOfUrl(url);
+  return { url, address: sameDocument && typeof address === "string" && address ? address.replace(/^\[|\]$/gu, "") : null };
+}
+
+export async function collectLinks(ctx: Ctx, pattern: string): Promise<[string, string[], string[], LinkSource]> {
   const page = await ctx.state.page();
   await page.refreshFrames();
   const frame = (ctx.state.frameFor(page) || page.mainFrame) as string;
   const got = await page.call(READPAGES_LINKS, [], { frame, read: true });
   const links = distinctLinks(Array.isArray(got) ? got.map(String) : []);
-  return [page.url, links, pickLinks(links, pattern, page.url)];
+  return [page.url, links, pickLinks(links, pattern, page.url), linkSource(page, frame, page.url)];
 }
 
 async function linksOn(page: Page, frame: string, until: number): Promise<string[]> {
@@ -412,7 +423,7 @@ export async function collectLinksFrom(
   listings: readonly string[],
   pattern: string,
   timeout: number,
-  originsOut?: Map<string, string>,
+  originsOut?: Map<string, LinkSource>,
   lean = false,
 ): Promise<[string, string[], string[], ListingFailure[]]> {
   const state = ctx.state;
@@ -445,13 +456,14 @@ export async function collectLinksFrom(
         continue;
       }
       const landed = page.url || listing;
+      const provenance = linkSource(page, page.mainFrame as string, landed);
       skipped.add(sameUrlKey(landed));
       sources.push(landed);
       for (const url of found) if (!links.includes(url)) links.push(url);
       for (const url of keep(found, landed)) {
         if (!picked.includes(url)) {
           picked.push(url);
-          originsOut?.set(url, landed);
+          originsOut?.set(url, provenance);
         }
       }
     }
@@ -681,6 +693,10 @@ export const readers = {
 export async function inLanes<T>(work: readonly T[], width: number, lane: (take: () => T | undefined) => Promise<void>): Promise<void> {
   const queue = [...work];
   const take = () => queue.shift();
+  await laneSet(Math.min(width, work.length), () => lane(take));
+}
+
+async function laneSet(width: number, lane: () => Promise<void>): Promise<void> {
   const outer = currentSignal();
   const stop = new AbortController();
   const forward = () => stop.abort();
@@ -689,8 +705,8 @@ export async function inLanes<T>(work: readonly T[], width: number, lane: (take:
   let first: unknown = null;
   try {
     await Promise.all(
-      Array.from({ length: Math.min(width, work.length) }, () =>
-        withSignal(stop.signal, () => lane(take)).catch((error: unknown) => {
+      Array.from({ length: width }, () =>
+        withSignal(stop.signal, lane).catch((error: unknown) => {
           if (first === null) first = error;
           stop.abort();
         }),
@@ -716,36 +732,83 @@ export async function readTabs(
   await temptabs.sweep(state);
   const records: PageRecord[] = new Array(urls.length);
   const opened: string[] = [];
-  const lean = Boolean(options["lean"]);
+  const queue: TabItem[] = urls.map((url, index) => ({ index, url, deadline: deadlines?.[index] ?? null }));
   try {
-    await inLanes(
-      urls.map((url, index) => [index, url] as const),
-      READ_TABS,
-      async (take) => {
-        let page: Page | null = null;
-        for (let item = take(); item !== undefined; item = take()) {
-          const [index, url] = item;
-          const shared = deadlines?.[index] ?? null;
-          for (let attempt = 0; attempt < READER_TRIES; attempt += 1) {
-            const pageDeadline = shared ?? monotonic() + timeout;
-            if (shared !== null && monotonic() >= shared) {
-              records[index] = outOfTime(url);
-              break;
-            }
-            if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, pageDeadline);
-            const sent = page.navigationsSent;
-            const remaining = lean || shared !== null ? Math.max(0.05, pageDeadline - monotonic()) : timeout;
-            records[index] = await readers.readIn(page, url, selector, remaining, options, shared);
-            if (page.sessionId !== null || !("error" in (records[index] as PageRecord)) || page.navigationsSent !== sent || attempt + 1 === READER_TRIES) break;
-            add("read_tabs_reopened");
-          }
-        }
-      },
-    );
+    await laneSet(Math.min(READ_TABS, queue.length), () => tabLane(ctx, opened, async () => queue.shift(), selector, timeout, options, records));
   } finally {
     await temptabs.release(state, opened);
   }
   return records;
+}
+
+type TabItem = { index: number; url: string; deadline: number | null };
+
+async function tabLane(
+  ctx: Ctx,
+  opened: string[],
+  take: () => Promise<TabItem | undefined>,
+  selector: string | null,
+  timeout: number,
+  options: Options,
+  records: PageRecord[],
+): Promise<void> {
+  const lean = Boolean(options["lean"]);
+  let page: Page | null = null;
+  for (let item = await take(); item !== undefined; item = await take()) {
+    const { index, url, deadline: shared } = item;
+    for (let attempt = 0; attempt < READER_TRIES; attempt += 1) {
+      const pageDeadline = shared ?? monotonic() + timeout;
+      if (shared !== null && monotonic() >= shared) {
+        records[index] = outOfTime(url);
+        break;
+      }
+      if (page === null || page.sessionId === null) page = await openReader(ctx, opened, lean, pageDeadline);
+      const sent = page.navigationsSent;
+      const remaining = lean || shared !== null ? Math.max(0.05, pageDeadline - monotonic()) : timeout;
+      records[index] = await readers.readIn(page, url, selector, remaining, options, shared);
+      if (page.sessionId !== null || !("error" in (records[index] as PageRecord)) || page.navigationsSent !== sent || attempt + 1 === READER_TRIES) break;
+      add("read_tabs_reopened");
+    }
+  }
+}
+
+class Handoff<T> {
+  private readonly items: T[] = [];
+  private readonly takers: ((item: T | undefined) => void)[] = [];
+  private readonly givers: (() => void)[] = [];
+  private closed = false;
+
+  constructor(private readonly room: number) {}
+
+  async give(item: T): Promise<boolean> {
+    while (!this.closed && this.takers.length === 0 && this.items.length >= this.room) await new Promise<void>((resolve) => this.givers.push(resolve));
+    if (this.closed) return false;
+    const taker = this.takers.shift();
+    if (taker) taker(item);
+    else this.items.push(item);
+    return true;
+  }
+
+  take(): Promise<T | undefined> {
+    if (this.items.length > 0) {
+      const item = this.items.shift() as T;
+      this.givers.shift()?.();
+      return Promise.resolve(item);
+    }
+    if (this.closed) return Promise.resolve(undefined);
+    return new Promise((resolve) => this.takers.push(resolve));
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const taker of this.takers.splice(0)) taker(undefined);
+    for (const giver of this.givers.splice(0)) giver();
+  }
+
+  drop(): void {
+    this.items.length = 0;
+    this.close();
+  }
 }
 
 export async function readHttpOne(url: string, options: Options, guard: HopGuard | null = null): Promise<PageRecord> {
@@ -857,28 +920,77 @@ async function pointsSafely(guard: HopGuard, url: string, seconds: number): Prom
   }
 }
 
+const LANDING_CHECK = 2;
+
+function sourceOf(given: string | LinkSource): LinkSource {
+  return typeof given === "string" ? { url: given, address: null } : given;
+}
+
+async function landedSafely(record: PageRecord, page: AutoPage): Promise<PageRecord> {
+  const landed = String(record["finalUrl"] ?? "");
+  const landedOrigin = originOfUrl(landed);
+  if (record["error"] || page.guard === null || landedOrigin === "" || landedOrigin === page.origin) return record;
+  try {
+    if (await pointsSafely(page.guard, landed, LANDING_CHECK)) return record;
+    return { url: page.url, source: "browser", error: new UnsafeAddress(landed).text };
+  } catch (error) {
+    if (!quiet(error)) throw error;
+    return { url: page.url, source: "browser", error: (error as BrowseError).text };
+  }
+}
+
 export async function readAuto(
   ctx: Ctx,
   urls: readonly string[],
   selector: string | null,
   timeout: number,
   options: Options,
-  discoveredFrom: ReadonlyMap<string, string> | null = null,
+  discoveredFrom: ReadonlyMap<string, string | LinkSource> | null = null,
 ): Promise<PageRecord[]> {
   const guards = new Map<string, HopGuard>();
   const records: PageRecord[] = new Array(urls.length);
-  const fallback: { page: AutoPage; httpTextLen: number | null; http: PageRecord | null }[] = [];
+  const tabRecords: PageRecord[] = new Array(urls.length);
+  const fallback: { page: AutoPage; httpTextLen: number | null }[] = [];
   let httpHits = 0;
   const httpOptions: Options = { ...options, http: true, speculative: true };
+  const outer = currentSignal();
+  const browserStop = new AbortController();
+  const stopBrowser = () => browserStop.abort();
+  outer?.addEventListener("abort", stopBrowser, { once: true });
+  if (outer?.aborted) browserStop.abort();
+  const handoff = new Handoff<TabItem>(READ_TABS * 2);
+  const opened: string[] = [];
+  const browser: { run: Promise<void> | null; failure: unknown } = { run: null, failure: null };
+  const toBrowser = async (page: AutoPage, httpTextLen: number | null): Promise<void> => {
+    fallback.push({ page, httpTextLen });
+    browser.run ??= withSignal(browserStop.signal, async () => {
+      try {
+        await ctx.state.connect();
+        await temptabs.sweep(ctx.state);
+        await laneSet(READ_TABS, () => tabLane(ctx, opened, () => untilCancelled(handoff.take()), selector, timeout, options, tabRecords));
+      } finally {
+        await temptabs.release(ctx.state, opened);
+      }
+    }).catch((error: unknown) => {
+      browser.failure = error;
+      handoff.drop();
+    });
+    await untilCancelled(handoff.give({ index: page.index, url: page.url, deadline: page.started + timeout }));
+  };
   const visit = async (index: number, url: string): Promise<void> => {
     const started = monotonic();
     const left = () => timeout - (monotonic() - started);
     const origin = originOfUrl(url);
-    const source = discoveredFrom?.get(url) ?? null;
-    let guard: HopGuard | null = null;
+    const given = discoveredFrom?.get(url);
+    const source = given === undefined ? null : sourceOf(given);
+    if (carriesCredentials(url)) {
+      records[index] = { url, source: "http", error: new UrlCredentials(url).text };
+      return;
+    }
+    let guard: HopGuard | null = origin ? hopGuard(url, undefined, EXACT_TRUST) : null;
     if (source !== null) {
-      const key = originOfUrl(source) || source;
-      guard = guards.get(key) ?? hopGuard(source);
+      const key = `${originOfUrl(source.url) || source.url} ${source.address ?? ""}`;
+      guard = guards.get(key) ?? hopGuard(source.url, undefined, { kind: "peer", address: source.address });
       guards.set(key, guard);
       try {
         if (!(await pointsSafely(guard, url, left()))) {
@@ -901,7 +1013,7 @@ export async function readAuto(
       return;
     }
     if (page.browser && (selector !== null || !origin || hashRouted(url) || ctx.state.isSpaOrigin(origin))) {
-      fallback.push({ page, httpTextLen: null, http: null });
+      await toBrowser(page, null);
       return;
     }
     const got = await readers.readHttpOne(url, { ...httpOptions, timeout: Math.max(1, Math.floor(left() * 1000)) }, guard);
@@ -922,42 +1034,47 @@ export async function readAuto(
       return;
     }
     if (spaEvidence) ctx.state.rememberSpaOrigin(origin);
-    fallback.push({ page, httpTextLen: got["error"] || got["note"] ? null : String(got["text"] ?? "").trim().length, http: got });
+    await toBrowser(page, got["error"] || got["note"] ? null : String(got["text"] ?? "").trim().length);
   };
-  await inLanes(
-    urls.map((url, index) => [index, url] as const),
-    HTTP_WORKERS,
-    async (take) => {
-      for (let entry = take(); entry !== undefined; entry = take()) await visit(entry[0], entry[1]);
-    },
-  );
-  if (httpHits > 0) count("read_auto_http", httpHits);
-  if (fallback.length === 0) return records;
-  fallback.sort((a, b) => a.page.index - b.page.index);
-  let tabRecords: PageRecord[];
+  let httpFailure: unknown = null;
   try {
-    tabRecords = await readTabs(
-      ctx,
-      fallback.map((item) => item.page.url),
-      selector,
-      timeout,
-      options,
-      fallback.map((item) => item.page.started + timeout),
+    await inLanes(
+      urls.map((url, index) => [index, url] as const),
+      HTTP_WORKERS,
+      async (take) => {
+        for (let entry = take(); entry !== undefined; entry = take()) await visit(entry[0], entry[1]);
+      },
     );
   } catch (error) {
-    if (!(error instanceof BrowseError) || fallback.length === urls.length) throw error;
-    for (const item of fallback) records[item.page.index] = { url: item.page.url, source: "browser", error: `browser fallback failed: ${error.text}` };
-    return records;
+    httpFailure = error;
+    browserStop.abort();
+  } finally {
+    handoff.close();
+    if (browser.run !== null) await browser.run;
+    outer?.removeEventListener("abort", stopBrowser);
   }
-  count("read_auto_browser", fallback.length);
-  fallback.forEach((item, at) => {
-    const tabRecord = tabRecords[at] as PageRecord;
-    records[item.page.index] = tabRecord;
-    if (item.httpTextLen !== null && item.page.origin && !tabRecord["error"]) {
-      const tabTextLen = String(tabRecord["text"] ?? "").trim().length;
-      if (tabTextLen >= 400 && tabTextLen >= item.httpTextLen * 3) ctx.state.rememberSpaOrigin(item.page.origin);
-    }
-  });
+  if (httpFailure !== null) throw httpFailure;
+  if (httpHits > 0) count("read_auto_http", httpHits);
+  if (fallback.length === 0) return records;
+  const failure = browser.failure;
+  if (failure !== null && (!(failure instanceof BrowseError) || fallback.length === urls.length)) throw failure;
+  if (failure === null) count("read_auto_browser", fallback.length);
+  const failedText = failure instanceof BrowseError ? failure.text : "the browser didn't read it";
+  await Promise.all(
+    fallback.map(async (item) => {
+      const tabRecord = tabRecords[item.page.index];
+      if (tabRecord === undefined) {
+        records[item.page.index] = { url: item.page.url, source: "browser", error: `browser fallback failed: ${failedText}` };
+        return;
+      }
+      const kept = await landedSafely(tabRecord, item.page);
+      records[item.page.index] = kept;
+      if (kept === tabRecord && item.httpTextLen !== null && item.page.origin && !tabRecord["error"]) {
+        const tabTextLen = String(tabRecord["text"] ?? "").trim().length;
+        if (tabTextLen >= 400 && tabTextLen >= item.httpTextLen * 3) ctx.state.rememberSpaOrigin(item.page.origin);
+      }
+    }),
+  );
   return records;
 }
 
@@ -1018,16 +1135,21 @@ export async function run(ctx: Ctx, options: Options, positional: string[]): Pro
   let dataExtra: Record<string, unknown> = {};
   let listingNote = "";
   let listingFailed = false;
-  const linkOrigins = new Map<string, string>();
+  const linkOrigins = new Map<string, LinkSource>();
   const lean = Boolean(options["lean"]);
   if (options["links"] !== undefined) {
     const pattern = options["links"] as string;
     const listed = urls.length > 0;
-    const [source, links, picked, failures] = listed
-      ? await collectLinksFrom(ctx, urls, pattern, timeout, linkOrigins, lean)
-      : [...(await collectLinks(ctx, pattern)), [] as ListingFailure[]];
-    if (!listed) {
-      for (const link of picked) linkOrigins.set(link, source);
+    let source: string;
+    let links: string[];
+    let picked: string[];
+    let failures: ListingFailure[];
+    if (listed) [source, links, picked, failures] = await collectLinksFrom(ctx, urls, pattern, timeout, linkOrigins, lean);
+    else {
+      let provenance: LinkSource;
+      [source, links, picked, provenance] = await collectLinks(ctx, pattern);
+      failures = [];
+      for (const link of picked) linkOrigins.set(link, provenance);
     }
     const shownFailures = scrubUserinfo(failures);
     const failed = shownFailures.map((failure) => `[couldn't list the links on ${failure.url}: ${failure.error}]`).join("\n");
