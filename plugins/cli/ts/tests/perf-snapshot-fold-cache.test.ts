@@ -300,6 +300,24 @@ describe("interactive container-grouped snapshot folding", () => {
     const text = folded.map((l) => l.text).join("\n");
     expect(text).toContain("- 4× article [button, button, button]:");
     expect(text).toContain(`"Edit" [@e1] (near "Section A 1") | "Print" [@e2] (near "Section B 1") | "Delete" [@e3] (near "Section A 1")`);
+
+    const quotedArticles: Node[] = [];
+    const quotedLines: Line[] = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const edit = makeNode("button", "Edit", { ref: `e${refId++}` });
+      const print = makeNode("button", "Print", { ref: `e${refId++}` });
+      const del = makeNode("button", "Delete", { ref: `e${refId++}` });
+      quotedArticles.push(makeNode("article", "", { children: [edit, print, del] }));
+      quotedLines.push(
+        { text: `- button "Edit" [ref=${edit.ref}] (near "Section A ${i}")`, level: 0, ref: edit.ref, near: null, note: `near "Section A ${i}"`, node: edit, tier: 1 },
+        { text: `- button "Print" [ref=${print.ref}] (near "Section \\"B\\" ${i}")`, level: 0, ref: print.ref, near: null, note: `near "Section \\"B\\" ${i}"`, node: print, tier: 1 },
+        { text: `- button "Delete" [ref=${del.ref}] (near "Section A ${i}")`, level: 0, ref: del.ref, near: null, note: `near "Section A ${i}"`, node: del, tier: 1 },
+      );
+    }
+    const quotedRoot = makeNode("main", "", { children: quotedArticles });
+    const quotedText = foldLines(quotedLines, false, [quotedRoot]).map((l) => l.text).join("\n");
+    expect(quotedText).toContain(`(near "Section A 1") | "Print"`);
+    expect(quotedText).toContain(`"Delete" [@e15] (near "Section A 1")`);
   });
 
   test("groups sibling articles before legacy same-role button folding when each article holds 4 buttons", () => {

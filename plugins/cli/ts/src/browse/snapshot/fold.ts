@@ -188,6 +188,8 @@ function singleNearRow(block: Block): boolean {
     if (noteTarget !== null && noteTarget) {
       if (only === null) only = noteTarget;
       else if (only !== noteTarget) return false;
+    } else if (entry.note?.startsWith('near "')) {
+      return false;
     }
   }
   return true;
