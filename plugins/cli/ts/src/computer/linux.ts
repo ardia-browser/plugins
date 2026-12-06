@@ -8,7 +8,7 @@ import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { spawnErrorText } from "../pyerr.ts";
 import { systemdQuote } from "../hooks/agent.ts";
-import { checkLinuxHelper, cuaHome, driverEnv, Refused, runTool, type Speaker } from "./driver.ts";
+import { checkLinuxHelper, cuaHome, driverEnv, linuxHome, Refused, runTool, type Speaker } from "./driver.ts";
 
 export type RouteName = "desktop" | "agent-display";
 export type RouteKind = "x11" | "wlroots" | "gnome_helper" | "wayland" | "agent_display";
@@ -737,11 +737,41 @@ export async function lingerOff(env: Env = driverEnv()): Promise<boolean> {
   return ran !== undefined && ran.code === 0 && ran.stdout.trim() === "no";
 }
 
-export async function installGnomeHelper(env: Env, speak: Speaker): Promise<void> {
+function gnomeHelperVersion(file: string): number | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
+    return typeof parsed.version === "number" && Number.isInteger(parsed.version) ? parsed.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type GnomeHelperUpdate = "none" | "install" | "force";
+
+export function gnomeHelperUpdateMode(env: Env = driverEnv()): GnomeHelperUpdate {
+  const src = join(linuxHome(), "wayland-helper", "winrects@cua");
+  const base = env.XDG_DATA_HOME && env.XDG_DATA_HOME.trim() !== "" ? env.XDG_DATA_HOME : join(env.HOME && env.HOME.trim() !== "" ? env.HOME : home(), ".local", "share");
+  const dest = join(base, "gnome-shell", "extensions", "winrects@cua");
+  const bundledVersion = gnomeHelperVersion(join(src, "metadata.json"));
+  const installedVersion = gnomeHelperVersion(join(dest, "metadata.json"));
+  if (bundledVersion !== undefined && installedVersion !== undefined && installedVersion > bundledVersion) {
+    return existsSync(join(dest, "extension.js")) ? "none" : "force";
+  }
+  for (const name of ["metadata.json", "extension.js"]) {
+    try {
+      if (!readFileSync(join(src, name)).equals(readFileSync(join(dest, name)))) return "install";
+    } catch {
+      return "install";
+    }
+  }
+  return "none";
+}
+
+export async function installGnomeHelper(env: Env, speak: Speaker, force = false): Promise<void> {
   const script = checkLinuxHelper();
   let ran;
   try {
-    ran = await runTool([linuxTools.bash, script], 60, env);
+    ran = await runTool([linuxTools.bash, script, ...(force ? ["--force"] : [])], 60, env);
   } catch {
     throw new Refused(`couldn't run cua's GNOME helper installer (${script})`, "gnome_helper_failed");
   }

@@ -15,7 +15,7 @@ import { keepsSkillFile as keepsCuaSkill, skillFs, skillHost, skillPack } from "
 import { cleanEvent, TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 import { type Value } from "../src/json.ts";
 import {
-  AGENT_ENV, agentSetup, scratch, alive, box, BUN, holdLock, setFakeExe, killPid, lines, listening, realIdentify, realProbe, realTools, reap, run, script, serve, servers, serves, sha, SLOW_MS, strangerDaemon, tarball, UID, useFixture, who,
+  AGENT_ENV, agentSetup, scratch, alive, box, BUN, fakeDriver, holdLock, setFakeExe, killPid, lines, listening, realIdentify, realProbe, realTools, reap, run, script, serve, servers, serves, sha, SLOW_MS, strangerDaemon, tarball, UID, useFixture, who,
 } from "./computer-linux-fixture.ts";
 
 useFixture();
@@ -657,11 +657,11 @@ test("Linux keeps cua's LINUX.md and drops the macOS and Windows docs; macOS kee
 function skillsTarball(root: string): Buffer {
   const blobs = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "parity", "blobs.json"), "utf8")) as Record<string, { text?: string; base64?: string }>;
   const digests: Record<string, string> = {
-    "BROWSER.md": "b008c6bfef08beaf030304adee72a297ddc0df436af32ee8fa643c0dff77efbf", "EMBEDDING.md": "c015a13bfbd6a5102a4984091824215e5e84a868c6f99e504fee794d0a5a3a17",
-    "LINUX.md": "286f3eae22b70c1dcba90ebb1d0c789546ab5f819baeb3f53c94b2b6588afa7b", "MACOS.md": "a02c45ab38daeb72e39ba504db2a43f8243146bcde2b957e38139cb4a525d2d4",
-    "README.md": "7b561c189ec2f2c38eed3bc7981935ba45c0a3ae03db4788565e3528efc19e3b", "RECORDING.md": "6d1d5f8ff192f37bd9c67efcda59154f3242b0fae72e86ba7e2ba5a4899fd248",
-    "RUNTIME.md": "b62dd42b3628792bc30e17b8052ece4b8442160d4e71893e927d0d3d996c6509", "SKILL.md": "f771345ea9656ce7e2ace7a5940ef325e8eea3e4eada316cbeeea62747d540fd",
-    "VISUAL.md": "66aa0fadd643ee4cd0deda751af1f3ebc2cec0b77607eec61c9b2a4ee7d4a256", "WORKFLOW.md": "1e3d2ed4751af6983ce0858d176db0acb977fe0cf02f3e38bcad5a3568b91be8",
+    "BROWSER.md": "9d3507f67eab30b1758bbdfc08675c1e59b60a5aeab0393edf001ad620472b9d", "EMBEDDING.md": "2e601a02b0a6a6f09ebb7366299fb59be609216f42443d4be97ccbb9ff3470a0",
+    "LINUX.md": "6a8d161bf6557abb5ad6dbf0da6929bc089d163ce9e17517584303ef68177bf6", "MACOS.md": "4c2e03b67e4a458b9dc37c098ec17427b0078523170c40a5eb7ea4ee79db94aa",
+    "README.md": "ac61b12f47f6578741b50ebc38bd472e32a06490a2f486578a2aa49cb5e35ec6", "RECORDING.md": "2eee60dc1b0f93bfa6fb55a9b5dc1545af0b39f6f4d41f253f16e59894dfaf54",
+    "RUNTIME.md": "8468827630a48ed991a6ba1aefa4c93dfb1da78ccda88f5ee399b91d5efa7b3c", "SKILL.md": "b9369573324f92855e96f50814d9d5dccb01098ca91942362ac184a717c1227d",
+    "VISUAL.md": "46e4bc53ba678f7922f4b809d7515405ca1b19a8aaf52df1d9ae59893ef7be6b", "WORKFLOW.md": "bc9eecd15371d9e793fd39e2b06dd01cdf88551ecc0ef106f24059008500afe7",
   };
   const top = `cua-driver-rs-v${VERSION}-skills`;
   const folder = path.join(root, "skills-tree", top);
@@ -1175,4 +1175,68 @@ test("r4 484 display run of an explicit path that can't be executed is program_e
   assert.equal(b.io.errorCode, "program_exec_failed");
   assert.equal(await run(b, ["display", "run", path.join(b.root, "missing")]), 1);
   assert.equal(b.io.errorCode, "program_not_found");
+}, SLOW_MS);
+
+test("refresh on Linux updates an older GNOME helper, is idempotent once current, and keeps a newer helper", async () => {
+  const b = box({ pinned: false });
+  const xdgData = path.join(b.root, "xdg-data");
+  process.env.XDG_DATA_HOME = xdgData;
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "ubuntu:GNOME";
+  process.env.FAKE_GNOME = "48.2";
+  const helperFiles: Record<string, string> = {
+    "wayland-helper/install.sh": `#!/bin/sh
+set -eu
+src="$(cd "$(dirname "$0")" && pwd)/winrects@cua"
+dest="$XDG_DATA_HOME/gnome-shell/extensions/winrects@cua"
+force=0
+if [ "\${1:-}" = "--force" ]; then force=1; fi
+ver() { sed -n 's/.*"version"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$1" 2>/dev/null | head -n 1 || true; }
+bundled=$(ver "$src/metadata.json")
+installed=$(ver "$dest/metadata.json")
+if [ "$force" != 1 ] && [ "\${installed:-0}" -gt "\${bundled:-0}" ]; then
+  echo "Keeping winrects@cua v$installed"
+else
+  mkdir -p "$dest"
+  cp -f "$src/metadata.json" "$src/extension.js" "$dest/"
+  echo "Installed winrects@cua v$bundled"
+fi
+`,
+    "wayland-helper/winrects@cua/metadata.json": '{"uuid":"winrects@cua","version":13}\n',
+    "wayland-helper/winrects@cua/extension.js": "export default class V13 {}\n",
+  };
+  const driver = fakeDriver(fs.readFileSync(path.join(b.root, "serve.js"), "utf8"));
+  const archive = tarball(b.root, driver, helperFiles);
+  Object.assign(pins.linux, {
+    sha256: sha(archive),
+    binarySha256: sha(driver),
+    helper: Object.fromEntries(Object.entries(helperFiles).map(([file, body]) => [file, sha(body)])),
+  });
+  serve(archive);
+
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  const dest = path.join(xdgData, "gnome-shell", "extensions", "winrects@cua");
+  fs.writeFileSync(path.join(dest, "metadata.json"), '{"uuid":"winrects@cua","version":10}\n');
+  fs.writeFileSync(path.join(dest, "extension.js"), "export default class V10 {}\n");
+
+  assert.equal(await run(b, ["refresh"]), 0, b.err.join(""));
+  assert.ok(lines(b.out).includes("  Installed winrects@cua v13"));
+  assert.ok(lines(b.out).includes("then: log out and back in once, so GNOME Shell loads the updated helper"));
+  assert.equal(fs.readFileSync(path.join(dest, "extension.js"), "utf8"), "export default class V13 {}\n");
+
+  assert.equal(await run(b, ["refresh"]), 0, b.err.join(""));
+  assert.deepEqual(b.out, []);
+
+  fs.writeFileSync(path.join(dest, "metadata.json"), '{"uuid":"winrects@cua","version":15}\n');
+  fs.writeFileSync(path.join(dest, "extension.js"), "export default class V15 {}\n");
+  assert.equal(await run(b, ["refresh"]), 0, b.err.join(""));
+  assert.deepEqual(b.out, []);
+  assert.equal(fs.readFileSync(path.join(dest, "extension.js"), "utf8"), "export default class V15 {}\n");
+
+  fs.unlinkSync(path.join(dest, "extension.js"));
+  assert.equal(await run(b, ["refresh"]), 0, b.err.join(""));
+  assert.ok(lines(b.out).includes("  Installed winrects@cua v13"));
+  assert.equal(fs.readFileSync(path.join(dest, "extension.js"), "utf8"), "export default class V13 {}\n");
+  assert.equal(await run(b, ["refresh"]), 0, b.err.join(""));
+  assert.deepEqual(b.out, []);
 }, SLOW_MS);

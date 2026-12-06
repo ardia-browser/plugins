@@ -10,9 +10,9 @@ import { calledProcessText, osErrorText, spawnErrorText, timeoutText } from "../
 import { isDir, isFile, type Member, readTarGz, TarError, extractMembers } from "../tar.ts";
 import { cliVersion } from "../version.ts";
 
-export const VERSION = "0.38.0";
-export const DRIVER_SHA256 = "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72";
-export const SKILLS_SHA256 = "0fe3d607e7212d6c58072a2419163342061dcf5cb89ba1243dea593d7e33be0f";
+export const VERSION = "0.73.1";
+export const DRIVER_SHA256 = "6db2841131e8d922dab3b0d8060c3473f3a91021d95949c92867a27675065253";
+export const SKILLS_SHA256 = "289a39815be0e74372c2fdba5d2c845d803a4871dccdf0e6449ad770b5bddb60";
 export const RELEASE_URL = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${VERSION}`;
 export const DRIVER_ASSET = `cua-driver-rs-${VERSION}-darwin-arm64.tar.gz`;
 const DRIVER_TOP = `cua-driver-rs-${VERSION}-darwin-arm64`;
@@ -31,12 +31,12 @@ export const pins: { linux: Pin } = {
   linux: {
     asset: `cua-driver-rs-${VERSION}-linux-x86_64.tar.gz`,
     top: `cua-driver-rs-${VERSION}-linux-x86_64`,
-    sha256: "a305cbd531f94d6413c5db300c33df68e3adbe8b92b9604cf8e645c5f6cb1fa3",
-    binarySha256: "bf57b2f3778a0a7daa9388e241f20ce948b32a7a2f4dd102e497f34e54137934",
+    sha256: "b87f1beb3365af4126e2d0608ecbb818c8b04a8ba0a42c325bd28dc1578aaef2",
+    binarySha256: "ac3af2ceda49641087c9f1425c2baa1dc18c20dd425dfb1e2f3df0618caf8c9e",
     helper: {
       "wayland-helper/install.sh": "1f36c163562d8d7a3a711e69625adc33895a511a1ca0f2bb8f516c3aca0906fb",
-      "wayland-helper/winrects@cua/extension.js": "bb20be8157365e486dc7d08ed0d60cd4f46396363ab57fa94546df8111b05a2d",
-      "wayland-helper/winrects@cua/metadata.json": "5f6896ea8dc0f9dfdd4619f4b727a1d28af4ffbab2cb9782b42c245a57f8c175",
+      "wayland-helper/winrects@cua/extension.js": "c4d8fd0abbbf9590b8407c5e9269cdac39e73c4dd1d26860e60e79947bfdc78c",
+      "wayland-helper/winrects@cua/metadata.json": "6714ce491a37d8762511ff2c56fb21ec3948b83a03f211e5356574c85aacbfde",
     },
   },
 };

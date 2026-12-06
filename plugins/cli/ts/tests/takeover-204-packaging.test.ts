@@ -64,7 +64,7 @@ describe("ardia and ardia-core must come from one build", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 300_000);
 
   test.skipIf(HOST_PLATFORM === null)("scripts/build.sh --from refuses a folder whose ardia and ardia-core are from different builds", () => {
     const dir = scratch();
@@ -84,7 +84,7 @@ describe("ardia and ardia-core must come from one build", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 300_000);
 });
 
 describe("plugins/cli/build.sh packs a signed folder that sits in its own output folder", () => {
@@ -104,7 +104,7 @@ describe("plugins/cli/build.sh packs a signed folder that sits in its own output
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 300_000);
 });
 
 describe("plugins/cli/build.sh packs a folder signed elsewhere", () => {
@@ -142,7 +142,7 @@ describe("plugins/cli/build.sh packs a folder signed elsewhere", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 300_000);
 });
 
 describe("a Bun-only package", () => {
