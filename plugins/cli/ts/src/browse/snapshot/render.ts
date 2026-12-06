@@ -234,9 +234,17 @@ export function interactiveListed(rows: readonly Row[], urls: boolean, near: Rea
   return lines;
 }
 
-export function renderListed(nodes: readonly Node[], depth: number | null, urls: boolean, notes: ReadonlyMap<Node, string> = new Map()): Listed[] {
-  const rows = interactiveRows(nodes).filter(([level]) => depth === null || level <= depth);
-  return interactiveListed(rows, urls, labelsForRepeats(nodes, rows), notes);
+export function renderListed(
+  nodes: readonly Node[],
+  depth: number | null,
+  urls: boolean,
+  notes: ReadonlyMap<Node, string> = new Map(),
+  precomputedNear?: ReadonlyMap<Node, string>,
+  precomputedRows?: readonly Row[],
+): Listed[] {
+  const rows = depth === null && precomputedRows !== undefined ? precomputedRows : interactiveRows(nodes).filter(([level]) => depth === null || level <= depth);
+  const near = depth === null && precomputedNear !== undefined ? precomputedNear : labelsForRepeats(nodes, rows);
+  return interactiveListed(rows, urls, near, notes);
 }
 
 export type RenderOptions = { interactive?: boolean; compact?: boolean; depth?: number | null; urls?: boolean };

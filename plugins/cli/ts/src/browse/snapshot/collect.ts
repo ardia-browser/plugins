@@ -237,8 +237,8 @@ const DOM_EPOCH_PROBE = `() => {
   if (state.timer) clearTimeout(state.timer);
   state.timer = setTimeout(() => { state.stop && state.stop(); }, 6000);
   if (typeof document.getAnimations === "function" && document.getAnimations().length > 0) return null;
-  const all = document.querySelectorAll("*");
-  if (all.length > 4000) return null;
+  const all = document.getElementsByTagName("*");
+  if (all.length > 12000) return null;
   for (let i = 0; i < all.length; i += 1) {
     const el = all[i];
     if (el.shadowRoot || (el.localName && el.localName.includes("-"))) return null;
@@ -261,29 +261,81 @@ const DOM_EPOCH_PROBE = `() => {
   }
   let styleHash = 2166136261;
   let ruleCount = 0;
-  const hashSheet = (sheet, mustRead) => {
-    const head = (sheet.disabled ? "1" : "0") + "|" + (sheet.href || "");
-    for (let j = 0; j < head.length; j += 1) {
-      styleHash ^= head.charCodeAt(j);
+  const activeSheets = new Set();
+  const mediaCache = new Map();
+  const hasMatchMedia = typeof window.matchMedia === "function";
+  const hashMedia = (mediaObj) => {
+    const mediaText = mediaObj ? (mediaObj.mediaText || "") : "";
+    if (!mediaText) return true;
+    let flag = mediaCache.get(mediaText);
+    if (flag === undefined) {
+      if (hasMatchMedia) {
+        try {
+          flag = window.matchMedia(mediaText).matches ? "1" : "0";
+        } catch {
+          flag = "?";
+        }
+      } else {
+        flag = "";
+      }
+      mediaCache.set(mediaText, flag);
+    }
+    const token = "|m:" + mediaText + "=" + flag;
+    for (let j = 0; j < token.length; j += 1) {
+      styleHash ^= token.charCodeAt(j);
       styleHash = Math.imul(styleHash, 16777619) >>> 0;
     }
-    try {
-      const rules = sheet.cssRules;
-      if (rules) {
-        ruleCount += rules.length;
-        if (ruleCount > 512) return false;
-        for (let r = 0; r < rules.length; r += 1) {
-          const text = rules[r].cssText || "";
-          for (let j = 0; j < text.length; j += 1) {
-            styleHash ^= text.charCodeAt(j);
-            styleHash = Math.imul(styleHash, 16777619) >>> 0;
-          }
-        }
+    return flag !== "0";
+  };
+  const walkRuleMedia = (rule) => {
+    if (rule.media) hashMedia(rule.media);
+    const sub = rule.cssRules;
+    if (sub && sub.length) {
+      ruleCount += sub.length;
+      if (ruleCount > 8192) return false;
+      for (let k = 0; k < sub.length; k += 1) {
+        if (!walkRuleMedia(sub[k])) return false;
       }
-    } catch {
-      if (mustRead) return false;
     }
     return true;
+  };
+  const hashSheet = (sheet, mustRead) => {
+    if (!sheet) return !mustRead;
+    if (activeSheets.has(sheet)) return true;
+    activeSheets.add(sheet);
+    try {
+      const head = (sheet.disabled ? "1" : "0") + "|" + (sheet.href || "") + "|" + (sheet.title || "");
+      for (let j = 0; j < head.length; j += 1) {
+        styleHash ^= head.charCodeAt(j);
+        styleHash = Math.imul(styleHash, 16777619) >>> 0;
+      }
+      const mediaApplies = hashMedia(sheet.media);
+      const activeSheet = !sheet.disabled && mediaApplies;
+      try {
+        const rules = sheet.cssRules;
+        if (rules) {
+          ruleCount += rules.length;
+          if (ruleCount > 8192) return false;
+          for (let r = 0; r < rules.length; r += 1) {
+            const rule = rules[r];
+            const text = rule.cssText || "";
+            for (let j = 0; j < text.length; j += 1) {
+              styleHash ^= text.charCodeAt(j);
+              styleHash = Math.imul(styleHash, 16777619) >>> 0;
+            }
+            if (!walkRuleMedia(rule)) return false;
+            if (rule.type === 3) {
+              if (!rule.styleSheet || !hashSheet(rule.styleSheet, true)) return false;
+            }
+          }
+        }
+      } catch {
+        if (mustRead || activeSheet) return false;
+      }
+      return true;
+    } finally {
+      activeSheets.delete(sheet);
+    }
   };
   const sheets = document.styleSheets;
   for (let i = 0; i < sheets.length; i += 1) {

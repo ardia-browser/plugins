@@ -6,19 +6,57 @@ import type { Node } from "./tree.ts";
 
 export const MIN_FOLD_RUN = 4;
 export const MAX_FOLD_SUBTREE = 16;
+const MAX_ANCESTOR_HOPS = 6;
+const FOLD_CONTAINERS = new Set([
+  "row",
+  "listitem",
+  "article",
+  "treeitem",
+  "gridcell",
+  "cell",
+  "option",
+  "menuitem",
+  "tab",
+  "group",
+  "generic",
+  "figure",
+]);
 
 type Block = readonly Line[];
 
-function buildParentMap(roots: readonly Node[] | null): Map<Node, Node | null> | null {
+type TreeInfo = {
+  roots: readonly Node[];
+  parents: Map<Node, Node | null>;
+  tin: Map<Node, number>;
+  tout: Map<Node, number>;
+};
+
+function buildTreeInfo(roots: readonly Node[] | null): TreeInfo | null {
   if (roots === null) return null;
   const parents = new Map<Node, Node | null>();
-  const pending: [Node, Node | null][] = roots.map((root) => [root, null]);
-  while (pending.length > 0) {
-    const [node, parent] = pending.pop() as [Node, Node | null];
-    parents.set(node, parent);
-    for (const child of node.children) pending.push([child, node]);
+  const tin = new Map<Node, number>();
+  const tout = new Map<Node, number>();
+  let timer = 0;
+  const stack: { node: Node; parent: Node | null; entered: boolean }[] = [];
+  for (let i = roots.length - 1; i >= 0; i -= 1) {
+    stack.push({ node: roots[i] as Node, parent: null, entered: false });
   }
-  return parents;
+  while (stack.length > 0) {
+    const frame = stack.pop() as { node: Node; parent: Node | null; entered: boolean };
+    if (frame.entered) {
+      tout.set(frame.node, timer);
+      continue;
+    }
+    timer += 1;
+    parents.set(frame.node, frame.parent);
+    tin.set(frame.node, timer);
+    stack.push({ node: frame.node, parent: frame.parent, entered: true });
+    const children = frame.node.children;
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      stack.push({ node: children[i] as Node, parent: frame.node, entered: false });
+    }
+  }
+  return { roots, parents, tin, tout };
 }
 
 type Span = { start: number; end: number };
@@ -62,6 +100,18 @@ function shapeKey(lines: readonly Line[], span: Span): string | null {
   return parts.join("|");
 }
 
+function groupShapeKey(group: readonly Line[], baseLevel: number): string | null {
+  if (group.length === 0 || group.length > MAX_FOLD_SUBTREE) return null;
+  const parts: string[] = [];
+  for (const entry of group) {
+    if (entry.node === null) return null;
+    const rel = entry.level - baseLevel;
+    if (rel < 0) return null;
+    parts.push(`${rel}:${entry.node.role}`);
+  }
+  return parts.join("|");
+}
+
 function noteNearTarget(note: string | null | undefined): string | null {
   if (!note || !note.startsWith('near "') || !note.endsWith('"')) return null;
   const inner = note.slice(6, -1);
@@ -73,7 +123,13 @@ function safeToken(text: string): string {
   return text.includes("|") || text.includes('"') || text.includes("]") ? quoted(text) : text;
 }
 
-function formatCell(entry: Line, urls: boolean, rowNames: ReadonlySet<string> | null, isLeaf: boolean): string {
+function formatCell(
+  entry: Line,
+  urls: boolean,
+  rowNames: ReadonlySet<string> | null,
+  isLeaf: boolean,
+  seenNears?: Set<string> | null,
+): string {
   const node = entry.node as Node;
   const parts: string[] = [];
   if (node.name) parts.push(quoted(node.role === "StaticText" ? node.name : shownName(node.name)));
@@ -96,15 +152,19 @@ function formatCell(entry: Line, urls: boolean, rowNames: ReadonlySet<string> | 
     out = out ? `${out} ${hint}` : hint;
   }
   if (entry.near) {
-    const redundant = rowNames !== null && rowNames.has(joinedWords(entry.near));
+    const nearKey = joinedWords(entry.near);
+    const redundant = (rowNames !== null && rowNames.has(nearKey)) || (seenNears != null && seenNears.has(nearKey));
     if (!redundant) {
+      seenNears?.add(nearKey);
       const nearText = `(near ${quoted(entry.near)})`;
       out = out ? `${out} ${nearText}` : nearText;
     }
   }
   if (entry.note) {
     const nearTarget = rowNames !== null ? noteNearTarget(entry.note) : null;
-    if (nearTarget === null || !rowNames!.has(nearTarget)) {
+    const redundant = nearTarget !== null && ((rowNames !== null && rowNames.has(nearTarget)) || (seenNears != null && seenNears.has(nearTarget)));
+    if (!redundant) {
+      if (nearTarget !== null) seenNears?.add(nearTarget);
       const safeNote = entry.note.includes("|") ? entry.note.replaceAll("|", "\\|") : entry.note;
       const noteText = `(${safeNote})`;
       out = out ? `${out} ${noteText}` : noteText;
@@ -112,6 +172,27 @@ function formatCell(entry: Line, urls: boolean, rowNames: ReadonlySet<string> | 
   }
   if (!out && isLeaf && node.role !== "generic" && node.role !== "none") return node.role;
   return out;
+}
+
+function singleNearRow(block: Block): boolean {
+  let only: string | null = null;
+  for (const entry of block) {
+    if (entry.near) {
+      const target = joinedWords(entry.near);
+      if (target) {
+        if (only === null) only = target;
+        else if (only !== target) return false;
+      }
+    }
+    const noteTarget = noteNearTarget(entry.note);
+    if (noteTarget !== null && noteTarget) {
+      if (only === null) only = noteTarget;
+      else if (only !== noteTarget) return false;
+    } else if (entry.note?.startsWith('near "')) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function rowNamesFor(block: Block, excludeCol: number): Set<string> {
@@ -157,10 +238,11 @@ function columnLabel(
   parents: readonly number[],
   activeSet: ReadonlySet<number>,
   ordinals: { ordinal: number[]; totals: Map<string, number> },
+  includeRootParent = false,
 ): string {
   const chain: string[] = [((sample[col] as Line).node as Node).role];
   let parent = parents[col] as number;
-  while (parent > 0) {
+  while (includeRootParent ? parent >= 0 : parent > 0) {
     const role = ((sample[parent] as Line).node as Node).role;
     const key = `${parents[parent]}:${role}`;
     const multi = (ordinals.totals.get(key) ?? 0) > 1;
@@ -173,7 +255,7 @@ function columnLabel(
   return chain.join(" > ");
 }
 
-function foldRun(run: readonly Block[], urls: boolean): Line[] | null {
+function foldRun(run: readonly Block[], urls: boolean, containerRole?: string): Line[] | null {
   const sample = run[0] as Block;
   const root = sample[0] as Line;
   const rootNode = root.node as Node;
@@ -188,18 +270,22 @@ function foldRun(run: readonly Block[], urls: boolean): Line[] | null {
   if (activeCols.length === 0) return null;
   const multiCol = activeCols.length >= 2;
   const matrix = multiCol
-    ? run.map((block) => block.map((entry, col) => formatCell(entry, urls, rowNamesFor(block, col), !hasChild[col])))
+    ? run.map((block) => {
+        const seenNears = singleNearRow(block) ? new Set<string>() : null;
+        return block.map((entry, col) => formatCell(entry, urls, rowNamesFor(block, col), !hasChild[col], seenNears));
+      })
     : rawMatrix;
   const indent = "  ".repeat(level);
   const rowIndent = "  ".repeat(level + 1);
-  const singleSelf = activeCols.length === 1 && activeCols[0] === 0;
+  const singleSelf = containerRole === undefined && activeCols.length === 1 && activeCols[0] === 0;
   const parents = blockParents(sample);
   const ordinals = siblingRoleOrdinals(sample, parents);
   const activeSet = new Set(activeCols);
-  const roles = activeCols.map((col) => columnLabel(sample, col, parents, activeSet, ordinals)).join(", ");
+  const roles = activeCols.map((col) => columnLabel(sample, col, parents, activeSet, ordinals, containerRole !== undefined)).join(", ");
+  const headerRole = containerRole ?? rootNode.role;
   const headerText = singleSelf
-    ? `${indent}- ${run.length}× ${rootNode.role}:`
-    : `${indent}- ${run.length}× ${rootNode.role} [${roles}]:`;
+    ? `${indent}- ${run.length}× ${headerRole}:`
+    : `${indent}- ${run.length}× ${headerRole} [${roles}]:`;
   const header: Line = { text: headerText, level, ref: null, bare: true, counts: [0, 0, 0], node: null, tier: 2 };
   const foldedRows: Line[] = [];
   for (let idx = 0; idx < run.length; idx += 1) {
@@ -236,11 +322,148 @@ function foldRun(run: readonly Block[], urls: boolean): Line[] | null {
   return [header, ...foldedRows];
 }
 
-function sameParent(a: Node | null, b: Node | null, parentMap: ReadonlyMap<Node, Node | null> | null): boolean {
-  if (parentMap === null) return true;
+function sameParent(a: Node | null, b: Node | null, info: TreeInfo | null): boolean {
+  if (info === null) return true;
   if (a === null || b === null) return false;
-  if (!parentMap.has(a) || !parentMap.has(b)) return false;
-  return parentMap.get(a) === parentMap.get(b);
+  if (!info.parents.has(a) || !info.parents.has(b)) return false;
+  return info.parents.get(a) === info.parents.get(b);
+}
+
+function containerAncestors(node: Node | null, info: TreeInfo): Node[] {
+  if (node === null || !info.parents.has(node)) return [];
+  const out: Node[] = [];
+  let cur = info.parents.get(node) ?? null;
+  for (let hop = 0; hop < MAX_ANCESTOR_HOPS && cur !== null; hop += 1) {
+    if (FOLD_CONTAINERS.has(cur.role)) out.push(cur);
+    cur = info.parents.get(cur) ?? null;
+  }
+  return out;
+}
+
+function isSelfOrDescendant(node: Node | null, ancestor: Node, info: TreeInfo): boolean {
+  if (node === null) return false;
+  const nIn = info.tin.get(node);
+  const nOut = info.tout.get(node);
+  const aIn = info.tin.get(ancestor);
+  const aOut = info.tout.get(ancestor);
+  if (nIn === undefined || nOut === undefined || aIn === undefined || aOut === undefined) return false;
+  return aIn <= nIn && nOut <= aOut;
+}
+
+function spanTouchesOwner(lines: readonly Line[], span: Span, owner: Node, info: TreeInfo): boolean {
+  const head = (lines[span.start] as Line).node;
+  if (isSelfOrDescendant(head, owner, info)) return true;
+  if (span.end - span.start > 1) {
+    const tail = (lines[span.end - 1] as Line).node;
+    if (isSelfOrDescendant(tail, owner, info)) return true;
+  }
+  return false;
+}
+
+function childAncestorUnder(node: Node, containerParent: Node | null, containerRole: string, info: TreeInfo): Node | null {
+  const nIn = info.tin.get(node);
+  const nOut = info.tout.get(node);
+  if (nIn === undefined || nOut === undefined) return null;
+  let siblings: readonly Node[];
+  if (containerParent === null) {
+    siblings = info.roots;
+  } else {
+    const pIn = info.tin.get(containerParent);
+    const pOut = info.tout.get(containerParent);
+    if (pIn === undefined || pOut === undefined || !(pIn < nIn && nOut <= pOut)) return null;
+    siblings = containerParent.children;
+  }
+  let lo = 0;
+  let hi = siblings.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const child = siblings[mid] as Node;
+    const cIn = info.tin.get(child);
+    const cOut = info.tout.get(child);
+    if (cIn === undefined || cOut === undefined) return null;
+    if (nIn < cIn) hi = mid - 1;
+    else if (nIn > cOut) lo = mid + 1;
+    else {
+      if (child === node || child.role !== containerRole) return null;
+      return nOut <= cOut ? child : null;
+    }
+  }
+  return null;
+}
+
+function tryFoldContainerGroups(
+  lines: readonly Line[],
+  spans: readonly Span[],
+  startIndex: number,
+  urls: boolean,
+  info: TreeInfo,
+  rejectedContainers: Set<Node>,
+): { folded: Line[]; nextIndex: number } | null {
+  const firstLine = lines[(spans[startIndex] as Span).start] as Line;
+  if (firstLine.node === null) return null;
+  const baseLevel = firstLine.level;
+  let prevSpan: Span | null = null;
+  if (startIndex > 0) {
+    const immediate = spans[startIndex - 1] as Span;
+    const prevHead = (lines[immediate.start] as Line).node;
+    const prevTail = (lines[immediate.end - 1] as Line).node;
+    if (prevHead === null || prevTail === null) return null;
+    prevSpan = immediate;
+  }
+  const candidates = containerAncestors(firstLine.node, info);
+  for (const firstContainer of candidates) {
+    if (rejectedContainers.has(firstContainer)) continue;
+    if (prevSpan !== null && spanTouchesOwner(lines, prevSpan, firstContainer, info)) continue;
+    const containerParent = info.parents.get(firstContainer) ?? null;
+    const containerRole = firstContainer.role;
+    const groups: Block[] = [];
+    const seenContainers = new Set<Node>();
+    let cursor = startIndex;
+    let firstShape: string | null = null;
+    while (cursor < spans.length) {
+      const span = spans[cursor] as Span;
+      const head = lines[span.start] as Line;
+      if (head.level !== baseLevel || head.node === null) break;
+      const owner = childAncestorUnder(head.node, containerParent, containerRole, info);
+      if (owner === null || seenContainers.has(owner)) break;
+      const groupLines: Line[] = [];
+      let endCursor = cursor;
+      let valid = true;
+      while (endCursor < spans.length) {
+        const nextSpan = spans[endCursor] as Span;
+        const nextHead = lines[nextSpan.start] as Line;
+        if (nextHead.node === null) {
+          valid = false;
+          break;
+        }
+        if (!isSelfOrDescendant(nextHead.node, owner, info)) break;
+        if (nextHead.level !== baseLevel) {
+          valid = false;
+          break;
+        }
+        if (groupLines.length + (nextSpan.end - nextSpan.start) > MAX_FOLD_SUBTREE) {
+          valid = false;
+          break;
+        }
+        for (let k = nextSpan.start; k < nextSpan.end; k += 1) groupLines.push(lines[k] as Line);
+        endCursor += 1;
+      }
+      if (!valid || groupLines.length === 0) break;
+      const shape = groupShapeKey(groupLines, baseLevel);
+      if (shape === null) break;
+      if (firstShape === null) firstShape = shape;
+      else if (shape !== firstShape) break;
+      seenContainers.add(owner);
+      groups.push(groupLines);
+      cursor = endCursor;
+    }
+    if (groups.length >= MIN_FOLD_RUN) {
+      const folded = foldRun(groups, urls, containerRole);
+      if (folded !== null) return { folded, nextIndex: cursor };
+      for (const owner of seenContainers) rejectedContainers.add(owner);
+    }
+  }
+  return null;
 }
 
 type Pending = { line: Line } | { start: number; end: number };
@@ -254,19 +477,28 @@ function unfoldedSpans(spans: readonly Span[], lines: readonly Line[]): Pending[
   return items;
 }
 
-function foldSequence(lines: readonly Line[], ends: readonly number[], start: number, end: number, urls: boolean, parentMap: ReadonlyMap<Node, Node | null> | null): Pending[] {
+function foldSequence(lines: readonly Line[], ends: readonly number[], start: number, end: number, urls: boolean, info: TreeInfo | null): Pending[] {
   const spans = splitSpans(ends, start, end);
   const keys = spans.map((span) => shapeKey(lines, span));
+  const rejectedContainers = new Set<Node>();
   const items: Pending[] = [];
   let index = 0;
   while (index < spans.length) {
+    if (info !== null) {
+      const grouped = tryFoldContainerGroups(lines, spans, index, urls, info, rejectedContainers);
+      if (grouped !== null) {
+        for (const line of grouped.folded) items.push({ line });
+        index = grouped.nextIndex;
+        continue;
+      }
+    }
     const rootLine = lines[(spans[index] as Span).start] as Line;
     const key = keys[index] ?? null;
     if (key !== null) {
       let stop = index + 1;
       while (stop < spans.length) {
         const nextRoot = lines[(spans[stop] as Span).start] as Line;
-        if (nextRoot.level !== rootLine.level || keys[stop] !== key || !sameParent(rootLine.node, nextRoot.node, parentMap)) break;
+        if (nextRoot.level !== rootLine.level || keys[stop] !== key || !sameParent(rootLine.node, nextRoot.node, info)) break;
         stop += 1;
       }
       if (stop - index >= MIN_FOLD_RUN) {
@@ -286,7 +518,7 @@ function foldSequence(lines: readonly Line[], ends: readonly number[], start: nu
 
 export function foldLines(lines: readonly Line[], urls: boolean, roots: readonly Node[] | null = null): Line[] {
   if (lines.length < MIN_FOLD_RUN) return [...lines];
-  const parentMap = buildParentMap(roots);
+  const info = buildTreeInfo(roots);
   const ends = subtreeEnds(lines);
   const out: Line[] = [];
   const pending: Pending[] = [{ start: 0, end: lines.length }];
@@ -296,7 +528,7 @@ export function foldLines(lines: readonly Line[], urls: boolean, roots: readonly
       out.push(item.line);
       continue;
     }
-    const items = foldSequence(lines, ends, item.start, item.end, urls, parentMap);
+    const items = foldSequence(lines, ends, item.start, item.end, urls, info);
     for (let index = items.length - 1; index >= 0; index -= 1) pending.push(items[index] as Pending);
   }
   return out;
