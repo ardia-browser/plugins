@@ -5,7 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, FrameReader, INVALID_PARAMS, METHOD_NOT_FOUND } from "../src/mcp/protocol.ts";
 import { ACTIVE_TAB_URI, McpServer, serveStdio, type Input } from "../src/mcp/server.ts";
-import { actCall, type Daemon, type DaemonAnswer, type DaemonRequest, fence, imagePath, INSTRUCTIONS, neutralizeFence, refence, replUnsupported, tabHeader, TOOLS } from "../src/mcp/tools.ts";
+import { actCall, type Daemon, type DaemonAnswer, type DaemonRequest, fence, imagePath, INSTRUCTIONS, MAX_TIMEOUT_MS, neutralizeFence, refence, replUnsupported, tabHeader, TOOLS } from "../src/mcp/tools.ts";
+import { sandboxHint } from "../src/browse/script/script.ts";
 import { mcpArgv } from "../src/mcp/index.ts";
 import { UNTRUSTED_NOTICE, wrapUntrusted } from "../src/browse/untrusted.ts";
 
@@ -103,12 +104,48 @@ describe("lifecycle", () => {
   });
 
   test("tools/list has exactly two tools inside a small token budget", async () => {
-    const server = new McpServer({ daemon: new MockDaemon(), version: "1" });
-    const tools = resultOf(await call(server, "tools/list"))["tools"] as { name: string }[];
-    expect(tools.map((tool) => tool.name)).toEqual(["browser_repl", "browser_act"]);
+    const daemon = new MockDaemon();
+    const server = new McpServer({ daemon, version: "1" });
+    const init = resultOf(await call(server, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "test-client", version: "1.0.0" },
+    }));
+    expect(init["protocolVersion"]).toBe("2025-11-25");
+    expect(await server.handle({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeUndefined();
+    expect(server.initialized).toBe(true);
+    const tools = resultOf(await call(server, "tools/list"))["tools"] as Array<Record<string, unknown>>;
+    expect(tools.map((tool) => tool["name"])).toEqual(["browser_repl", "browser_act"]);
     const chars = JSON.stringify(TOOLS).length;
     expect(chars).toBeLessThan(2200);
     expect(Math.ceil((chars + INSTRUCTIONS.length) / 4)).toBeLessThan(560);
+    const replTool = tools[0] as { title: string; inputSchema: { properties: Record<string, Record<string, unknown>> }; annotations: Record<string, unknown> };
+    const actTool = tools[1] as { title: string; inputSchema: { properties: Record<string, Record<string, unknown>> }; annotations: Record<string, unknown> };
+    expect(replTool.title).toBe("Browser JS REPL");
+    expect(actTool.title).toBe("Single Browse Command");
+    expect(replTool.inputSchema.properties["code"]?.["minLength"]).toBe(1);
+    expect(replTool.inputSchema.properties["timeoutMs"]?.["type"]).toBe("integer");
+    expect(replTool.inputSchema.properties["timeoutMs"]?.["minimum"]).toBe(1);
+    expect(replTool.inputSchema.properties["timeoutMs"]?.["maximum"]).toBe(MAX_TIMEOUT_MS);
+    expect(actTool.inputSchema.properties["command"]?.["minLength"]).toBe(1);
+    expect(actTool.inputSchema.properties["args"]?.["maxItems"]).toBe(256);
+    expect(actTool.inputSchema.properties["maxOutput"]?.["type"]).toBe("integer");
+    expect(actTool.inputSchema.properties["maxOutput"]?.["minimum"]).toBe(0);
+    expect(replTool.annotations["openWorldHint"]).toBe(true);
+    expect(actTool.annotations["openWorldHint"]).toBe(true);
+    expect(INSTRUCTIONS).toContain("snapshot(page,{interactive:true,fold:true})");
+    expect(INSTRUCTIONS).toContain("cached:true");
+    expect(INSTRUCTIONS).toContain("listTabs()");
+    expect(INSTRUCTIONS).toContain("{receipt:true}");
+    const taskReply = await call(server, "tools/call", {
+      name: "browser_act",
+      arguments: { command: "click", args: ["@e1"] },
+      task: { ttl: 5000 },
+    });
+    expect(taskReply["error"]).toMatchObject({ code: METHOD_NOT_FOUND });
+    expect(daemon.requests.length).toBe(0);
+    expect(sandboxHint("ReferenceError: fs is not defined", null)).toContain("page.fetch(url)");
+    expect(sandboxHint("ReferenceError: path is not defined", null)).toContain("readUrls(urls)");
   });
 });
 

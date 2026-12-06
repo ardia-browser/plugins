@@ -569,6 +569,23 @@ describe("page and tab helpers", () => {
     expect(limit).toBe(2 * 1024 * 1024);
     expect(String(evaluate["fn"])).toContain("getReader");
   });
+
+  test("snapshot helper forwards cached and shares diff baseline across uncached and cached calls", async () => {
+    const { requests, result } = await once(`
+      const first = await snapshot(page, { interactive: true, fold: true });
+      const second = await snapshot(page, { interactive: true, fold: true, cached: true });
+      return { firstDiff: first.diff, secondDiff: second.diff, secondText: second.text };
+    `, (request) => {
+      const argv = request["argv"] as string[];
+      if (argv[0] === "snapshot") return { ok: true, text: "- button \"Go\" [ref=e1]" };
+      return PLAIN(request);
+    });
+    expect(argvOf(requests)).toEqual([
+      ["snapshot", "-i", "--fold"],
+      ["snapshot", "-i", "--cached", "--fold"],
+    ]);
+    expect(result["value"]).toEqual({ firstDiff: null, secondDiff: "(no changes)", secondText: "(no changes)" });
+  });
 });
 
 const CHROME = process.env["ARDIA_M3_CHROME"];
