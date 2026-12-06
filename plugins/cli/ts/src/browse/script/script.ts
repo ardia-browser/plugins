@@ -201,8 +201,8 @@ export async function runOne(ctx: Ctx, argv: string[]): Promise<[Result | null, 
   }
 }
 
-function jsonCopy(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value ?? null, (_, item: unknown) => (typeof item === "bigint" ? item.toString() : item)));
+function bigintReplacer(_key: string, item: unknown): unknown {
+  return typeof item === "bigint" ? item.toString() : item;
 }
 
 const SETTINGS = new Set(["viewport", "device", "geo", "geolocation", "offline", "headers", "credentials", "auth", "media", "permission", "permissions"]);
@@ -318,12 +318,12 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
   if (name === "screenshot") noteShot(ctx, done.data);
   const trackedId = target ?? ctx.state.current;
   const url = trackedId ? (ctx.state.pages.get(trackedId)?.url ?? null) : null;
-  const copied = jsonCopy(done.data);
+  const rawData = done.data ?? null;
   const healedList = heals.map((entry) => entry.slice(2));
   const data =
-    healedList.length > 0 && copied !== null && typeof copied === "object" && !Array.isArray(copied)
-      ? { ...(copied as Record<string, unknown>), healed: healedList }
-      : copied;
+    healedList.length > 0 && rawData !== null && typeof rawData === "object" && !Array.isArray(rawData)
+      ? { ...(rawData as Record<string, unknown>), healed: healedList }
+      : rawData;
   const text = heals.length > 0 ? `${heals.join("\n")}\n${done.text || "✓ Done"}` : done.text;
   return { ok: true, text, data, ...(url !== null ? { url } : {}), ...(trackedId ? { ranOn: trackedId } : {}) };
 }
@@ -625,7 +625,7 @@ export class ScriptRun {
   }
 
   reply(id: number, answer: Answer): void {
-    this.runner.send({ type: "reply", id, answer: JSON.stringify(answer) });
+    this.runner.send({ type: "reply", id, answer: JSON.stringify(answer, bigintReplacer) });
   }
 }
 
@@ -784,7 +784,7 @@ async function serveFastCloseTab(run: ScriptRun, words: string[], index: number)
               confirmedClosed(state).set(tab, entry);
             }
           }
-          return { ok: true, text: done.text, data: jsonCopy(done.data) };
+          return { ok: true, text: done.text, data: done.data ?? null };
         } catch (error) {
           if (resolved !== null && run.openedInRun.has(resolved)) temptabs.mustClose(state, resolved, true);
           return pageFailure(error, index);
@@ -918,7 +918,7 @@ async function servePage(run: ScriptRun, request: Request): Promise<Answer> {
                 flag("script_frame_eval", true);
                 const page = await pageForCall();
                 const [declaration, args] = frameFunction(request);
-                return { ok: true, text: "", data: { result: jsonCopy(await page.call(declaration, args, { frame, read: false, timeout: EVAL_TIMEOUT })) }, url: page.url };
+                return { ok: true, text: "", data: { result: (await page.call(declaration, args, { frame, read: false, timeout: EVAL_TIMEOUT })) ?? null }, url: page.url };
               }
               const expression = op === "evaluate" ? evaluateExpression(request) : selectorExpression(request);
               let answer = await answerCall(run.ctx, ["eval", expression], index, false, false, target);

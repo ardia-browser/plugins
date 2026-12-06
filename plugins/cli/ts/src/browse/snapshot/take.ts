@@ -95,11 +95,11 @@ async function clueOf(page: Page, node: Node): Promise<Clue> {
   }
 }
 
-export async function disambiguators(page: Page, shown: readonly Node[], interactive: boolean): Promise<Map<Node, string>> {
+export async function disambiguators(page: Page, shown: readonly Node[], interactive: boolean, precomputedNear?: ReadonlyMap<Node, string>): Promise<Map<Node, string>> {
   const ambiguous = ambiguousControls(shown);
   const notes = new Map<Node, string>();
   if (ambiguous.length === 0) return notes;
-  const near = labelsForRepeats(shown, interactiveRows(shown));
+  const near = precomputedNear ?? labelsForRepeats(shown, interactiveRows(shown));
   const wanted = ambiguous.filter(({ node, nameless }) => node.backend !== null && (nameless || !near.has(node))).slice(0, MAX_CLUES);
   const clues = new Map<Node, Clue>();
   const byFrame = new Map<string, Node[]>();
@@ -165,11 +165,13 @@ export async function shoot(state: State, page: Page, options: ShootOptions = {}
     flag("snapshot_lean_trimmed", true);
     add("snapshot_lean_lines", trimmed.lines);
   }
-  const notes = tidy ? await disambiguators(page, shown, interactive) : new Map<Node, string>();
+  const sharedRows = interactive && depth === null ? interactiveRows(shown) : undefined;
+  const sharedNear = sharedRows !== undefined ? labelsForRepeats(shown, sharedRows) : undefined;
+  const notes = tidy ? await disambiguators(page, shown, interactive, sharedNear) : new Map<Node, string>();
   let lines: Line[];
   let listed: Listed[] | null = null;
   if (interactive) {
-    listed = renderListed(shown, depth, urls, notes);
+    listed = renderListed(shown, depth, urls, notes, sharedNear, sharedRows);
     lines = listed.map((entry) => ({
       text: entry.text,
       level: entry.level ?? 0,
