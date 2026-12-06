@@ -51,7 +51,7 @@ if [ "$1" = "call" ]; then
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_FLOOD:-}" ]; then head -c 184320 /dev/zero | tr '\\0' e >&2; exit 2; fi
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_STDOUT:-}" ]; then printf '%s\\n' "$STUB_CHECK_STDOUT"; exit 2; fi
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_KILL:-}" ]; then kill -TERM $$; fi
-  for word in "$@"; do if [ "$word" = "--version" ]; then echo "cua-driver 0.38.0"; exit 0; fi; done
+  for word in "$@"; do if [ "$word" = "--version" ]; then echo "cua-driver 0.73.1"; exit 0; fi; done
   if [ -n "$socket" ] && ! [ -S "$socket" ]; then
     printf 'Cua Driver daemon is not running on %s.\\nStart it first with: cua-driver serve --socket %s\\n' "$socket" "$socket" >&2
     exit 1
@@ -706,7 +706,7 @@ macOnly("a closed stdout during the argument check is stdout_closed, not bad_arg
 macOnly("a call the driver answers without a service, like --version, never starts one", async () => {
   const b = box();
   assert.equal(await run(b, ["call", "--version"]), 0);
-  assert.deepEqual(b.driver, ["1:cua-driver 0.38.0\n"]);
+  assert.deepEqual(b.driver, ["1:cua-driver 0.73.1\n"]);
   assert.equal(b.io.errorCode, undefined);
   assert.ok(!fs.existsSync(path.join(b.root, "opened")));
   assert.deepEqual(b.log(), ["call --version --socket <check>"]);
@@ -817,4 +817,12 @@ macOnly("a non-pipe stdout error like EBADF is not reported as stdout_closed", a
   fs.closeSync(roFd);
   await new Promise<void>((resolve) => wrapper.on("exit", () => resolve()));
   assert.deepEqual(JSON.parse(fs.readFileSync(files.result, "utf8")), { status: 0, signal: null, stdoutClosed: false });
+});
+
+test("connect is refused and directs users to ardia computer mcp-config and ardia skills install", async () => {
+  const b = box();
+  assert.equal(await run(b, ["connect"]), 2);
+  assert.equal(b.io.errorCode, "driver_command_refused");
+  assert.match(b.err.join(""), /ardia computer mcp-config/);
+  assert.match(b.err.join(""), /ardia skills install/);
 });

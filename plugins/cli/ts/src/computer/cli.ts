@@ -12,7 +12,7 @@ import type { CommandIo } from "../cmdio.ts";
 import { DRIVER_COMMANDS, label } from "./label.ts";
 import { ardiaCommand, CalledProcessError, linkCommand, needsRecovery, placeApp, quietlyOurs, recover, runDriverQuietly, signedByCua, staleNotice, withApplicationsLock, installedByArdia } from "./apps.ts";
 import {
-  APP_BINARY, appVersion, checkLinuxDriver, driverEnv, ensureDriver, ensureLinuxDriver, host, Inconclusive, installedApp, isDirectory, lexists, Refused, runTool, SUPPORTED_PLATFORMS, tools,
+  APP_BINARY, appVersion, checkLinuxDriver, checkLinuxHelper, driverEnv, ensureDriver, ensureLinuxDriver, host, Inconclusive, installedApp, isDirectory, lexists, Refused, runTool, SUPPORTED_PLATFORMS, tools,
   verifyApp, VERSION,
 } from "./driver.ts";
 import { classifyDriverExit, daemonDownIn, type Grants, missingGrantsIn, permissionCode } from "./codes.ts";
@@ -24,7 +24,7 @@ import { interrupted } from "../control.ts";
 import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
-  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, installGnomeHelper, lingerOff, onPath, readAgentEnv,
+  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, lingerOff, onPath, readAgentEnv,
   agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
@@ -46,6 +46,7 @@ const REFUSED: Record<string, string> = {
   update: PINNED_MESSAGE,
   channel: PINNED_MESSAGE,
   skills: "ardia computer: run `ardia skills install --target <agent>`; it installs cua-driver's skill pinned to this driver next to ardia's",
+  connect: "ardia computer: run `ardia computer mcp-config --target <agent>` and apply its output to configure the MCP server, and `ardia skills install --target <agent>` to install its skill pinned to this driver",
 };
 export const HELP = `usage: ardia computer <cua-driver command> [args]
        ardia computer setup
@@ -201,6 +202,7 @@ async function linuxRefresh(io: CommandIo): Promise<number> {
         let binary: string;
         try {
           binary = checkLinuxDriver();
+          if (route.kind === "gnome_helper") checkLinuxHelper();
         } catch (error) {
           if (!(error instanceof Refused)) throw error;
           const repaired = await ensureLinuxDriver((line) => io.err(line), true);
@@ -209,7 +211,17 @@ async function linuxRefresh(io: CommandIo): Promise<number> {
         }
         await withLifecycleLock(async () => {
           const current = readRoute();
-          if (current !== undefined) await settleLinuxDaemon(binary, await routeEnv(current, false));
+          if (current === undefined) return;
+          const env = await routeEnv(current, false);
+          if (current.kind === "gnome_helper") {
+            const updateMode = gnomeHelperUpdateMode(env);
+            if (updateMode !== "none") {
+              io.out("updating cua's GNOME helper (winrects@cua) for this driver:");
+              await installGnomeHelper(env, (line) => io.out(line), updateMode === "force");
+              io.out("then: log out and back in once, so GNOME Shell loads the updated helper");
+            }
+          }
+          await settleLinuxDaemon(binary, env);
         });
         return 0;
       }),
