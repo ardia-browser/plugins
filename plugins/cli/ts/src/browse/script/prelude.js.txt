@@ -1649,7 +1649,7 @@
       opts = maybeOpts;
     }
     const given = plainObject(opts) ? opts : typeof opts === "string" ? { rawFlags: opts } : {};
-    const snapArg = given.rawFlags !== undefined ? given.rawFlags : {
+    const baseArg = given.rawFlags !== undefined ? given.rawFlags : {
       interactive: given.interactive,
       compact: given.compact,
       depth: given.depth,
@@ -1658,9 +1658,13 @@
       all: given.all,
       fold: given.fold,
     };
+    const snapArg = given.rawFlags !== undefined ? given.rawFlags : {
+      ...baseArg,
+      cached: given.cached,
+    };
     const tree = await targetPage.snapshot(snapArg);
     const boundId = pageTargetIds.get(targetPage);
-    const key = `${boundId && boundId !== "__default__" ? boundId : currentTarget || "__default__"}|${JSON.stringify(snapArg)}`;
+    const key = `${boundId && boundId !== "__default__" ? boundId : currentTarget || "__default__"}|${JSON.stringify(baseArg)}`;
     const prev = snapshotBaselines.get(key);
     snapshotBaselines.set(key, tree);
     let diff = null;

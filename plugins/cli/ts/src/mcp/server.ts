@@ -48,7 +48,7 @@ import {
   TOOLS,
 } from "./tools.ts";
 
-export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const DEFAULT_PROTOCOL = "2025-03-26";
 export const ACTIVE_TAB_URI = "ardia://tabs/active";
 const CONTEXT_PROBE_MS = 4000;
@@ -166,6 +166,9 @@ export class McpServer {
   }
 
   private async callTool(params: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+    if (Object.hasOwn(params, "task") && params["task"] !== undefined) {
+      throw new RpcError(METHOD_NOT_FOUND, "Task-augmented tool calls are not supported");
+    }
     const name = params["name"];
     const given = params["arguments"] ?? {};
     if (typeof given !== "object" || given === null || Array.isArray(given)) throw new RpcError(INVALID_PARAMS, "arguments must be an object");

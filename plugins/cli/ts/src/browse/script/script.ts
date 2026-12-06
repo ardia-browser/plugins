@@ -152,13 +152,13 @@ export function pageWorldHint(text: string, command: unknown): string | null {
   return null;
 }
 
-const SANDBOX_MISSING = /\b(require|process|fetch|Bun|Deno|XMLHttpRequest|WebSocket|Worker|module|exports|__dirname|Buffer) is not defined/u;
+const SANDBOX_MISSING = /\b(require|process|fetch|fs|path|Bun|Deno|XMLHttpRequest|WebSocket|Worker|module|exports|__dirname|Buffer) is not defined/u;
 
 export function sandboxHint(text: string, command: unknown): string | null {
   if (Array.isArray(command) && command.length > 0) return null;
   const missing = SANDBOX_MISSING.exec(text);
   if (!missing) return null;
-  return `${missing[1] as string} isn't here: a script runs in a sandbox with no modules, files or network. Load pages through the browser with read(urls) or page.goto(url), and return the data (--out <file> saves it)`;
+  return `${missing[1] as string} isn't here: a script runs in a sandbox with no modules, files or network. Load pages through the browser with page.fetch(url), readUrls(urls), read(urls) or page.goto(url), and return the data (--out <file> saves it)`;
 }
 
 export function failure(message: string, logs: string[], data: Record<string, unknown>, code: string | null = null): BrowseError {
