@@ -52,4 +52,22 @@ describe("manifest v3 validation", () => {
     expect(problems).toContain("id must be 1 to 64 lowercase letters, digits and dashes");
     expect(problems).toContain("capabilities.bogus is not a capability Ardia knows");
   });
+
+  test("rejects bidi control characters and invalid detail capability values", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "tool",
+        name: "Safe\u202eName",
+        main: "dist/main.js",
+        capabilities: { process: 123, fs: ["ok", ""], net: {}, webview: true },
+      }),
+    );
+    const problems = manifestProblems({ data_dir: DATA }, doc);
+    expect(problems).toContain("name must be 1 to 80 bytes with no control characters");
+    expect(problems).toContain("capabilities.process must be true, false or a list of what it uses");
+    expect(problems).toContain("capabilities.fs items must be short text with no control characters");
+    expect(problems).toContain("capabilities.net must be true, false or a list of what it uses");
+    expect(problems).toContain("capabilities.webview must be a list of origins or patterns");
+  });
 });

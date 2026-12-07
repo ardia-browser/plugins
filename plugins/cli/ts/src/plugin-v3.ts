@@ -46,12 +46,30 @@ const BOOL_CAPS = new Set([
   "programs",
 ]);
 
+const DETAIL_CAPS = new Set(["process", "fs", "net", "scripts"]);
+const DISALLOWED_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+
 function hasControl(text: string): boolean {
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  return DISALLOWED_TEXT.test(text);
+}
+
+function checkDetailList(key: string, value: Value, allowBoolOrNull: boolean, problems: string[]): void {
+  if (allowBoolOrNull && (typeof value === "boolean" || value === null)) return;
+  if (!isList(value)) {
+    problems.push(
+      allowBoolOrNull
+        ? `capabilities.${key} must be true, false or a list of what it uses`
+        : `capabilities.${key} must be a list of origins or patterns`,
+    );
+    return;
   }
-  return false;
+  if (value.length > 32) {
+    problems.push(`capabilities.${key} lists at most 32 items`);
+    return;
+  }
+  if (value.some((item) => !cleanText(item, 256) || !item)) {
+    problems.push(`capabilities.${key} items must be short text with no control characters`);
+  }
 }
 
 function cleanText(value: Value | undefined, max: number): value is string {
@@ -137,6 +155,10 @@ export function v3Problems(doc: JsonObject): string[] {
         }
         if (BOOL_CAPS.has(key) && typeof value !== "boolean") {
           problems.push(`capabilities.${key} must be true or false`);
+        } else if (DETAIL_CAPS.has(key)) {
+          checkDetailList(key, value, true, problems);
+        } else if (key === "webview") {
+          checkDetailList(key, value, false, problems);
         }
         if (key === "programs" && value === true) capPrograms = true;
       }
