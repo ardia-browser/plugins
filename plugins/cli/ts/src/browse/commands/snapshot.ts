@@ -3,13 +3,13 @@ import { asData, type ReportLine, renderReportLines } from "../changes/text.ts";
 import { diff as diffViews, type View } from "../changes/report.ts";
 import { previous } from "../changes/views.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
-import { OUTPUT_CAP, Result } from "../daemon/render.ts";
+import { OUTPUT_CAP, Result, type SnapshotExpand } from "../daemon/render.ts";
 import { makeParents, mediaPairing, writeBytes } from "../media/commands.ts";
 import { rememberShotBytes } from "../capture/store.ts";
 import { defaultPath } from "../media/paths.ts";
 import { type Boxed, type Paired, type PairedForm, pairedCapture, pairedChoice, pairedData, pairedLine } from "../media/paired.ts";
 import { count, flag } from "../metrics.ts";
-import { type BudgetRow, fitHeaders, fitWithNotice, isBare, parentsOf, roomAfter } from "../snapshot/budget.ts";
+import { type BudgetRow, fitHeaders, fitWithNotice, isBare, parentsOf, renderedLen, roomAfter } from "../snapshot/budget.ts";
 import { lastSeen, newIndexes, rememberSeen, type Seen } from "../snapshot/fresh.ts";
 import { ancestorPath, fitFound, foundText, foundWithin, search, shownLines } from "../snapshot/search.ts";
 import { diffAgainst, DIFF_SCOPES, forgetShown, lastShown, type Place, placeOf, rememberShown, samePlace, scopeOf, type ShownSnapshot, type SnapshotDiff } from "../snapshot/since.ts";
@@ -148,6 +148,7 @@ async function planOf(ctx: Ctx, page: Page, options: Record<string, unknown>, se
 type Attempt = {
   shot: Shot;
   headers: string[];
+  reserve: number;
   body: string;
   kept: boolean[];
   excluded: Set<string> | null;
@@ -267,7 +268,7 @@ async function fitAttempt(ctx: Ctx, page: Page, plan: Plan, shot: Shot, reserve:
   const foldSignature = options["fold"] ? foldSignatureOf(shot.lines) : undefined;
   const foldMatches = (plan.shown?.foldSignature ?? "") === (foldSignature ?? "");
   let since = !options["diff_new"] && plan.shown !== null && steady && plan.shown.scope === plan.scope && foldMatches && shot.listed !== null && header === null ? diffAgainst(plan.shown, shot.listed, fullText || "(empty page)", ctx.state.commandsRun, page.url) : null;
-  if (since !== null && limit > 0 && pyLen(since.text) > room) since = null;
+  if (since !== null && limit > 0 && renderedLen(since.text) > room) since = null;
   if (plan.shown !== null && plan.shown.scope === plan.scope) flag(since === null ? "snapshot_diff_full" : "snapshot_diff", true);
   const extra: Record<string, unknown> = {};
   let body: string;
@@ -310,11 +311,11 @@ async function fitAttempt(ctx: Ctx, page: Page, plan: Plan, shot: Shot, reserve:
   const refs = verify ? candidates(ctx.state, page, shot, excluded) : [];
   if (options["diff"] && plan.before === null) extra["changes"] = null;
   const empty = "(empty page)";
-  const shown = body || (limit <= 0 || pyLen(empty) <= room ? empty : "");
-  return { shot, headers, body: shown, kept, excluded, extra, since, refs, trimmed, pairedForm };
+  const shown = body || (!trimmed && (limit <= 0 || pyLen(empty) <= room) ? empty : "");
+  return { shot, headers, reserve, body: shown, kept, excluded, extra, since, refs, trimmed, pairedForm };
 }
 
-type Built = { body: string; data: Record<string, unknown>; refs: Ref[] };
+type Built = { body: string; data: Record<string, unknown>; refs: Ref[]; expand?: SnapshotExpand | undefined };
 
 async function finish(ctx: Ctx, page: Page, plan: Plan, attempt: Attempt): Promise<Built> {
   const { shot, kept, excluded, extra } = attempt;
@@ -351,15 +352,87 @@ async function finish(ctx: Ctx, page: Page, plan: Plan, attempt: Attempt): Promi
       ...(foldSignature !== undefined ? { foldSignature } : {}),
     });
   } else if (visible && plan.seen && !attempt.trimmed) forgetShown(ctx.state, page.targetId);
+  let writtenSeen: Seen | null = null;
+  const seenCommand = ctx.state.commandsRun;
   if (shot.whole && plan.seen) {
     const shownLines = shot.lines.filter((_, index) => kept[index]);
-    rememberSeen(ctx.state, page, shownLines, ctx.state.commandsRun, contentLines({ ...shot, lines: shownLines }));
+    rememberSeen(ctx.state, page, shownLines, seenCommand, contentLines({ ...shot, lines: shownLines }));
+    writtenSeen = lastSeen(ctx.state, page);
   }
-  return { body: [...attempt.headers, attempt.body].filter((part) => part).join("\n"), data, refs };
+  let expand: SnapshotExpand | undefined = undefined;
+  if (plan.limit > 0 && (attempt.trimmed || attempt.since !== null)) {
+    const shotFrame = ctx.state.frames.get(page.targetId);
+    const shotMainLoader = page.loader(page.mainFrame) || "";
+    const shotFrameLoader = page.loader(shotFrame ?? page.mainFrame) || "";
+    const ranLimit = plan.limit;
+    expand = {
+      targetId: page.targetId,
+      ranLimit,
+      run: async (newLimit: number, mode: true | number = true) => {
+        if (
+          !ctx.state.targetInfos.has(page.targetId) ||
+          ctx.state.frames.get(page.targetId) !== shotFrame ||
+          (page.loader(page.mainFrame) || "") !== shotMainLoader ||
+          (page.loader(shotFrame ?? page.mainFrame) || "") !== shotFrameLoader
+        ) return null;
+        const expandedPlan: Plan = { ...plan, limit: newLimit, ...(newLimit <= 0 ? { shown: null } : {}) };
+        const expandedAttempt = await fitAttempt(ctx, page, expandedPlan, shot, attempt.reserve, null, false);
+        if (mode !== true) {
+          const keptLines = expandedAttempt.shot.lines.filter((_, index) => expandedAttempt.kept[index]);
+          const byId = new Map<string, Node>();
+          for (const node of walk(shot.nodes)) if (node.ref) byId.set(node.ref, node);
+          const validatedRefs: Record<string, { name: string; role: string }> = {};
+          for (const line of keptLines) {
+            const ids = line.refs ? [...line.refs] : line.ref ? [line.ref] : [];
+            for (const id of ids) {
+              const live = ctx.state.refs.get(id);
+              const node = byId.get(id);
+              const expectedFrame = node?.frame ?? shotFrame ?? page.mainFrame;
+              if (
+                !live ||
+                !node ||
+                live.generation < mode ||
+                live.target !== page.targetId ||
+                live.frame !== expectedFrame ||
+                live.backend !== node.backend ||
+                live.name !== node.name ||
+                live.role !== node.role
+              ) {
+                return null;
+              }
+              validatedRefs[id] = { name: live.name, role: live.role };
+            }
+          }
+          let seenUpdated: { targetId: string; prev: unknown; written: unknown } | undefined = undefined;
+          if (shot.whole && plan.seen && lastSeen(ctx.state, page) === writtenSeen) {
+            const prevSeen = lastSeen(ctx.state, page);
+            rememberSeen(ctx.state, page, keptLines, seenCommand, contentLines({ ...shot, lines: keptLines }));
+            seenUpdated = { targetId: page.targetId, prev: prevSeen ?? undefined, written: lastSeen(ctx.state, page) ?? undefined };
+          }
+          const keptText = keptLines.map((line) => line.text).join("\n");
+          const nextData: Record<string, unknown> = { ...data, refs: validatedRefs, snapshot: keptText, ...expandedAttempt.extra };
+          if (expandedAttempt.extra["diff"] === undefined) delete nextData["diff"];
+          if (!expandedAttempt.trimmed) delete nextData["fit"];
+          return {
+            text: [...expandedAttempt.headers, expandedAttempt.body].filter((part) => part).join("\n"),
+            data: nextData,
+            snapshotPrefix: null,
+            seenUpdated,
+          };
+        }
+        const prevSeen = lastSeen(ctx.state, page);
+        const expandedBuilt = await finish(ctx, page, expandedPlan, expandedAttempt);
+        const seenUpdated = shot.whole && plan.seen ? { targetId: page.targetId, prev: prevSeen ?? undefined, written: lastSeen(ctx.state, page) ?? undefined } : undefined;
+        return { text: expandedBuilt.body, data: expandedBuilt.data, snapshotPrefix: null, seenUpdated };
+      },
+    };
+  }
+  return { body: [...attempt.headers, attempt.body].filter((part) => part).join("\n"), data, refs, expand };
 }
 
 async function built(ctx: Ctx, page: Page, plan: Plan): Promise<Built> {
-  return retried(async () => finish(ctx, page, plan, await fitAttempt(ctx, page, plan, await shotOf(ctx, page, plan), 0, null, false)));
+  const reserve = Math.max(0, Number(ctx.options["snapshot_reserve"] || 0));
+  return retried(async () => finish(ctx, page, plan, await fitAttempt(ctx, page, plan, await shotOf(ctx, page, plan), reserve, null, false)));
 }
 
 type Taken = { shot: Shot; refs: Ref[] };
@@ -448,7 +521,9 @@ export async function cmdSnapshot(ctx: Ctx, argv: string[]): Promise<Result> {
   const plan = await planOf(ctx, page, options, selector, depth, target ?? null);
   if (target === undefined) {
     const result = await built(ctx, page, plan);
-    return new Result(result.data, result.body, true);
+    const out = new Result(result.data, result.body, true);
+    out.snapshotExpand = result.expand ?? null;
+    return out;
   }
   const done = await pairedBuilt(ctx, page, plan, target, ctx.path(target));
   const data = { ...done.result.data, screenshot: pairedData(target, done.paired) };

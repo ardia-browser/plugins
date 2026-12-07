@@ -1,5 +1,7 @@
 import { formatG } from "../../pylib/format.ts";
+import { pyLen } from "../../pylib/str.ts";
 import { reprStr } from "../../py.ts";
+import { redact } from "../../redact.ts";
 import { hostnameOf, urlsplit } from "../../pylib/urllib.ts";
 import { type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
@@ -7,6 +9,7 @@ import * as temptabs from "../state/temptabs.ts";
 import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { envelopeGone } from "../cdp/raw.ts";
 import { Result } from "../daemon/render.ts";
+import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { flag } from "../metrics.ts";
 import { detachedError, type Page, quiet } from "../state/page.ts";
 import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state/apptabs.ts";
@@ -15,10 +18,10 @@ import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
 import { arrival, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
-import { type Ctx } from "./ctx.ts";
+import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
-import { cmdRead } from "./read-page.ts";
+import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
 import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
 
@@ -243,29 +246,53 @@ async function sendNavigate(ctx: Ctx, page: Page, url: string): Promise<Record<s
 
 export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"): Promise<void> {
   await ctx.state.reattach(page, url);
-  if (page.crashed) {
-    await sendNavigate(ctx, page, url);
-    await page.recovered(ctx.timeout);
-    return;
-  }
-  const before = await beforeNavigating(page, url);
-  const result = await sendNavigate(ctx, page, url);
-  const loader = typeof result["loaderId"] === "string" && result["loaderId"] ? result["loaderId"] : null;
-  ctx.state.loadNote = null;
-  if (loader === null) await afterSameDocument(page, before, monotonic() + ctx.timeout);
-  else {
-    try {
-      await waitForLoad(page, loader, ctx.timeout, until);
-    } catch (error) {
-      if (!(error instanceof BrowseError) || error.code !== "timeout" || until !== "load" || !(await showsContent(page, loader))) throw error;
-      flag("open_still_loading", true);
-      ctx.state.loadNote =
-        `The page hadn't finished loading after ${formatG(ctx.timeout)} s (something on it is still loading); ` +
-        "its content so far is here, and `wait --load load` waits for the rest";
+  const beforeNav = page.navigations;
+  const beforeLoader = page.loader(page.mainFrame);
+  const clearStaleFrame = async (forceRefresh: boolean): Promise<void> => {
+    if (!ctx.state.frames.has(page.targetId)) return;
+    if (forceRefresh) {
+      try {
+        await page.refreshFrames(true);
+      } catch {
+      }
     }
+    if (page.navigations !== beforeNav || page.loader(page.mainFrame) !== beforeLoader) {
+      const chosen = ctx.state.frames.get(page.targetId);
+      if (chosen !== undefined && !page.frames.has(chosen)) ctx.state.frames.delete(page.targetId);
+    }
+  };
+  try {
+    if (page.crashed) {
+      await sendNavigate(ctx, page, url);
+      await page.recovered(ctx.timeout);
+      await clearStaleFrame(true);
+      return;
+    }
+    const before = await beforeNavigating(page, url);
+    const result = await sendNavigate(ctx, page, url);
+    const loader = typeof result["loaderId"] === "string" && result["loaderId"] ? result["loaderId"] : null;
+    ctx.state.loadNote = null;
+    if (loader === null) await afterSameDocument(page, before, monotonic() + ctx.timeout);
+    else {
+      try {
+        await waitForLoad(page, loader, ctx.timeout, until);
+      } catch (error) {
+        if (!(error instanceof BrowseError) || error.code !== "timeout" || until !== "load" || !(await showsContent(page, loader))) throw error;
+        flag("open_still_loading", true);
+        ctx.state.loadNote =
+          `The page hadn't finished loading after ${formatG(ctx.timeout)} s (something on it is still loading); ` +
+          "its content so far is here, and `wait --load load` waits for the rest";
+      }
+    }
+    await ctx.state.reattach(page, url);
+    await page.refreshFrames(loader !== null);
+    if (loader !== null || page.navigations !== beforeNav || page.loader(page.mainFrame) !== beforeLoader) {
+      await clearStaleFrame(false);
+    }
+  } catch (error) {
+    if (!(error instanceof ConnectionLost)) await clearStaleFrame(true);
+    throw error;
   }
-  await ctx.state.reattach(page, url);
-  await page.refreshFrames();
 }
 
 export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
@@ -560,7 +587,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   await state.connect();
   const url = args.length > 0 ? normalizeUrl(args[0] as string) : null;
   const show = wantsShow(ctx, options);
-  const reporting = Boolean(url) && !ctx.options["no_changes"] && state.topCommand !== "script" && !options["read"];
+  const reporting = Boolean(url) && !ctx.options["no_changes"] && state.topCommand !== "script" && !options["read"] && !options["with_snapshot"];
   if (here !== null) {
     if (!state.targetInfos.has(here)) throw new Usage(OPEN_HERE_WITHOUT_TAB);
     flag("open_here", true);
@@ -576,6 +603,9 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   let cameFrom = "about:blank";
   let priorView: View | null = null;
   let replacedFrom: [Set<string>, string] | null = null;
+  let beforeTarget: string | null = null;
+  let beforeNavigations = 0;
+  let beforeLoader: string | null = null;
   let page: Page;
   if (freshTab) {
     page = await newTab(
@@ -592,6 +622,9 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   } else {
     const targetId = here ?? scoped;
     page = targetId !== null ? await state.page(targetId) : await state.page();
+    beforeTarget = page.targetId;
+    beforeNavigations = page.navigations;
+    beforeLoader = page.loader(page.mainFrame);
     if (scoped !== null && options["label"]) {
       const label = String(options["label"]);
       if (state.labels.has(label) && state.labels.get(label) !== page.targetId) throw new BrowseError(`The label ${label} is already used by another tab`);
@@ -605,18 +638,33 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       }
     }
     if (url) replacedFrom = [state.documentsOf(page), knownTitle(state, page) || page.url];
-    if (page.crashed && url) {
-      await navigate(ctx, page, "about:blank");
+  }
+  const target = page;
+  try {
+    if (!freshTab && target.crashed && url) {
+      await navigate(ctx, target, "about:blank");
       cameFrom = "about:blank";
       priorView = null;
     }
+    await withOpenModes(ctx, target, async () => {
+      if (!freshTab) await applyOpenOptions(ctx, target);
+      if (reporting) await settled(target, () => navigate(ctx, target, url as string));
+      else if (url && !freshTab) await navigate(ctx, target, url);
+    }, freshTab ? { lean: false, motion: false } : undefined);
+  } catch (error) {
+    if (url !== null && !(error instanceof ConnectionLost) && state.frames.has(target.targetId)) {
+      try {
+        await target.refreshFrames(true);
+      } catch {
+      }
+      const navigated = freshTab || target.targetId !== beforeTarget || target.navigations !== beforeNavigations || target.loader(target.mainFrame) !== beforeLoader;
+      if (navigated) {
+        const chosen = state.frames.get(target.targetId);
+        if (chosen !== undefined && !target.frames.has(chosen)) state.frames.delete(target.targetId);
+      }
+    }
+    throw error;
   }
-  const target = page;
-  await withOpenModes(ctx, target, async () => {
-    if (!freshTab) await applyOpenOptions(ctx, target);
-    if (reporting) await settled(target, () => navigate(ctx, target, url as string));
-    else if (url && !freshTab) await navigate(ctx, target, url);
-  }, freshTab ? { lean: false, motion: false } : undefined);
   page = await state.reattach(page);
   if (here !== null) {
     state.current = here;
@@ -626,6 +674,11 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   if (show && (reporting || !freshTab)) page = await showTab(ctx, page, here === null && ownsTab);
   const background = freshTab && !show ? await page.takesInput() : null;
   await page.refreshFrames();
+  const navigatedDocument = freshTab || page.targetId !== beforeTarget || page.navigations !== beforeNavigations || page.loader(page.mainFrame) !== beforeLoader;
+  if (url !== null && navigatedDocument) {
+    const chosen = state.frames.get(page.targetId);
+    if (chosen !== undefined && !page.frames.has(chosen)) state.frames.delete(page.targetId);
+  }
   const title = await pageTitle(page);
   if (replacedFrom !== null) state.noteOpenReplaced(page, replacedFrom[0], replacedFrom[1], title || page.url);
   const data: Record<string, unknown> = { url: page.url, title, ...(profile ? { profile } : {}) };
@@ -659,12 +712,75 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       text += `\n→ Opened in its own background tab [${tab}]; this Ardia doesn't deliver input there. use: ardia browse tab ${tab} --show (or open <url> --show)`;
     }
   }
-  if (options["read"]) {
-    flag("open_read", true);
-    if (here !== null && (state.current !== here || !state.targetInfos.has(here))) throw new BrowseError("The tab you picked closed before it could be read", { targetId: here }, "tab_gone");
-    const read = await cmdRead(ctx, []);
-    data["read"] = read.data;
-    return new Result(data, `${text}\n\n${read.text}`, true);
+  if (options["read"] || options["with_snapshot"]) {
+    return targetScope.run(page.targetId, async () => {
+      let read: Result | null = null;
+      let snap: Result | null = null;
+      if (options["read"]) {
+        flag("open_read", true);
+        if (here !== null && (state.current !== here || !state.targetInfos.has(here))) throw new BrowseError("The tab you picked closed before it could be read", { targetId: here }, "tab_gone");
+        const readCtx = new Ctx(state, { ...ctx.options, defer_read_delta: true }, ctx.cwd, ctx.env, ctx.stdin, ctx.command);
+        read = await cmdRead(readCtx, []);
+        data["read"] = read.data;
+      }
+      if (options["with_snapshot"]) {
+        flag("open_with_snapshot", true);
+        if (here !== null && (state.current !== here || !state.targetInfos.has(here))) throw new BrowseError("The tab you picked closed before it could be snapshotted", { targetId: here }, "tab_gone");
+        const reserve = pyLen(`${neutralize(redact(stripLoneSurrogates(text)))}\n\n`);
+        const snapCtx = new Ctx(state, { ...ctx.options, snapshot_reserve: reserve }, ctx.cwd, ctx.env, ctx.stdin, ctx.command);
+        const { cmdSnapshot } = await import("./snapshot.ts");
+        snap = await cmdSnapshot(snapCtx, ["-i", "--fold"]);
+        data["snapshot"] = snap.data;
+      }
+      let readText: string | null = null;
+      let appliedDelta: Result["readDelta"] = null;
+      if (read !== null) {
+        if (read.readDelta !== null) {
+          const beforeRead = snap?.text ? `${text}\n\n${snap.text}\n\n` : `${text}\n\n`;
+          const beforeReadLen = pyLen(neutralize(redact(stripLoneSurrogates(beforeRead))));
+          const rawCap = read.readDelta.cap;
+          let delta = read.readDelta;
+          if (rawCap > 0 && !ctx.options["json"] && !ctx.options["out_only"]) {
+            const remaining = rawCap - beforeReadLen;
+            delta = remaining > 0 ? { ...delta, cap: remaining } : { ...delta, overCap: true };
+          }
+          readText = applyReadDelta(state, delta);
+          appliedDelta = read.readDelta;
+        } else {
+          readText = read.text ?? "";
+        }
+      }
+      const parts = [text];
+      if (snap?.text) parts.push(snap.text);
+      if (readText !== null) parts.push(readText);
+      const out = new Result(data, parts.join("\n\n"), true);
+      if (appliedDelta !== null) out.readDelta = appliedDelta;
+      if (readText !== null && snap?.text) out.snapshotPrefix = `${text}\n\n${snap.text}`;
+      if (snap?.snapshotExpand) {
+        const baseExpand = snap.snapshotExpand;
+        out.snapshotExpand = {
+          targetId: baseExpand.targetId,
+          ranLimit: baseExpand.ranLimit,
+          run: async (limit: number, mode: true | number = true) => {
+            const expanded = await baseExpand.run(limit, mode);
+            if (expanded === null) return null;
+            if (expanded.data !== undefined) data["snapshot"] = expanded.data;
+            const nextParts = [text];
+            if (expanded.text) nextParts.push(expanded.text);
+            if (readText !== null) nextParts.push(readText);
+            return {
+              text: nextParts.join("\n\n"),
+              data,
+              snapshotPrefix: readText !== null && expanded.text ? `${text}\n\n${expanded.text}` : null,
+              seenUpdated: expanded.seenUpdated,
+            };
+          },
+        };
+      }
+      const notices = [snap?.notice, read?.notice].filter((part): part is string => Boolean(part));
+      if (notices.length > 0) out.notice = notices.join("\n");
+      return out;
+    });
   }
   const result = new Result(data, text);
   if (reporting) {

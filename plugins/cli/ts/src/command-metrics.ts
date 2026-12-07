@@ -24,6 +24,7 @@ export const TS_ONLY_FLAGS: readonly string[] = [
   "offscreen_handoff_rolled_back",
   "oopif_attach_refused",
   "open_here",
+  "open_with_snapshot",
   "permission_granted",
   "query",
   "query_fields",

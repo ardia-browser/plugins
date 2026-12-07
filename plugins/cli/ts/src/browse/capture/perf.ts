@@ -284,9 +284,24 @@ export async function recordTrace(ctx: Ctx, page: Page, reload: boolean, seconds
         return devtoolsCall(page, "perf", "Tracing.start", { traceConfig: traceConfig(PERF_CATEGORIES), transferMode: "ReportEvents" });
       });
       if (reload) {
-        await devtoolsCall(page, "perf", "Page.reload", { ignoreCache: false });
-        await waitForLoad(page, null, Math.max(seconds, 30)).catch(() => {});
-        await sleep(Math.min(seconds, AFTER_LOAD_SECONDS));
+        const beforeNav = page.navigations;
+        const beforeLoader = page.loader(page.mainFrame);
+        try {
+          await devtoolsCall(page, "perf", "Page.reload", { ignoreCache: false });
+          await waitForLoad(page, null, Math.max(seconds, 30)).catch(() => {});
+          await sleep(Math.min(seconds, AFTER_LOAD_SECONDS));
+        } finally {
+          if (ctx.state.frames.has(page.targetId)) {
+            try {
+              await page.refreshFrames(true);
+            } catch {
+            }
+            if (page.navigations !== beforeNav || page.loader(page.mainFrame) !== beforeLoader) {
+              const chosen = ctx.state.frames.get(page.targetId);
+              if (chosen !== undefined && !page.frames.has(chosen)) ctx.state.frames.delete(page.targetId);
+            }
+          }
+        }
       } else await sleep(seconds);
     } finally {
       if (started) {

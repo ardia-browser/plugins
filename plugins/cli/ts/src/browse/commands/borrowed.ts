@@ -198,6 +198,7 @@ export const OPEN_FLAGS: Flags = {
   "--profile": "value",
   "--show": "bool",
   "--read": "bool",
+  "--with-snapshot": "bool",
   "--here": "bool",
 };
 

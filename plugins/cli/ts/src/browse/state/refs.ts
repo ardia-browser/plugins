@@ -117,6 +117,7 @@ export abstract class Refs {
   currentRefs: string[] = [];
   generation = 0;
   lastSnapshot: string | null = null;
+  snapshotWrites = 0;
   readonly openReplaced: OpenReplaced[] = [];
   readonly frameOrdinals = new Map<string, number>();
   readonly framesPerTab = new Map<string, number>();
@@ -195,7 +196,10 @@ export abstract class Refs {
       this.refs.set(ref.id, ref);
     }
     this.currentRefs = refs.map((ref) => ref.id);
-    if (snapshotText !== null) this.lastSnapshot = snapshotText;
+    if (snapshotText !== null) {
+      this.lastSnapshot = snapshotText;
+      this.snapshotWrites += 1;
+    }
   }
 
   pruneRefs(page: Page): void {

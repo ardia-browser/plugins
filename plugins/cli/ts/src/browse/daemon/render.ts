@@ -48,6 +48,21 @@ export type ReadDelta = {
   canDelta: boolean;
   canRemember: boolean;
   cap: number;
+  overCap?: boolean;
+};
+
+export type SnapshotExpand = {
+  targetId: string;
+  ranLimit: number;
+  run: (
+    limit: number,
+    mode?: true | number,
+  ) => Promise<{
+    text: string;
+    data?: Record<string, unknown>;
+    snapshotPrefix: string | null;
+    seenUpdated?: { targetId: string; prev: unknown; written: unknown } | undefined;
+  } | null>;
 };
 
 export class Result {
@@ -59,6 +74,8 @@ export class Result {
   whole = false;
   lost: BrowseError | null = null;
   readDelta: ReadDelta | null = null;
+  snapshotPrefix: string | null = null;
+  snapshotExpand: SnapshotExpand | null = null;
 
   constructor(
     readonly data: unknown = {},
@@ -173,12 +190,10 @@ function unitOfPoint(text: string, point: number): number {
   return at;
 }
 
-export function cap(text: string, options: Options, name = "", fallback: number | null = null, pageContent = false): string {
-  if (options["full"]) return text;
-  const limit = limitOf(options, name, fallback);
-  if (limit <= 0 || text.length <= limit) return text;
+export function cappedCutAt(text: string, limit: number): { cutAt: number; cut: number; total: number } | null {
+  if (limit <= 0 || text.length <= limit) return null;
   const total = pointCount(text);
-  if (total <= limit) return text;
+  if (total <= limit) return null;
   const pointAt = unitOfPoint(text, limit);
   const limitAt = safeCutIndex(text, pointAt);
   const newlineAt = text.lastIndexOf("\n", limitAt);
@@ -193,6 +208,15 @@ export function cap(text: string, options: Options, name = "", fallback: number 
       cutAt = newlineAt;
     }
   }
+  return { cutAt, cut, total };
+}
+
+export function cap(text: string, options: Options, name = "", fallback: number | null = null, pageContent = false): string {
+  if (options["full"]) return text;
+  const limit = limitOf(options, name, fallback);
+  const cutInfo = cappedCutAt(text, limit);
+  if (cutInfo === null) return text;
+  const { cutAt, cut, total } = cutInfo;
   const narrower = (name === "snapshot" ? regionNarrower(text) : null) ?? (Object.hasOwn(NARROWER, name) ? NARROWER[name] : NARROW_ANY);
   const saved = pageContent ? spillPageContent(text, options) : spill(text);
   const where = saved ? ` (full output: ${saved})` : "";

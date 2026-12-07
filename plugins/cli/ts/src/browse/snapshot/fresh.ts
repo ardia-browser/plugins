@@ -59,3 +59,14 @@ export function rememberSeen(state: object, page: Page, lines: readonly Line[], 
   const refs = new Set(lines.flatMap((line) => lineRefs(line)));
   seenOf(state).set(page.targetId, { loader: page.loader(page.mainFrame) || "", refs, keys: counted(content), command });
 }
+
+export function snapshotSeen(state: object): Map<string, Seen> {
+  return new Map(seenOf(state));
+}
+
+export function restoreSeen(state: object, targetId: string, previous: Seen | undefined, expected: Seen | undefined): void {
+  const map = seenOf(state);
+  if (map.get(targetId) !== expected) return;
+  if (previous === undefined) map.delete(targetId);
+  else map.set(targetId, previous);
+}

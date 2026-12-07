@@ -43,7 +43,7 @@ export const FLOW_FLAGS = new Set([
 export const FLOW_COUNTS = new Set(["flow_requests_kept", "flow_params", "flow_items", "flow_replay_steps", "flow_recorded_steps"]);
 export const FLAGS = new Set([
   "daemon_spawned", "reconnected_after_idle", "output_truncated", "humanize", "unsettled", "daemon_answer_timed_out", "followed_redrawn_ref",
-  "script_eval_alias", "script_command_line_split", "script_page_world_hint", "attach_refused", "open_read", "covered_close_ref",
+  "script_eval_alias", "script_command_line_split", "script_page_world_hint", "attach_refused", "open_read", "open_with_snapshot", "covered_close_ref",
   "script_timeout_state_shown", "download_fetched_again", "page_busy_fast_fail", "session_busy_on_stuck_tab", "navigation_site_silent", "tab_kept_awake",
   "viewport_set", "crashed_reloaded", "network_disable_unconfirmed", "reattached_after_detach", "earlier_requests_ignored", "renderer_exit_kept_session",
   "setup_restored", "setup_restore_failed", "offscreen_handoff_rolled_back", "setup_session_dropped", "tab_close_interrupted", "tab_readopted_after_restart", "tab_blank_url_kept", "dialog_dismissed_after_failure", "selector_nth", "output_saved", "waited_for_element", "saved_to_file", "batch_line_saved",
