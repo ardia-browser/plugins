@@ -77,7 +77,7 @@ function frozenMarker(text: string): string {
   return out;
 }
 
-const V3_LEGACY_CHECK_NOW = "  id must be 1 to 64 lowercase letters, digits and dashes\n  a plugin needs main, a dock, a slot or a contribution\n";
+const V3_LEGACY_CHECK_NOW = "  title isn't a key of a manifest v3 plugin\n  id must be 1 to 64 lowercase letters, digits and dashes\n  a plugin needs main, a dock, a slot or a contribution\n";
 const V3_LEGACY_CHECK_THEN = "  manifest 3 needs a newer Ardia (this one reads up to 2)\n";
 
 function swapped(text: string): string {

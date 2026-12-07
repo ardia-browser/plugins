@@ -97,4 +97,19 @@ describe("manifest v3 validation", () => {
     expect(problems).toContain("contributes.programs[0].extra isn't a key of contributes.programs[0]");
     expect(problems).toContain("telemetry.extra isn't a key of telemetry");
   });
+
+  test("rejects malformed contribution lists and does not count them as entry points", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "tool",
+        name: "Tool",
+        contributes: { docks: [null], shortcuts: "nope" },
+      }),
+    );
+    const problems = manifestProblems({ data_dir: DATA }, doc);
+    expect(problems).toContain("contributes.docks must hold objects");
+    expect(problems).toContain("contributes.shortcuts must be a list of at most 64");
+    expect(problems).toContain("a plugin needs main, a dock, a slot or a contribution");
+  });
 });

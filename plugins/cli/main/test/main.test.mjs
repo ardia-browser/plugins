@@ -38,7 +38,7 @@ registerHooks({
   },
 });
 
-const built = await import(`file://${distEntry}`);
+const built = await import(new URL("../dist/main.js", import.meta.url).href);
 
 describe("manifest v3", () => {
   test("declares manifest 3 with official metadata and programs capability", () => {

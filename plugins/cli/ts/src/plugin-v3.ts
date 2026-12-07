@@ -73,6 +73,17 @@ const BOOL_CAPS = new Set([
   "programs",
 ]);
 
+const CONTRIBUTION_LIMITS: ReadonlyArray<readonly [string, number, boolean]> = [
+  ["docks", 8, true],
+  ["slots", 32, true],
+  ["shortcuts", 64, false],
+  ["commands", 64, false],
+  ["extensions", 4, true],
+  ["scripts", 32, true],
+  ["styles", 32, true],
+  ["themes", LIMITS.themes, true],
+];
+
 const DETAIL_CAPS = new Set(["process", "fs", "net", "scripts"]);
 
 function hasControl(text: string): boolean {
@@ -211,9 +222,19 @@ export function v3Problems(doc: JsonObject): string[] {
       problems.push("contributes must be an object");
     } else {
       unknownKeys(contributes, KNOWN_CONTRIBUTES, "contributes", problems);
-      for (const key of ["docks", "slots", "extensions", "scripts", "styles", "themes"]) {
+      for (const [key, max, countsAsEntry] of CONTRIBUTION_LIMITS) {
         const list = contributes.get(key);
-        if (isList(list) && list.length > 0) hasContribution = true;
+        if (list === undefined) continue;
+        if (!isList(list) || list.length > max) {
+          problems.push(`contributes.${key} must be a list of at most ${max}`);
+          continue;
+        }
+        const validObjects = list.every(isDict);
+        if (!validObjects) {
+          problems.push(`contributes.${key} must hold objects`);
+          continue;
+        }
+        if (countsAsEntry && list.length > 0) hasContribution = true;
       }
       const programs = contributes.get("programs");
       if (programs !== undefined) {
@@ -221,8 +242,8 @@ export function v3Problems(doc: JsonObject): string[] {
           problems.push(`contributes.programs must list at most ${LIMITS.programs} programs`);
         } else {
           if (programs.length > 0) {
-            hasContribution = true;
             hasPrograms = true;
+            if (programs.every(isDict)) hasContribution = true;
           }
           const [maxSteps, maxArgs] = LIMITS.afterUpdate;
           programs.forEach((entry, index) => {
