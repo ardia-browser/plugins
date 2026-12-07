@@ -901,9 +901,11 @@ export class State extends Refs implements temptabs.TempTabState {
   async shownTarget(): Promise<string | null> {
     await this.refreshTargets();
     const all = [...this.targetInfos].filter(([, info]) => info["url"] !== "about:blank").map(([targetId]) => targetId);
+    const [openedElsewhere, usedElsewhere] = this.registry.others(this.instance);
+    const owned = new Set<string>([...this.opened, ...openedElsewhere.keys(), ...usedElsewhere.keys()]);
     const candidates = [
-      ...all.filter((targetId) => !this.opened.has(targetId)),
-      ...all.filter((targetId) => this.opened.has(targetId)),
+      ...all.filter((targetId) => !owned.has(targetId)),
+      ...all.filter((targetId) => owned.has(targetId)),
     ];
     const found = new Map<string, Probe>();
     let skipped = candidates;
@@ -911,6 +913,7 @@ export class State extends Refs implements temptabs.TempTabState {
     for (let attempt = 0; attempt < PROBE_PASSES; attempt += 1) {
       if (attempt) await sleep(PROBE_BACKOFF * attempt);
       const batch = skipped;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
       let done!: () => void;
       const raceWin = new Promise<void>((resolve) => {
         done = resolve;
@@ -920,17 +923,22 @@ export class State extends Refs implements temptabs.TempTabState {
           const probed = await this.probe(targetId);
           if (probed !== null) {
             found.set(targetId, probed);
-            if (fastMatch === null && probed[0] && probed[1] && !this.opened.has(targetId)) {
+            if (fastMatch === null && probed[0] && probed[1] && !owned.has(targetId)) {
               fastMatch = targetId;
-              done();
+              graceTimer = setTimeout(done, 150);
             }
           }
           return probed;
         }),
         PROBE_FANOUT,
       );
-      await Promise.race([allDone, raceWin]);
-      if (fastMatch !== null) return fastMatch;
+      let completedAll = false;
+      try {
+        await Promise.race([allDone.then(() => { completedAll = true; }), raceWin]);
+      } finally {
+        if (graceTimer !== null) clearTimeout(graceTimer);
+      }
+      if (!completedAll && fastMatch !== null) return fastMatch;
       const probes = await allDone;
       skipped = batch.filter((_, index) => probes[index] === null);
       if (skipped.length === 0 || [...found.values()].some(([visible, focused]) => visible && focused)) break;
