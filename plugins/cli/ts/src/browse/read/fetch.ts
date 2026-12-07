@@ -64,6 +64,52 @@ function roots(): string[] | null {
   return extraRoots;
 }
 
+export type FetchErrorCode = "cert" | "tls" | "dns" | "refused" | "reset" | "timeout" | "http";
+
+const CERT_CODE_RE = /CERT|SELF_SIGNED|ALTNAME|HOSTNAME_MISMATCH|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|UNABLE_TO_GET_CRL|CertHasExpired|SelfSigned|UnableToVerify|HostnameMismatch/u;
+const TLS_CODE_RE = /^(?:EPROTO|ERR_SSL_|ERR_TLS_|SSL_|TLS_)/u;
+const DNS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "EAI_NODATA", "EAI_FAIL", "DNSException"]);
+const REFUSED_CODES = new Set(["ECONNREFUSED", "ConnectionRefused"]);
+const RESET_CODES = new Set(["ECONNRESET", "ConnectionReset"]);
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+function errorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && current !== undefined && !chain.includes(current); depth += 1) {
+    chain.push(current);
+    current = typeof current === "object" ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return chain;
+}
+
+export function fetchErrorCode(error: unknown): FetchErrorCode | null {
+  const chain = errorChain(error);
+  for (const item of chain) {
+    if (item instanceof FetchTimeout) return "timeout";
+    const name = item instanceof Error ? item.name : "";
+    if (name === "TimeoutError") return "timeout";
+    const code = typeof item === "object" && item !== null ? String((item as { code?: unknown }).code ?? "") : "";
+    if (!code) continue;
+    if (CERT_CODE_RE.test(code)) return "cert";
+    if (TLS_CODE_RE.test(code)) return "tls";
+    if (DNS_CODES.has(code)) return "dns";
+    if (REFUSED_CODES.has(code)) return "refused";
+    if (RESET_CODES.has(code)) return "reset";
+    if (TIMEOUT_CODES.has(code)) return "timeout";
+  }
+  for (const item of chain) {
+    const message = item instanceof Error ? item.message : String(item);
+    if (/certificate|self[- ]signed|altname|hostname mismatch|unable to verify/iu.test(message)) return "cert";
+    if (/\b(?:tls|ssl)\b|handshake|wrong version number|tlsv1 alert|sslv3 alert|alert protocol version/iu.test(message)) return "tls";
+    if (/getaddrinfo|resolve host/iu.test(message)) return "dns";
+    if (/connection refused/iu.test(message)) return "refused";
+    if (/connection reset|socket hang up/iu.test(message)) return "reset";
+    if (/timed out/iu.test(message)) return "timeout";
+  }
+  return null;
+}
+
 export function reasonOf(error: unknown): string {
   const code = typeof error === "object" && error !== null ? String((error as { code?: unknown }).code ?? "") : "";
   const message = error instanceof Error ? error.message : String(error);
@@ -280,8 +326,8 @@ export async function fetchUrl(
     } catch (error) {
       if (error instanceof UnsafeAddress || error instanceof UrlCredentials || error instanceof AutoPdf) throw error;
       if (error instanceof Cancelled || controller.signal.reason instanceof Cancelled) throw new Cancelled();
-      if (controller.signal.reason instanceof FetchTimeout) throw new BrowseError(`Couldn't fetch ${url}: timed out`);
-      throw new BrowseError(`Couldn't fetch ${url}: ${reasonOf(error)}`);
+      if (controller.signal.reason instanceof FetchTimeout) throw new BrowseError(`Couldn't fetch ${url}: timed out`, null, "timeout");
+      throw new BrowseError(`Couldn't fetch ${url}: ${reasonOf(error)}`, null, fetchErrorCode(error));
     }
     const contentType = response.headers.get("content-type") ?? "";
     const final = (response as unknown as { finalUrl: string }).finalUrl;
@@ -440,7 +486,7 @@ export async function run(given: string, options: ReadOptions, globalOptions: Re
   }
   const saving = Boolean(globalOptions["out_body"]);
   let [status, kind, text, final, binary] = await fetchUrl(url, timeout, ACCEPT, saving ? "keep" : "refuse", guard, speculative);
-  if (status >= 400) throw new BrowseError(`${url} answered HTTP ${status}`);
+  if (status >= 400) throw new BrowseError(`${url} answered HTTP ${status}`, null, "http");
   if (binary !== undefined) {
     if (options["require_md"]) throw new BrowseError(`${url} didn't answer with text/markdown (got ${kind})`);
     const result = new Result({ url, finalUrl: final, contentType: kind, source: "response", bytes: binary.length }, `a ${kind} file of ${groupThousands(String(binary.length))} bytes`, true);
