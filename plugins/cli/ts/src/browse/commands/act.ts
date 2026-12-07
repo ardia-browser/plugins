@@ -1,3 +1,4 @@
+import { MASKED } from "../snapshot/mask.ts";
 import fs from "node:fs";
 import { opaqueSlot } from "../opaque.ts";
 import os from "node:os";
@@ -12,7 +13,7 @@ import { hoverResult, markOverlays, revealedAfter } from "../act/reveal.ts";
 import { choose, comboKind, fieldFacts, fieldFactsWithIdent, fill, fillBatchField, type Filled, type Item, plain, select, selectAt, setChecked, settledSuggestions, SUGGESTION_HINT_WAIT, type TargetGuard, typeText, uniqueMatch, unwatchSuggestions, watchSuggestions } from "../act/fields.ts";
 import { asRecord, expectInput, mouseButton, overFrame, textInserted } from "../act/common.ts";
 import { scroll, SCROLL_DEFAULT } from "../act/scroll.ts";
-import { type Readback, readbackNote, secretField } from "../act/readback.ts";
+import { markSensitiveError, type Readback, readbackNote, secretField } from "../act/readback.ts";
 import { scrollIntoView } from "../act/pointer.ts";
 import { activeWatch, attach, deferring, navigationBusy, observe, type Reaction, TimedOut, watchReaction, within } from "../changes/observe.ts";
 import { refuseIfDialogFor, raceDialog } from "../changes/dialogs.ts";
@@ -250,29 +251,33 @@ async function isInput(page: Page, element: Element): Promise<boolean> {
   return facts["tag"] === "input" && ["text", "number", "search", "tel"].includes(String(facts["type"] || "text"));
 }
 
-export function typedResult(key: string, selector: string, retargeted: boolean): Result {
-  if (!retargeted) return new Result({ [key]: selector });
-  return new Result({ [key]: selector, retargeted: true }, `✓ Done (the page replaced ${selector} with a new field when it was focused; typed into that one)`);
+export function typedResult(key: string, selector: string, retargeted: boolean, sensitive = false): Result {
+  const base: Record<string, unknown> = sensitive ? { [key]: selector, sensitive: true } : { [key]: selector };
+  if (!retargeted) return new Result(base);
+  return new Result({ ...base, retargeted: true }, `✓ Done (the page replaced ${selector} with a new field when it was focused; typed into that one)`);
 }
 
-export function filledResult(key: string, selector: string, retargeted: boolean, text: string, stored: unknown, readback: Readback | null = null): Result {
+export function filledResult(key: string, selector: string, retargeted: boolean, text: string, stored: unknown, readback: Readback | null = null, sensitive = false): Result {
+  const secret = sensitive || readback?.kind === "password";
   if (stored === null || stored === undefined) {
-    const typed = typedResult(key, selector, retargeted);
+    const typed = typedResult(key, selector, retargeted, secret);
     if (readback === null) return typed;
     const verify = { status: readback.status, kind: readback.kind, ...(readback.reason ? { reason: readback.reason } : {}) };
     return withText(typed, `${typed.text ?? "✓ Done"}${readbackNote(readback)}`, { verify });
   }
   if (typeof stored === "object") {
     const cell = stored as Record<string, unknown>;
-    const now = cell["value"];
+    const cellSecret = secret || cell["sensitive"] === true;
+    const now = cellSecret && cell["value"] !== null && cell["value"] !== undefined ? MASKED : cell["value"];
+    const was = cellSecret && cell["was"] ? MASKED : cell["was"];
     const shown = now === null || now === undefined ? "(couldn't read it back)" : String(now) || "empty";
     return new Result(
-      { [key]: selector, cell: cell["cell"], value: now ?? null, was: cell["was"] },
-      `✓ Done\n~ gridcell "${String(cell["cell"])}": ${shown} (was ${String(cell["was"] || "") || "empty"})`,
+      { [key]: selector, cell: cell["cell"], value: now ?? null, was, ...(cellSecret ? { sensitive: true } : {}) },
+      `✓ Done\n~ gridcell "${String(cell["cell"])}": ${shown} (was ${String(was || "") || "empty"})`,
     );
   }
   const note = stored === text ? "✓ Done" : `✓ Done (the field holds ${String(stored) || "nothing"})`;
-  return new Result({ [key]: selector, value: stored }, note);
+  return new Result({ [key]: selector, value: stored, ...(secret ? { sensitive: true } : {}) }, note);
 }
 
 function samePair(a: unknown, b: unknown): boolean {
@@ -303,9 +308,14 @@ async function cmdFill(ctx: Ctx, argv: string[]): Promise<Result> {
     }
   };
   const react: Reaction | null = typeahead || facts["filter"] === false ? null : [element, null];
-  const [[[retargeted, stored, readback], found], report] = await observe(ctx, page, run, react);
-  let result = filledResult("filled", selector, retargeted, text, stored, readback ?? null);
-  if (found.length > 0) {
+  const initiallySecret = secretField(facts) || isSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId);
+  const [[[retargeted, stored, readback, fillSecret], found], report] = await observe(ctx, page, run, react).catch((error: unknown) => {
+    if (initiallySecret || isSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId)) markSensitiveError(error);
+    throw error;
+  });
+  const sensitive = initiallySecret || Boolean(fillSecret) || readback?.kind === "password" || isSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId);
+  let result = filledResult("filled", selector, retargeted, text, stored, readback ?? null, sensitive);
+  if (!sensitive && found.length > 0) {
     const best = uniqueMatch(text, found) ? text : (found[0] as Item).text;
     result = withText(
       result,
@@ -554,8 +564,12 @@ async function cmdType(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, { "--no-humanize": "bool", "--delay": "value", ...WITHIN_FLAG }, {}, (positionals) => opaqueSlot("type", positionals));
   need(args, 2, "type <selector> <text>");
   const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
-  const [retargeted, report] = await observe(ctx, page, () => typeText(page, element, args.slice(1).join(" "), humanizing(ctx, options)), [element, null]);
-  return attach(typedResult("typed", args[0] as string, retargeted), report);
+  const [[retargeted, typedSecret], report] = await observe(ctx, page, () => typeText(page, element, args.slice(1).join(" "), humanizing(ctx, options)), [element, null]).catch((error: unknown) => {
+    if (isSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId)) markSensitiveError(error);
+    throw error;
+  });
+  const sensitive = typedSecret || isSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId);
+  return attach(typedResult("typed", args[0] as string, retargeted, sensitive), report);
 }
 
 async function cmdPress(ctx: Ctx, argv: string[]): Promise<Result> {

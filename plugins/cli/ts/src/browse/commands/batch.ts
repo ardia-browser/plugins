@@ -16,7 +16,11 @@ import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
 import { Ctx } from "./ctx.ts";
 import { ALIASES, asksHelp, dispatch, hooks, register } from "./index.ts";
-import { parse } from "./parse.ts";
+import { isSelectorFlag, parse } from "./parse.ts";
+import { FIND_FLAGS, findArguments, guessedFind } from "./find.ts";
+import { WITHIN_FLAG as WITHIN_OPT } from "./find-act.ts";
+import { MASKED, SENSITIVE_NAME } from "../snapshot/mask.ts";
+import { isSecret } from "../state/secrets.ts";
 import { inferredCode, remedyFor, remedyLine, tagged } from "../remedies.ts";
 import { restoreSeen, type Seen, snapshotSeen } from "../snapshot/fresh.ts";
 import { commitShown } from "../snapshot/since.ts";
@@ -624,6 +628,146 @@ const SNAPSHOT_FULL_FLAGS = new Set(["-c", "--compact", "-u", "--urls", "--full"
 const FORM_FULL_FLAGS = new Set(["--full"]);
 const INSPECT_VALUE_FLAGS = new Set(["--timeout"]);
 
+const FILL_MASK_FLAGS = { "--no-humanize": "bool", ...WITHIN_OPT } as const;
+const TYPE_MASK_FLAGS = { "--delay": "value", "--no-humanize": "bool", ...WITHIN_OPT } as const;
+const EDIT_CELL_MASK_FLAGS = { "--commit": "value", "--no-humanize": "bool", ...WITHIN_OPT } as const;
+const OTP_MASK_FLAGS = { "--sensitive": "bool", "--profile": "value", "--no-humanize": "bool", ...WITHIN_OPT } as const;
+
+function isSensitiveData(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (rec["sensitive"] === true) return true;
+  const verify = rec["verify"];
+  return verify !== null && typeof verify === "object" && !Array.isArray(verify) && (verify as Record<string, unknown>)["kind"] === "password";
+}
+
+function sensitiveTarget(target: string | null | undefined, state?: State): boolean {
+  if (!target) return false;
+  if (SENSITIVE_NAME.test(target)) return true;
+  if (state === undefined) return false;
+  const refId = parseRef(target);
+  if (refId === null) return false;
+  const ref = state.refs.get(refId) ?? state.navigatedRefs.get(refId);
+  if (ref === undefined) return false;
+  if (SENSITIVE_NAME.test(ref.name)) return true;
+  const page = state.pages.get(ref.target);
+  return page !== undefined && isSecret(state, page, ref.frame, page.loader(ref.frame), ref.backend);
+}
+
+function valueCommandTarget(words: readonly string[]): { name: string; target: string | null } {
+  if (words.length === 0) return { name: "", target: null };
+  const name = ALIASES[words[0] as string] ?? (words[0] as string);
+  const rest = words.slice(1);
+  if (name === "fill-otp") return { name, target: null };
+  if (name === "fill" || name === "type" || name === "edit-cell") {
+    if (name === "fill" && rest.length > 0 && isSelectorFlag(rest[0] as string)) {
+      const first = rest[0] as string;
+      return { name, target: first.startsWith("--selector=") ? first.slice("--selector=".length) : (rest[1] ?? null) };
+    }
+    const flags = name === "fill" ? FILL_MASK_FLAGS : name === "type" ? TYPE_MASK_FLAGS : EDIT_CELL_MASK_FLAGS;
+    try {
+      const [, pos] = parse(rest, flags, {}, (positionals) => opaqueSlot(name, positionals));
+      return { name, target: pos[0] ?? null };
+    } catch {
+      return { name, target: rest.find((tok) => !tok.startsWith("-")) ?? null };
+    }
+  }
+  if (name === "find") {
+    try {
+      const [expanded] = guessedFind(rest);
+      const [options, given] = parse(expanded, FIND_FLAGS);
+      if (given.length === 0) return { name, target: null };
+      const [locator, args, wantedName] = findArguments(given, (options["name"] as string | undefined) ?? null);
+      const actionOffset = locator === "nth" ? 2 : 1;
+      if (args[actionOffset] !== "fill" && args[actionOffset] !== "type") return { name, target: null };
+      return { name, target: wantedName ?? (locator === "nth" ? args[1] : args[0]) ?? null };
+    } catch {
+      return { name, target: null };
+    }
+  }
+  return { name, target: null };
+}
+
+export function isSensitiveCommand(words: readonly string[], state?: State): boolean {
+  const { name, target } = valueCommandTarget(words);
+  return name === "fill-otp" || sensitiveTarget(target, state);
+}
+
+export function maskSensitiveCommand(words: readonly string[]): string[] {
+  if (words.length === 0) return [];
+  const name = ALIASES[words[0] as string] ?? (words[0] as string);
+  const rest = words.slice(1);
+  const out = [...words];
+  if (name === "fill-otp") {
+    const posIndices: number[] = [];
+    try {
+      parse(rest, OTP_MASK_FLAGS, {}, null, posIndices);
+      for (const rel of posIndices) out[rel + 1] = MASKED;
+    } catch {
+      for (let i = 1; i < out.length; i += 1) if (!(out[i] as string).startsWith("-")) out[i] = MASKED;
+    }
+    return out;
+  }
+  if (name === "fill" || name === "type" || name === "edit-cell") {
+    let shift = 1;
+    let argv = rest;
+    let hadLeadingSelector = false;
+    if (name === "fill" && rest.length > 0 && isSelectorFlag(rest[0] as string)) {
+      hadLeadingSelector = true;
+      const inline = (rest[0] as string).startsWith("--selector=");
+      shift = inline ? 2 : 3;
+      argv = rest.slice(shift - 1);
+    }
+    const flags = name === "fill" ? FILL_MASK_FLAGS : name === "type" ? TYPE_MASK_FLAGS : EDIT_CELL_MASK_FLAGS;
+    const posIndices: number[] = [];
+    try {
+      parse(
+        hadLeadingSelector ? ["", ...argv] : argv,
+        flags,
+        {},
+        (positionals) => opaqueSlot(name, positionals),
+        posIndices,
+      );
+      for (const rel of posIndices.slice(1)) {
+        const abs = hadLeadingSelector ? rel - 1 + shift : rel + shift;
+        if (abs >= shift && abs < out.length) out[abs] = MASKED;
+      }
+    } catch {
+      let seenSel = hadLeadingSelector;
+      for (let i = shift; i < out.length; i += 1) {
+        const tok = out[i] as string;
+        if (!seenSel && tok.startsWith("-")) continue;
+        if (!seenSel) {
+          seenSel = true;
+          continue;
+        }
+        out[i] = MASKED;
+      }
+    }
+    return out;
+  }
+  if (name === "find") {
+    const posIndices: number[] = [];
+    try {
+      const [expanded, guessed] = guessedFind(rest);
+      const prepended = guessed !== null && expanded[0] === "text" ? 1 : 0;
+      const [options, given] = parse(expanded, FIND_FLAGS, {}, null, posIndices);
+      if (given.length === 0) return out;
+      const [locator, args] = findArguments(given, (options["name"] as string | undefined) ?? null);
+      const actionOffset = locator === "nth" ? 2 : 1;
+      const action = args[actionOffset];
+      if (action !== "fill" && action !== "type") return out;
+      const valueCount = args.length - (actionOffset + 1);
+      for (const rel of posIndices.slice(posIndices.length - valueCount)) {
+        const abs = rel - prepended + 1;
+        if (abs >= 1 && abs < out.length) out[abs] = MASKED;
+      }
+    } catch {}
+    return out;
+  }
+  return out;
+}
+
 export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_CAP): void {
   const succeeded = outcomes.flatMap((outcome, index) => (outcome.success ? [index] : []));
   if (succeeded.length < 2) return;
@@ -635,7 +779,8 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
     let name = words[0] ?? "";
     if (words[0] === "find" && words.length >= 4) name = (["role", "text", "label", "placeholder", "alt", "title", "testid"].includes(words[1] as string) ? words[3] : words[2]) as string;
     if (COMPACTED_COMMANDS.has(name) && valueOnly(outcome.text)) {
-      outcome.text = `✓ ${words.map(quoteWord).join(" ")}`;
+      const shown = isSensitiveData(outcome.result) ? maskSensitiveCommand(words) : words;
+      outcome.text = `✓ ${shown.map(quoteWord).join(" ")}`;
       compacted += 1;
       continue;
     }
@@ -782,7 +927,7 @@ export function stepName(command: unknown): string {
   return "";
 }
 
-async function cmdBatch(ctx: Ctx, argv: string[]): Promise<Result> {
+export async function cmdBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   ctx.state.pendingShown = new Map();
   try {
     return await runBatch(ctx, argv);
@@ -1208,7 +1353,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       [command, lineOptions] = batchLineOptions(item);
     } catch (error) {
       if (!(error instanceof Usage)) throw error;
-      settle({ command: item, success: false, result: null, error: error.message, code: error.code ?? null } as Outcome, index);
+      settle({ command: isSensitiveCommand(item, ctx.state) ? maskSensitiveCommand(item) : item, success: false, result: null, error: error.message, code: error.code ?? null } as Outcome, index);
       if (options["bail"]) break;
       continue;
     }
@@ -1286,8 +1431,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     const failed = error === null && Boolean(result?.failed);
     if (result?.pageContent || error !== null) fromPage = true;
+    const sensitiveStep = isSensitiveData(result?.data) || (error instanceof BrowseError && isSensitiveData(error.data)) || isSensitiveCommand(command, ctx.state);
+    const shownCommand = sensitiveStep ? maskSensitiveCommand(command) : command;
     const outcome: Outcome = {
-      command: item,
+      command: sensitiveStep ? maskSensitiveCommand(command) : item,
       success: error === null && !failed,
       result: result ? result.data : null,
       error: error ? error.message : failed ? "the command reported a failure" : null,
@@ -1378,7 +1525,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     if (!wrote && result?.notice) notices.push(result.notice);
     if (holding && outcome.success && result && observing.pending !== null) {
-      if (!outcome.text || outcome.text === "✓ Done") outcome.text = `✓ ${command.map(quoteWord).join(" ")}`;
+      if (!outcome.text || outcome.text === "✓ Done") outcome.text = `✓ ${shownCommand.map(quoteWord).join(" ")}`;
       held = { outcome, result };
       add("batch_lines_held");
     } else if (observing.pending !== null) placeReport(await flushBatch(ctx, observing), !outcome.success);
@@ -1387,13 +1534,13 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     if (error instanceof ConnectionLost) lost = error;
     if (error instanceof OutcomeUnknown || error instanceof ConnectionLost) {
       for (const rest of runs.slice(index + 1)) {
-        outcomes.push({ command: rest, success: false, result: null, error: "not run: an earlier command's outcome is unknown", code: "not_run", text: null });
+        outcomes.push({ command: isSensitiveCommand(rest, ctx.state) ? maskSensitiveCommand(rest) : rest, success: false, result: null, error: "not run: an earlier command's outcome is unknown", code: "not_run", text: null });
       }
       break;
     }
     if (options["bail"] && (outcome.code === "dialog_blocked" || openDialog(ctx.state) !== null)) {
       flag("batch_bailed_on_dialog", true);
-      for (const rest of runs.slice(index + 1)) outcomes.push({ command: rest, success: false, result: null, error: DIALOG_BAIL, code: "not_run", text: null });
+      for (const rest of runs.slice(index + 1)) outcomes.push({ command: isSensitiveCommand(rest, ctx.state) ? maskSensitiveCommand(rest) : rest, success: false, result: null, error: DIALOG_BAIL, code: "not_run", text: null });
       break;
     }
     if (!outcome.success && options["bail"]) break;

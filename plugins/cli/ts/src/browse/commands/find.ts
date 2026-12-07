@@ -300,7 +300,7 @@ export async function findRole(
   throw new BrowseError(`${found.length} ${shown}s ${kind} "${name}"${more}, so nothing was clicked. ${fix}:\n${lines}`, { candidates: listed }, "ambiguous");
 }
 
-const FIND_FLAGS = { "--name": "value", "--exact": "bool", "--partial": "bool", "--no-humanize": "bool", "--nth": "value", ...WITHIN_FLAG } as const;
+export const FIND_FLAGS = { "--name": "value", "--exact": "bool", "--partial": "bool", "--no-humanize": "bool", "--nth": "value", ...WITHIN_FLAG } as const;
 
 function namesLocator(word: string): boolean {
   const at = word.indexOf("=");

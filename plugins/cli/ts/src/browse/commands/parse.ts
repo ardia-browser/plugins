@@ -67,6 +67,7 @@ export function parse(
   flags: Flags = {},
   aliases: Readonly<Record<string, string>> = {},
   opaque: ((positionals: readonly string[]) => boolean) | null = null,
+  positionalIndices?: number[],
 ): [Parsed, string[]] {
   const options: Parsed = {};
   const positionals: string[] = [];
@@ -75,11 +76,15 @@ export function parse(
     const token = argv[index] as string;
     index += 1;
     if (token === "--") {
-      for (let rest = index; rest < argv.length; rest += 1) positionals.push(argv[rest] as string);
+      for (let rest = index; rest < argv.length; rest += 1) {
+        positionals.push(argv[rest] as string);
+        positionalIndices?.push(rest);
+      }
       break;
     }
     if (opaque !== null && opaque(positionals)) {
       positionals.push(token);
+      positionalIndices?.push(index - 1);
       continue;
     }
     const split = token.startsWith("--") && token.includes("=");
@@ -108,6 +113,7 @@ export function parse(
       throw unknownFlag(name, [...Object.keys(flags), ...Object.keys(aliases)]);
     }
     positionals.push(token);
+    positionalIndices?.push(index - 1);
   }
   return [options, positionals];
 }
