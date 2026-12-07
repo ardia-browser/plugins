@@ -203,3 +203,14 @@ export function readbackNote(readback: Readback | null | undefined): string {
   if (!readback || readback.status !== "did_not_commit") return "";
   return `\n→ The field didn't keep it as typed: ${readback.reason ?? "it reads differently"}. Check it (snapshot or get value) before going on`;
 }
+
+export function markSensitiveError(error: unknown): void {
+  if (error !== null && typeof error === "object" && "data" in error) {
+    const holder = error as { data: unknown };
+    if (holder.data !== null && typeof holder.data === "object" && !Array.isArray(holder.data)) {
+      (holder.data as Record<string, unknown>)["sensitive"] = true;
+    } else if (holder.data === null || holder.data === undefined) {
+      holder.data = { sensitive: true };
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { MASKED } from "../snapshot/mask.ts";
 import { formatG } from "../../pylib/format.ts";
 import { joinedWords, pyLen, reprText } from "../../pylib/str.ts";
 import { casefold } from "../../pylib/unicode.ts";
@@ -28,7 +29,7 @@ import { nativeText } from "../state/tabtools.ts";
 import { monotonic } from "../state/wait.ts";
 import { asRecord, type Counts, expectInput, poll, POLL, pollTimes, type Postcondition, textInserted } from "./common.ts";
 import { checkedFrom, CHECK_STATE, HOLDS_FOCUS, matchOptions, OPTION_ROWS, type OptionRow, OVERLAY_INPUT, splitFinal } from "./choices.ts";
-import { heldPastTyped, latchSecret, type Readback, readField, SECRET_PROBE, secretField, settleReadback } from "./readback.ts";
+import { heldPastTyped, latchSecret, markSensitiveError, type Readback, readField, SECRET_PROBE, secretField, settleReadback } from "./readback.ts";
 import { type Box, BOX_SETTLE_LIMIT, BOX_SETTLE_POLL, click, elementBox, scrollIntoView, settledBox, targetPoint, waitEnabled } from "./pointer.ts";
 import { isSecret, markSecret, masked } from "../state/secrets.ts";
 
@@ -153,7 +154,7 @@ export async function notEditableMessage(page: Page, element: Element): Promise<
 
 export const OVERLAY_WAIT = 1.0;
 
-export type Filled = [boolean, Stored, (Readback | null)?];
+export type Filled = [boolean, Stored, (Readback | null)?, boolean?];
 
 export async function overlayInput(page: Page, element: Element): Promise<Element | null> {
   try {
@@ -256,10 +257,18 @@ async function fillStandard(
   }
   const retargeted = initialRetargeted || replaced;
   secret = await latchSecret(page, element, secret);
-  await clearField(page, element, humanize);
-  if (text && insertsAtOnce(facts, humanize, guard)) await insertThenFinalKey(page, element, text);
-  else if (text) await typeInto(page, element, text, humanize, guard);
-  return [retargeted, null, text ? await readBackAfterFill(page, element, text, facts, secret) : null];
+  if (secret) markSecret(page.state, page, given.frame, loader, given.backendId);
+  try {
+    await clearField(page, element, humanize);
+    if (text && insertsAtOnce(facts, humanize, guard)) await insertThenFinalKey(page, element, text);
+    else if (text) await typeInto(page, element, text, humanize, guard);
+    const rb = text ? await readBackAfterFill(page, element, text, facts, secret) : null;
+    if (rb?.kind === "password") secret = true;
+    return [retargeted, null, rb, secret];
+  } catch (error) {
+    if (secret) markSensitiveError(error);
+    throw error;
+  }
 }
 
 export async function fill(
@@ -283,7 +292,11 @@ export async function fill(
   let secret = initialSecret || secretField(facts) || isSecret(page.state, page, given.frame, page.loader(given.frame), given.backendId);
   if (!facts["editable"] || facts["disabled"]) {
     const cell = guard === null ? await cellOf(page, element) : null;
-    if (cell !== null) return [false, await fillCell(page, element, cell, text, humanize), null];
+    if (cell !== null) {
+      const cellResult = await fillCell(page, element, cell, text, humanize);
+      const cellSecret = secret || Boolean(cellResult?.["sensitive"]) || isSecret(page.state, page, given.frame, page.loader(given.frame), given.backendId);
+      return [false, cellResult, null, cellSecret];
+    }
     const opened = guard === null ? await overlayAfterOpening(page, element, humanize) : null;
     if (opened === null) throw new BrowseError(await notEditableMessage(page, element), null, "not_editable");
     flag("fill_followed_focus", true);
@@ -294,7 +307,13 @@ export async function fill(
   }
   if (facts["tag"] === "input" && SET_DIRECTLY.has(String(facts["type"]))) {
     const hidden = await latchSecret(page, element, secret);
-    return [retargeted, await setValue(page, element, String(facts["type"]), text, hidden), null];
+    if (hidden) markSecret(page.state, page, given.frame, page.loader(given.frame), given.backendId);
+    try {
+      return [retargeted, await setValue(page, element, String(facts["type"]), text, hidden), null, hidden];
+    } catch (error) {
+      if (hidden) markSensitiveError(error);
+      throw error;
+    }
   }
   if (guard === null && plainBatchField(facts, humanize)) {
     return fillPlainFast(page, element, text, facts, retargeted, secret, target);
@@ -425,13 +444,22 @@ async function fillPlainFast(
       secret ||= secretField(facts);
     }
     secret = await latchSecret(page, element, secret);
-    await clearField(page, element, false);
-    if (text && insertsAtOnce(facts, false, null)) await insertThenFinalKey(page, element, text);
-    else if (text) await typeInto(page, element, text, false, null);
-    return [retargeted || replaced, null, text ? await readBackAfterFill(page, element, text, facts, secret) : null];
+    if (secret) markSecret(page.state, page, given.frame, loader, given.backendId);
+    try {
+      await clearField(page, element, false);
+      if (text && insertsAtOnce(facts, false, null)) await insertThenFinalKey(page, element, text);
+      else if (text) await typeInto(page, element, text, false, null);
+      const rb = text ? await readBackAfterFill(page, element, text, facts, secret) : null;
+      if (rb?.kind === "password") secret = true;
+      return [retargeted || replaced, null, rb, secret];
+    } catch (error) {
+      if (secret) markSensitiveError(error);
+      throw error;
+    }
   }
   const secret = initialSecret || secretField(known) || probe["secret"] === true || isSecret(page.state, page, given.frame, loader, given.backendId);
   if (secret) markSecret(page.state, page, given.frame, loader, given.backendId);
+  try {
   const needsFocus = Boolean(probe["hasValue"]) || Boolean(text);
   if (needsFocus && probe["holdsFocus"] !== true) throwMovedFocus(given, "");
   let primed = asRecord(probe["counts"]) as Counts;
@@ -472,7 +500,7 @@ async function fillPlainFast(
     primed = asRecord(afterClear["counts"]) as Counts;
     textReady = afterClear["textReady"] === true;
   }
-  if (!text) return [retargeted, null, null];
+  if (!text) return [retargeted, null, null, secret];
   if (split === null) {
     flag("fill_inserted_text", true);
     await expectInput(
@@ -489,7 +517,8 @@ async function fillPlainFast(
       primed,
       primedTextInserted(page, frame, text, textReady),
     );
-    return [retargeted, null, await readBackAfterFill(page, given, text, known, secret)];
+    const rb = await readBackAfterFill(page, given, text, known, secret);
+    return [retargeted, null, rb, secret || rb.kind === "password"];
   }
   const [head, last] = split;
   const keyboard = input.keyboard();
@@ -536,7 +565,12 @@ async function fillPlainFast(
     primed,
     primedTextInserted(page, frame, last, textReady),
   );
-  return [retargeted, null, await readBackAfterFill(page, given, text, known, secret)];
+  const rb = await readBackAfterFill(page, given, text, known, secret);
+  return [retargeted, null, rb, secret || rb.kind === "password"];
+  } catch (error) {
+    if (secret) markSensitiveError(error);
+    throw error;
+  }
 }
 
 export async function fillBatchField(page: Page, given: Element, text: string, humanize: boolean, known: Record<string, unknown>, target: TargetGuard | null = null): Promise<boolean> {
@@ -616,16 +650,25 @@ async function cellEditor(page: Page, cell: Element, humanize: boolean): Promise
   return [started["was"], editor, true, false];
 }
 
-async function setEditor(page: Page, editor: Element, text: string, humanize: boolean): Promise<void> {
+async function setEditor(page: Page, editor: Element, text: string, humanize: boolean): Promise<boolean> {
   const kind = await comboKind(page, editor);
-  if (kind === "select") await pickOption(page, editor, text);
-  else if (kind === "datalist") {
+  if (kind === "select") {
+    await pickOption(page, editor, text);
+    return latchSecret(page, editor, false);
+  }
+  if (kind === "datalist") {
     const known = ((await page.call("(el) => ardiaBrowse.datalistValues(el)", [editor], { frame: editor.frame, read: true })) as string[] | null) ?? [];
     const levels = known.map((item) => matchLevel(text, { text: item, pieces: [] }, false));
     const best = Math.max(0, ...levels);
-    await fill(page, editor, best && levels.filter((level) => level === best).length === 1 ? (known[levels.indexOf(best)] as string) : text, humanize);
-  } else if (kind === "typeahead" || kind === "button") await choose(page, editor, [text], humanize, editor.label);
-  else await fill(page, editor, text, humanize);
+    const [, , rb, fillSecret] = await fill(page, editor, best && levels.filter((level) => level === best).length === 1 ? (known[levels.indexOf(best)] as string) : text, humanize);
+    return Boolean(fillSecret) || rb?.kind === "password" || isSecret(page.state, page, editor.frame, page.loader(editor.frame), editor.backendId);
+  }
+  if (kind === "typeahead" || kind === "button") {
+    await choose(page, editor, [text], humanize, editor.label);
+    return latchSecret(page, editor, false);
+  }
+  const [, , rb, fillSecret] = await fill(page, editor, text, humanize);
+  return Boolean(fillSecret) || rb?.kind === "password" || isSecret(page.state, page, editor.frame, page.loader(editor.frame), editor.backendId);
 }
 
 async function commitCell(page: Page, editor: Element, humanize: boolean, key = "Enter", inline = false): Promise<void> {
@@ -654,12 +697,21 @@ async function fillCell(page: Page, element: Element, cell: Element, text: strin
   const [was, editor, opened, preexisting] = await cellEditor(page, labelled, humanize);
   const names = ((await page.call("(el) => ardiaBrowse.labelText(el)", [editor], { frame: editor.frame, read: true })) as unknown[] | null) ?? [];
   const name = names.map((item) => String(item)).find((item) => joinedWords(item) !== "");
-  await setEditor(page, editor, text, humanize);
+  const editorSecret = await setEditor(page, editor, text, humanize);
+  if (editorSecret) markSecret(page.state, page, element.frame, page.loader(element.frame), element.backendId);
   add("cell_edits");
-  if (!opened && !always) return null;
+  if (!opened && !always) return editorSecret ? { cell: name !== undefined ? joinedWords(name) : element.label, value: MASKED, was: was ? MASKED : was, sensitive: true } : null;
   if (!opened) await page.focusElement(editor);
   await commitCell(page, editor, humanize, commit, always && preexisting);
   const now = await page.call(ACTIONS_CELL_NOW, [], { frame: cell.frame, read: true });
+  if (editorSecret) {
+    return {
+      cell: name !== undefined ? joinedWords(name) : element.label,
+      value: now === null || now === undefined ? null : MASKED,
+      was: was ? MASKED : was,
+      sensitive: true,
+    };
+  }
   return { cell: name !== undefined ? joinedWords(name) : element.label, value: now, was };
 }
 
@@ -749,15 +801,22 @@ function reprValue(value: unknown): string {
   return String(value);
 }
 
-export async function typeText(page: Page, given: Element, text: string, humanize: boolean): Promise<boolean> {
+export async function typeText(page: Page, given: Element, text: string, humanize: boolean): Promise<[boolean, boolean]> {
   const facts = await info(page, given);
   const loader = page.loader(given.frame);
-  await focusField(page, given, facts, humanize, true);
-  const [element, retargeted] = await settleFocus(page, given, loader);
-  await latchSecret(page, element, secretField(facts));
-  if (text && insertsAtOnce(facts, humanize, null)) await insertThenFinalKey(page, element, text);
-  else await typeInto(page, element, text, humanize);
-  return retargeted;
+  let secret = secretField(facts) || isSecret(page.state, page, given.frame, loader, given.backendId);
+  try {
+    await focusField(page, given, facts, humanize, true);
+    const [element, retargeted] = await settleFocus(page, given, loader);
+    secret = await latchSecret(page, element, secret);
+    if (secret) markSecret(page.state, page, given.frame, loader, given.backendId);
+    if (text && insertsAtOnce(facts, humanize, null)) await insertThenFinalKey(page, element, text);
+    else await typeInto(page, element, text, humanize);
+    return [retargeted, secret];
+  } catch (error) {
+    if (secret) markSensitiveError(error);
+    throw error;
+  }
 }
 
 export async function checkedState(page: Page, element: Element): Promise<boolean | "mixed" | null> {
