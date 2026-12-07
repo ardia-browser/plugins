@@ -49,7 +49,7 @@ export const ERROR_CODES: Readonly<Record<string, CodeHelp>> = {
   vocab_superseded: { means: "the ref comes from a snapshot a newer one replaced", remedy: "ardia browse snapshot -i" },
 };
 
-export const UNTAGGED_CODES: ReadonlySet<string> = new Set(["browse_error", "command_failed"]);
+export const UNTAGGED_CODES: ReadonlySet<string> = new Set(["browse_error", "cert", "command_failed", "dns", "http", "refused", "reset", "tls"]);
 
 export const CLIENT_CODES: readonly string[] = [
   "answer_too_large", "daemon_timeout", "daemon_unreachable", "internal_error", "interrupted", "invalid_name", "nested_commands_refused",
