@@ -65,7 +65,7 @@ export function captureOf(state: State): CaptureState {
     const created: CaptureState = { routes: [], router: null, har: null, tracing: null, recording: null, stream: null, lastShots: new Map(), lastShotHashes: new Map(), oversizedNativeViews: new Map(), shotBuffers: new Map(), shotBufferBytes: 0 };
     store = created;
     STORES.set(state, created);
-    state.onForget.push((targetId) => {
+    state.onForget?.push((targetId) => {
       for (const view of [...created.oversizedNativeViews.keys()]) if (viewMatchesTarget(view, targetId)) created.oversizedNativeViews.delete(view);
       for (const view of [...created.lastShots.keys()]) if (viewMatchesTarget(view, targetId)) created.lastShots.delete(view);
       for (const view of [...created.lastShotHashes.keys()]) if (viewMatchesTarget(view, targetId)) created.lastShotHashes.delete(view);
