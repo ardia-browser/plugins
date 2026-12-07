@@ -8,8 +8,8 @@ import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { safeCode } from "../src/browse/codes.ts";
 import { decorateFailure } from "../src/browse/answer-codes.ts";
 import { answerOf } from "../src/browse/local-answer.ts";
-import { fetchErrorCode, fetchUrl, run as fetchRun } from "../src/browse/read/fetch.ts";
-import { TransportError } from "../src/browse/read/netguard.ts";
+import { ACCEPT, fetchErrorCode, fetchUrl, run as fetchRun } from "../src/browse/read/fetch.ts";
+import { EXACT_TRUST, hopGuard, TransportError } from "../src/browse/read/netguard.ts";
 import { TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 
 let certDir = "";
@@ -56,8 +56,10 @@ describe("read --http fetch failure error codes (#113)", () => {
       fetch: () => new Response("ok"),
     });
     const plainServer = net.createServer((socket) => {
-      socket.write("HTTP/1.1 200 OK\r\n\r\nnot-tls");
-      socket.end();
+      socket.once("data", () => {
+        socket.write(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]));
+        socket.end();
+      });
     });
     const resetServer = net.createServer((socket) => {
       socket.resetAndDestroy();
@@ -80,9 +82,10 @@ describe("read --http fetch failure error codes (#113)", () => {
       expect(certErr.code).toBe("cert");
       expect(certErr.text).toContain("[SSL: CERTIFICATE_VERIFY_FAILED]");
 
-      const tlsErr = await caught(fetchUrl(`https://127.0.0.1:${plainPort}/`, 5));
+      const tlsUrl = `https://127.0.0.1:${plainPort}/`;
+      const tlsErr = await caught(fetchUrl(tlsUrl, 5, ACCEPT, "refuse", hopGuard(tlsUrl, undefined, EXACT_TRUST)));
       expect(tlsErr.code).toBe("tls");
-      expect(tlsErr.text).toStartWith(`Couldn't fetch https://127.0.0.1:${plainPort}/: `);
+      expect(tlsErr.text).toStartWith(`Couldn't fetch ${tlsUrl}: `);
 
       const refusedErr = await caught(fetchUrl("http://127.0.0.1:9/", 2));
       expect(refusedErr.code).toBe("refused");
@@ -121,6 +124,7 @@ describe("read --http fetch failure error codes (#113)", () => {
     expect(fetchErrorCode(withCode("CERT_HAS_EXPIRED", "certificate has expired"))).toBe("cert");
     expect(fetchErrorCode(withCode("ERR_TLS_CERT_ALTNAME_INVALID", "Hostname/IP does not match certificate"))).toBe("cert");
     expect(fetchErrorCode(withCode("ERR_SSL_WRONG_VERSION_NUMBER", "wrong version number"))).toBe("tls");
+    expect(fetchErrorCode(withCode("EPROTO", "EPROTO: The TLS handshake failed"))).toBe("tls");
     expect(fetchErrorCode(withCode("ECONNREFUSED", "connect ECONNREFUSED"))).toBe("refused");
     expect(fetchErrorCode(withCode("ECONNRESET", "read ECONNRESET"))).toBe("reset");
     expect(fetchErrorCode(withCode("ETIMEDOUT", "connect ETIMEDOUT"))).toBe("timeout");
