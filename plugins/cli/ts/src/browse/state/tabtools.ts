@@ -3,11 +3,13 @@ import { BrowseError, OutcomeUnknown } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
 import { appCall, appTabMap, controlCall, ControlRefused, controlSocket, MethodUnknown, NotConnected, WINDOWS_TIMEOUT } from "./apptabs.ts";
 import { DOCUMENT_CHANGED, type Page } from "./page.ts";
+import { pngSizeOf } from "../media/png.ts";
 import { record } from "./records.ts";
 import type { State } from "./state.ts";
 
 export const TAB_DIAGNOSTICS_METHOD = "tabs.diagnostics";
 export const TAB_INPUT_METHOD = "tabs.input";
+export const TAB_SCREENSHOT_METHOD = "tabs.screenshot";
 export const MAX_DIAGNOSTICS_LIMIT = 500;
 export const MAX_DIAGNOSTICS_PAGES = 10;
 export const MAX_NATIVE_COORDINATE = 100_000;
@@ -15,6 +17,7 @@ export const MAX_NATIVE_WHEEL_DELTA = 10_000;
 export const MAX_NATIVE_TEXT_LENGTH = 4096;
 const DIAGNOSTICS_TIMEOUT = 10;
 const INPUT_TIMEOUT = 15;
+const SCREENSHOT_TIMEOUT = 60;
 const ENGINE_MISSING = "This Ardia's engine can't do that yet; update Ardia.";
 const PAGE_CHANGED = "The tab's page or focused frame changed after prime, so nothing was sent.";
 const EXACT_PRE_DISPATCH_FAILED = new Set([
@@ -30,7 +33,22 @@ const KEY_NAME = /^[A-Z][A-Za-z0-9]{1,31}$/u;
 const CODE_NAME = /^[A-Z][A-Za-z0-9]{1,31}$/u;
 const NATIVE_BUTTONS = new Set(["left", "middle"]);
 
-export type TabCapabilities = { diagnostics: boolean; input: boolean };
+export type TabCapabilities = { diagnostics: boolean; input: boolean; screenshot: boolean };
+export type TabToolName = keyof TabCapabilities;
+export type NativeScreenshotFormat = "png";
+export type NativeScreenshotQuery = {
+  format: NativeScreenshotFormat;
+  quality?: number | null;
+  clip?: { x: number; y: number; width: number; height: number } | null;
+  scale?: number | null;
+  ifHashMatches?: string | null;
+  expectedWidth?: number | null;
+  expectedHeight?: number | null;
+};
+export type NativeScreenshotReply =
+  | { unchanged: true; bitmapHash: string | null; width: number | null; height: number | null }
+  | { unchanged: false; bytes: Uint8Array; format: NativeScreenshotFormat; bitmapHash: string | null; width: number | null; height: number | null }
+  | { oversized: true };
 
 export type DiagnosticConsoleRow = {
   seq: number;
@@ -85,7 +103,7 @@ export type PageWatermarks = {
 
 const resolvedCaps = new WeakMap<State, TabCapabilities>();
 const inflightCaps = new WeakMap<State, Promise<TabCapabilities | null>>();
-const disabled = new WeakMap<State, Set<"diagnostics" | "input">>();
+const disabled = new WeakMap<State, Set<TabToolName>>();
 const watermarks = new WeakMap<Page, PageWatermarks>();
 
 export function watermarksOf(page: Page): PageWatermarks {
@@ -97,7 +115,7 @@ export function watermarksOf(page: Page): PageWatermarks {
   return entry;
 }
 
-export function disableTabTool(state: State, tool: "diagnostics" | "input"): void {
+export function disableTabTool(state: State, tool: TabToolName): void {
   let set = disabled.get(state);
   if (set === undefined) {
     set = new Set();
@@ -106,7 +124,7 @@ export function disableTabTool(state: State, tool: "diagnostics" | "input"): voi
   set.add(tool);
 }
 
-function isDisabled(state: State, tool: "diagnostics" | "input"): boolean {
+function isDisabled(state: State, tool: TabToolName): boolean {
   return disabled.get(state)?.has(tool) ?? false;
 }
 
@@ -123,7 +141,7 @@ function preDispatchRefusal(error: ControlRefused): boolean {
 
 export async function tabCapabilities(state: State): Promise<TabCapabilities> {
   const file = controlSocket(state);
-  if (file === null) return { diagnostics: false, input: false };
+  if (file === null) return { diagnostics: false, input: false, screenshot: false };
   let found = resolvedCaps.get(state);
   if (found === undefined) {
     let pending = inflightCaps.get(state);
@@ -137,12 +155,16 @@ export async function tabCapabilities(state: State): Promise<TabCapabilities> {
             const name = record(item)["name"];
             if (typeof name === "string") names.add(name);
           }
-          const caps = { diagnostics: names.has(TAB_DIAGNOSTICS_METHOD), input: names.has(TAB_INPUT_METHOD) };
+          const caps = {
+            diagnostics: names.has(TAB_DIAGNOSTICS_METHOD),
+            input: names.has(TAB_INPUT_METHOD),
+            screenshot: names.has(TAB_SCREENSHOT_METHOD),
+          };
           resolvedCaps.set(state, caps);
           return caps;
         } catch (error) {
           if (error instanceof MethodUnknown) {
-            const none = { diagnostics: false, input: false };
+            const none = { diagnostics: false, input: false, screenshot: false };
             resolvedCaps.set(state, none);
             return none;
           }
@@ -155,12 +177,13 @@ export async function tabCapabilities(state: State): Promise<TabCapabilities> {
       inflightCaps.set(state, pending);
     }
     const probed = await untilCancelled(pending);
-    if (probed === null) return { diagnostics: false, input: false };
+    if (probed === null) return { diagnostics: false, input: false, screenshot: false };
     found = probed;
   }
   return {
     diagnostics: found.diagnostics && !isDisabled(state, "diagnostics"),
     input: found.input && !isDisabled(state, "input"),
+    screenshot: found.screenshot && !isDisabled(state, "screenshot"),
   };
 }
 
@@ -316,4 +339,68 @@ export async function nativeKey(page: Page, key: string, code?: string): Promise
 export async function nativeText(page: Page, text: string): Promise<boolean> {
   if (!text || text.length > MAX_NATIVE_TEXT_LENGTH || !text.isWellFormed() || text.includes("\0")) return false;
   return sendTabInput(page, "text insert", { action: "text", text }, true);
+}
+
+const HEX_HASH_PATTERN = /^[0-9a-fA-F]{1,64}$/;
+const MAX_NATIVE_SCREENSHOT_SIDE = 8192;
+
+function validNativeDimension(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_NATIVE_SCREENSHOT_SIDE ? value : null;
+}
+
+export async function nativeScreenshot(state: State, page: Page, query: NativeScreenshotQuery): Promise<NativeScreenshotReply | null> {
+  if (page.crashed) return null;
+  const caps = await tabCapabilities(state);
+  if (!caps.screenshot) return null;
+  const tab = await appTabOf(state, page);
+  if (tab === null) return null;
+  const params: Record<string, unknown> = { tab, format: query.format };
+  if (query.clip) {
+    params["clip"] = { x: query.clip.x, y: query.clip.y, width: query.clip.width, height: query.clip.height };
+  }
+  if (query.scale !== undefined && query.scale !== null && query.scale !== 1) {
+    params["scale"] = query.scale;
+  }
+  if (query.ifHashMatches) {
+    params["ifHashMatches"] = query.ifHashMatches;
+  }
+  try {
+    const raw = record(await appCall(state, TAB_SCREENSHOT_METHOD, params, SCREENSHOT_TIMEOUT));
+    if (raw["tab"] !== tab) return null;
+    if (raw["format"] !== undefined && raw["format"] !== query.format) return null;
+    const rawHash = typeof raw["bitmapHash"] === "string" ? raw["bitmapHash"] : null;
+    const hash = rawHash !== null && HEX_HASH_PATTERN.test(rawHash) ? rawHash : null;
+    const width = validNativeDimension(raw["width"]);
+    const height = validNativeDimension(raw["height"]);
+    if ((raw["width"] !== undefined && width === null) || (raw["height"] !== undefined && height === null)) return null;
+    if (raw["unchanged"] === true) {
+      if (raw["data"] !== undefined && raw["data"] !== null) return null;
+      if (!query.ifHashMatches || hash === null || hash.toLowerCase() !== query.ifHashMatches.toLowerCase()) return null;
+      if (width === null || height === null) return null;
+      if (query.expectedWidth !== undefined && query.expectedWidth !== null && width !== query.expectedWidth) return null;
+      if (query.expectedHeight !== undefined && query.expectedHeight !== null && height !== query.expectedHeight) return null;
+      flag("tab_screenshot_used", true);
+      return { unchanged: true, bitmapHash: hash, width, height };
+    }
+    const encoded = raw["data"];
+    if (typeof encoded !== "string" || !encoded) return null;
+    const bytes = Buffer.from(encoded, "base64");
+    const size = pngSizeOf(bytes);
+    if (size === null || size.width > MAX_NATIVE_SCREENSHOT_SIDE || size.height > MAX_NATIVE_SCREENSHOT_SIDE) return null;
+    if ((width !== null && size.width !== width) || (height !== null && size.height !== height)) return null;
+    flag("tab_screenshot_used", true);
+    return { unchanged: false, bytes, format: query.format, bitmapHash: hash, width: size.width, height: size.height };
+  } catch (error) {
+    if (unsupported(error)) {
+      disableTabTool(state, "screenshot");
+      return null;
+    }
+    if (error instanceof ControlRefused) {
+      if (error.code === "failed" && /the screenshot is too big to send/iu.test(error.message)) {
+        return { oversized: true };
+      }
+      return null;
+    }
+    throw error;
+  }
 }

@@ -7,15 +7,18 @@ import path from "node:path";
 import { cleanMetrics as cleanBrowseMetrics } from "../src/browse/answer.ts";
 import { cmdConsole } from "../src/browse/capture/console.ts";
 import { cmdNetwork } from "../src/browse/capture/network.ts";
+import { captureOf, rememberShotBytes, shotBytesOf } from "../src/browse/capture/store.ts";
+import { cmdScreenshot } from "../src/browse/media/commands.ts";
+import { encodePng } from "../src/browse/media/png.ts";
 import { closedMenu } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
 import { Input, installInput } from "../src/browse/input/input.ts";
-import { begin } from "../src/browse/metrics.ts";
+import { answerFields, begin } from "../src/browse/metrics.ts";
 import { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
-import { nativeKey, nativeMouseClick, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
+import { nativeKey, nativeMouseClick, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
 
 installInput();
 
@@ -397,7 +400,7 @@ describe("tabs.input CLI integration", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-tt-late-"));
     try {
       const { state, page } = makeFakePage(dir);
-      expect(await tabCapabilities(state)).toEqual({ diagnostics: false, input: false });
+      expect(await tabCapabilities(state)).toEqual({ diagnostics: false, input: false, screenshot: false });
 
       const socketPath = path.join(dir, SOCKET_FILE);
       let inputCalls = 0;
@@ -431,6 +434,211 @@ describe("tabs.input CLI integration", () => {
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+const TINY_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAABAAEDASIAAhEAAxEA/9oADAMBAAIRAxEAPwCLAE1/f//Z",
+  "base64",
+);
+const TINY_WEBP = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=", "base64");
+
+describe("tabs.screenshot CLI integration", () => {
+  const TINY_PNG = Buffer.from(encodePng({ width: 1, height: 1, pixels: new Uint8Array([255, 0, 0, 255]) }));
+
+  test("plain viewport PNG uses tabs.screenshot, skips re-encoding on matching bitmapHash, and passes telemetry allowlist", async () => {
+    const hashA = "a".repeat(64);
+    let shotCount = 0;
+    const sock = await startControlSocket((method, params) => {
+      if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      if (method === "tabs.screenshot") {
+        shotCount += 1;
+        if (params["ifHashMatches"] === hashA) {
+          return { result: { tab: "tab-1", unchanged: true, bitmapHash: hashA, width: 1, height: 1 } };
+        }
+        return { result: { tab: "tab-1", data: TINY_PNG.toString("base64"), format: "png", bitmapHash: hashA, width: 1, height: 1 } };
+      }
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-")));
+    try {
+      const { state, cdpCalls } = makeFakePage(sock.dir);
+      const out1 = path.join(outDir, "one.png");
+      const out2 = path.join(outDir, "two.png");
+      let recorded: Record<string, unknown> = {};
+      const r1 = await begin({ argv: ["screenshot"] }, async (m) => {
+        const res = await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [out1]);
+        recorded = Object.fromEntries(cleanBrowseMetrics(answerFields(m)["metrics"] as never) ?? []);
+        return res;
+      });
+      expect(r1.text).toContain("one.png");
+      expect(fs.readFileSync(out1).equals(TINY_PNG)).toBe(true);
+      expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot")).toHaveLength(0);
+      expect(recorded["tab_screenshot_used"]).toBe(true);
+
+      const r2 = await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [out2, "--if-changed"]);
+      expect((r2.data as { unchanged?: boolean }).unchanged).toBe(true);
+      expect(fs.existsSync(out2)).toBe(false);
+      expect(shotCount).toBe(2);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")[1]?.params["ifHashMatches"]).toBe(hashA);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+      await sock.close();
+    }
+  });
+
+  test("jpeg and webp stay on CDP and webp remembers its mime type", async () => {
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-fmt-")));
+    try {
+      const { state, page, cdpCalls } = makeFakePage(sock.dir);
+      const fakeWebp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x0c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+      const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+      page.send = (async (method: string, params?: unknown) => {
+        cdpCalls.push({ method, params });
+        if (method === "Page.captureScreenshot") {
+          const fmt = (params as Record<string, unknown>)?.["format"];
+          return { data: (fmt === "webp" ? fakeWebp : fakeJpeg).toString("base64") };
+        }
+        return {};
+      }) as Page["send"];
+
+      const webpOut = path.join(outDir, "shot.webp");
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [webpOut]);
+      expect(shotBytesOf(state, webpOut)?.mimeType).toBe("image/webp");
+
+      const jpgOut = path.join(outDir, "shot.jpg");
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [jpgOut]);
+      expect(shotBytesOf(state, jpgOut)?.mimeType).toBe("image/jpeg");
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(0);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+      await sock.close();
+    }
+  });
+
+  test("falls back to CDP on invalid replies, device emulation, and compares decoded pixels at threshold 0", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    const altSamePixels = Buffer.concat([
+      TINY_PNG.subarray(0, 33),
+      Buffer.from([0, 0, 0, 0, 0x74, 0x45, 0x58, 0x74, 0x3b, 0x26, 0xaa, 0x57]),
+      TINY_PNG.subarray(33),
+    ]);
+    let mode: "ok" | "bad_unchanged" | "no_dims" | "wrong_format" | "bad_magic" | "refused" = "ok";
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      if (method === "tabs.screenshot") {
+        if (mode === "ok") return { result: { tab: "tab-1", data: TINY_PNG.toString("base64"), format: "png", bitmapHash: hashA, width: 1, height: 1 } };
+        if (mode === "bad_unchanged") return { result: { tab: "tab-1", unchanged: true, bitmapHash: hashB, width: 1, height: 1 } };
+        if (mode === "no_dims") return { result: { tab: "tab-1", unchanged: true, bitmapHash: hashA } };
+        if (mode === "wrong_format") return { result: { tab: "tab-1", data: TINY_PNG.toString("base64"), format: "jpeg", bitmapHash: hashA, width: 1, height: 1 } };
+        if (mode === "bad_magic") return { result: { tab: "tab-1", data: Buffer.from("not-a-png").toString("base64"), format: "png", bitmapHash: hashA, width: 1, height: 1 } };
+        return { error: { code: "failed", message: "compositor busy" } };
+      }
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-fb-")));
+    try {
+      const { state, page, cdpCalls } = makeFakePage(sock.dir);
+      let cdpPng = altSamePixels;
+      page.send = (async (method: string, params?: unknown) => {
+        cdpCalls.push({ method, params });
+        if (method === "Page.captureScreenshot") return { data: cdpPng.toString("base64") };
+        return {};
+      }) as Page["send"];
+
+      page.overrides.set("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "emu.png")]);
+      expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot")).toHaveLength(1);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(0);
+      page.overrides.delete("Emulation.setDeviceMetricsOverride");
+
+      mode = "ok";
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "base.png")]);
+      mode = "refused";
+      const sameAtZero = await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "zero.png"), "--if-changed", "--threshold", "0"]);
+      expect((sameAtZero.data as { unchanged?: boolean }).unchanged).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "zero.png"))).toBe(false);
+
+      cdpPng = Buffer.from(encodePng({ width: 2, height: 1, pixels: new Uint8Array([0, 255, 0, 255, 0, 0, 255, 255]) }));
+      for (const badMode of ["bad_unchanged", "no_dims", "wrong_format", "bad_magic"] as const) {
+        mode = "ok";
+        await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, `seed-${badMode}.png`)]);
+        mode = badMode;
+        const beforeCdp = cdpCalls.filter((call) => call.method === "Page.captureScreenshot").length;
+        const outPath = path.join(outDir, `${badMode}.png`);
+        await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [outPath, "--if-changed"]);
+        expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot").length).toBe(beforeCdp + 1);
+        expect(fs.readFileSync(outPath).equals(cdpPng)).toBe(true);
+      }
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+      await sock.close();
+    }
+  });
+
+  test("skips native capture on static view after engine oversized refusal and cleans up on resize, navigation, and forgetTarget", async () => {
+    const hashA = "a".repeat(64);
+    let mode: "oversized" | "clip_too_large" | "ok" = "clip_too_large";
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      if (method === "tabs.screenshot") {
+        if (mode === "oversized") return { error: { code: "failed", message: "the screenshot is too big to send; ask for jpeg, a lower quality, a clip or a smaller scale" } };
+        if (mode === "clip_too_large") return { error: { code: "bad_request", message: "the clip is too large" } };
+        return { result: { tab: "tab-1", data: TINY_PNG.toString("base64"), format: "png", bitmapHash: hashA, width: 1, height: 1 } };
+      }
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-ov-")));
+    try {
+      const { state, page, cdpCalls } = makeFakePage(sock.dir);
+      const cdpPng = Buffer.from(encodePng({ width: 1, height: 1, pixels: new Uint8Array([0, 255, 0, 255]) }));
+      page.send = (async (method: string, params?: unknown) => {
+        cdpCalls.push({ method, params });
+        if (method === "Page.captureScreenshot") return { data: cdpPng.toString("base64") };
+        return {};
+      }) as Page["send"];
+
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "clip.png")]);
+      expect(captureOf(state).oversizedNativeViews.size).toBe(0);
+
+      mode = "oversized";
+      const beforeOv = sock.calls.filter((call) => call.method === "tabs.screenshot").length;
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "ov1.png")]);
+      expect(captureOf(state).oversizedNativeViews.size).toBe(1);
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "ov2.png")]);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(beforeOv + 1);
+
+      mode = "ok";
+      page.resizes += 1;
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [path.join(outDir, "resized.png")]);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(beforeOv + 2);
+      expect(captureOf(state).lastShots.size).toBe(1);
+      expect(captureOf(state).lastShotHashes.size).toBe(1);
+
+      state.forgetTarget(page.targetId);
+      expect(captureOf(state).oversizedNativeViews.size).toBe(0);
+      expect(captureOf(state).lastShots.size).toBe(0);
+      expect(captureOf(state).lastShotHashes.size).toBe(0);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+      await sock.close();
     }
   });
 });
