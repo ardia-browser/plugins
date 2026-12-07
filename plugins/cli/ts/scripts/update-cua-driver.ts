@@ -408,12 +408,15 @@ function sortRecordKeys<T>(record: Record<string, T>): Record<string, T> {
   return out;
 }
 
-function collectCaseHashes(casesDir: string): { blobs: Set<string>; expected: Set<string> } {
+function collectCaseHashes(
+  casesDir: string,
+  overrides: Readonly<Record<string, string>> = {},
+): { blobs: Set<string>; expected: Set<string> } {
   const blobs = new Set<string>();
   const expected = new Set<string>();
   for (const name of readdirSync(casesDir)) {
     if (!name.endsWith(".json")) continue;
-    const raw = readFileSync(join(casesDir, name), "utf8");
+    const raw = overrides[name] ?? readFileSync(join(casesDir, name), "utf8");
     for (const m of raw.matchAll(/"blob"\s*:\s*"([a-f0-9]{64})"/g)) blobs.add(m[1] as string);
     for (const m of raw.matchAll(/"sha256"\s*:\s*"([a-f0-9]{64})"/g)) expected.add(m[1] as string);
   }
@@ -433,12 +436,19 @@ function preserveZeroFractionFloats(originalText: string, serializedText: string
   return out;
 }
 
-function updateParityFixtures(
+interface PlannedFileWrite {
+  path: string;
+  relPath: string;
+  original: string;
+  next: string;
+}
+
+function planParityFixtureWrites(
   repoRoot: string,
   previousVersion: string,
   nextVersion: string,
   verified: VerifiedRelease,
-): string[] {
+): PlannedFileWrite[] {
   const parityDir = join(repoRoot, "plugins/cli/ts/tests/parity");
   const casesDir = join(parityDir, "cases");
   const computerPath = join(casesDir, "computer.json");
@@ -450,10 +460,11 @@ function updateParityFixtures(
   const computerUpdated = computerRaw
     .replaceAll(`cua-driver ${previousVersion}`, `cua-driver ${nextVersion}`)
     .replaceAll(`cua-driver is pinned at ${previousVersion}`, `cua-driver is pinned at ${nextVersion}`);
-  writeFileSync(computerPath, computerUpdated);
 
-  const blobs = JSON.parse(readFileSync(blobsPath, "utf8")) as Record<string, { text?: string; base64?: string }>;
-  const expectedBlobs = JSON.parse(readFileSync(expectedBlobsPath, "utf8")) as Record<string, { text?: string; base64?: string }>;
+  const blobsRaw = readFileSync(blobsPath, "utf8");
+  const expectedBlobsRaw = readFileSync(expectedBlobsPath, "utf8");
+  const blobs = JSON.parse(blobsRaw) as Record<string, { text?: string; base64?: string }>;
+  const expectedBlobs = JSON.parse(expectedBlobsRaw) as Record<string, { text?: string; base64?: string }>;
   const skillsRaw = readFileSync(skillsPath, "utf8");
   const skillsCases = JSON.parse(skillsRaw) as Array<Record<string, unknown>>;
 
@@ -526,9 +537,10 @@ function updateParityFixtures(
   }
 
   const serializedSkills = preserveZeroFractionFloats(skillsRaw, `${JSON.stringify(skillsCases, null, 1)}\n`);
-  writeFileSync(skillsPath, serializedSkills);
-
-  const referenced = collectCaseHashes(casesDir);
+  const referenced = collectCaseHashes(casesDir, {
+    "computer.json": computerUpdated,
+    "skills.json": serializedSkills,
+  });
   for (const key of oldBlobCandidates) {
     if (!referenced.blobs.has(key)) delete blobs[key];
   }
@@ -536,15 +548,54 @@ function updateParityFixtures(
     if (!referenced.expected.has(key)) delete expectedBlobs[key];
   }
 
-  writeFileSync(blobsPath, `${JSON.stringify(sortRecordKeys(blobs), null, 2)}\n`);
-  writeFileSync(expectedBlobsPath, `${JSON.stringify(sortRecordKeys(expectedBlobs), null, 2)}\n`);
-
   return [
-    "plugins/cli/ts/tests/parity/blobs.json",
-    "plugins/cli/ts/tests/parity/expected-blobs.json",
-    "plugins/cli/ts/tests/parity/cases/computer.json",
-    "plugins/cli/ts/tests/parity/cases/skills.json",
+    {
+      path: blobsPath,
+      relPath: "plugins/cli/ts/tests/parity/blobs.json",
+      original: blobsRaw,
+      next: `${JSON.stringify(sortRecordKeys(blobs), null, 2)}\n`,
+    },
+    {
+      path: expectedBlobsPath,
+      relPath: "plugins/cli/ts/tests/parity/expected-blobs.json",
+      original: expectedBlobsRaw,
+      next: `${JSON.stringify(sortRecordKeys(expectedBlobs), null, 2)}\n`,
+    },
+    {
+      path: computerPath,
+      relPath: "plugins/cli/ts/tests/parity/cases/computer.json",
+      original: computerRaw,
+      next: computerUpdated,
+    },
+    {
+      path: skillsPath,
+      relPath: "plugins/cli/ts/tests/parity/cases/skills.json",
+      original: skillsRaw,
+      next: serializedSkills,
+    },
   ];
+}
+
+function commitPlannedWrites(
+  writes: readonly PlannedFileWrite[],
+  writeFile: (path: string, content: string) => void = (path, content) => writeFileSync(path, content),
+): void {
+  const written: PlannedFileWrite[] = [];
+  try {
+    for (const item of writes) {
+      writeFile(item.path, item.next);
+      written.push(item);
+    }
+  } catch (error) {
+    for (let i = written.length - 1; i >= 0; i -= 1) {
+      const item = written[i] as PlannedFileWrite;
+      try {
+        writeFileSync(item.path, item.original);
+      } catch {
+      }
+    }
+    throw error;
+  }
 }
 
 export function applyUpdate(
@@ -552,6 +603,7 @@ export function applyUpdate(
   previousVersion: string,
   previousMetadataHash: string,
   verified: VerifiedRelease,
+  options: { writeFile?: (path: string, content: string) => void } = {},
 ): UpdateSummary {
   if (!verified.codesignVerified) {
     throw new Error("Refusing to write cua-driver pins without Apple Developer ID codesign verification");
@@ -559,7 +611,8 @@ export function applyUpdate(
   const driverPath = join(repoRoot, "plugins/cli/ts/src/computer/driver.ts");
   const skillPath = join(repoRoot, "plugins/cli/ts/src/cua-skill.ts");
 
-  let driverSource = readFileSync(driverPath, "utf8");
+  const driverOriginal = readFileSync(driverPath, "utf8");
+  let driverSource = driverOriginal;
   driverSource = replaceExactlyOnce(driverSource, /export const VERSION = "[0-9]+\.[0-9]+\.[0-9]+";/, `export const VERSION = "${verified.version}";`, "driver.ts VERSION");
   driverSource = replaceExactlyOnce(driverSource, /export const DRIVER_SHA256 = "[a-f0-9]{64}";/, `export const DRIVER_SHA256 = "${verified.macSha256}";`, "driver.ts DRIVER_SHA256");
   driverSource = replaceExactlyOnce(driverSource, /export const SKILLS_SHA256 = "[a-f0-9]{64}";/, `export const SKILLS_SHA256 = "${verified.skillsSha256}";`, "driver.ts SKILLS_SHA256");
@@ -574,9 +627,9 @@ export function applyUpdate(
       `driver.ts helper ${rel}`,
     );
   }
-  writeFileSync(driverPath, driverSource);
 
-  let skillSource = readFileSync(skillPath, "utf8");
+  const skillOriginal = readFileSync(skillPath, "utf8");
+  let skillSource = skillOriginal;
   skillSource = replaceExactlyOnce(skillSource, /export const CUA_VERSION = "[0-9]+\.[0-9]+\.[0-9]+";/, `export const CUA_VERSION = "${verified.version}";`, "cua-skill.ts CUA_VERSION");
   skillSource = replaceExactlyOnce(skillSource, /const SKILLS_SHA256 = "[a-f0-9]{64}";/, `const SKILLS_SHA256 = "${verified.skillsSha256}";`, "cua-skill.ts SKILLS_SHA256");
   const cachedLines = Object.keys(verified.skillsFiles)
@@ -590,15 +643,30 @@ export function applyUpdate(
     `export const CACHED_SHA256: Readonly<Record<string, string>> = {\n${cachedLines}\n};`,
     "cua-skill.ts CACHED_SHA256",
   );
-  writeFileSync(skillPath, skillSource);
 
-  const parityChanged = updateParityFixtures(repoRoot, previousVersion, verified.version, verified);
+  const parityWrites = planParityFixtureWrites(repoRoot, previousVersion, verified.version, verified);
+  const plannedWrites: PlannedFileWrite[] = [
+    {
+      path: driverPath,
+      relPath: "plugins/cli/ts/src/computer/driver.ts",
+      original: driverOriginal,
+      next: driverSource,
+    },
+    {
+      path: skillPath,
+      relPath: "plugins/cli/ts/src/cua-skill.ts",
+      original: skillOriginal,
+      next: skillSource,
+    },
+    ...parityWrites,
+  ];
+  commitPlannedWrites(plannedWrites, options.writeFile);
   const nextMetadataHash = verified.linuxHelper["wayland-helper/winrects@cua/metadata.json"] ?? "";
 
   return {
     previousVersion,
     nextVersion: verified.version,
-    changedFiles: ["plugins/cli/ts/src/computer/driver.ts", "plugins/cli/ts/src/cua-skill.ts", ...parityChanged],
+    changedFiles: plannedWrites.map((item) => item.relPath),
     gnomeHelperApiChanged: nextMetadataHash !== previousMetadataHash,
     previousGnomeHelperHash: previousMetadataHash,
     nextGnomeHelperHash: nextMetadataHash,
@@ -616,11 +684,10 @@ export function formatSummaryMarkdown(summary: UpdateSummary): string {
     `Automated pinned \`cua-driver\` update from \`${summary.previousVersion}\` to \`${summary.nextVersion}\`.`,
     "",
     `- Release: https://github.com/trycua/cua/releases/tag/cua-driver-rs-v${summary.nextVersion}`,
-    `- macOS \`darwin-arm64\` SHA256: \`${verified.macSha256}\``,
-    `- macOS Apple Developer ID \`codesign --verify --deep --strict\`: verified (\`${BUNDLE_ID}\`, \`${DEVELOPER_ID_TEAM}\`)`,
-    `- Linux \`linux-x86_64\` SHA256: \`${verified.linuxSha256}\` (x86_64 ELF binary: \`${verified.linuxBinarySha256}\`)`,
+    `- macOS \`darwin-arm64\` SHA256: \`${verified.macSha256}\` (Apple Developer ID \`codesign --verify --deep --strict\` verified: \`${BUNDLE_ID}\`, \`${DEVELOPER_ID_TEAM}\`)`,
+    `- Linux \`linux-x86_64\` SHA256: \`${verified.linuxSha256}\` (x86_64 ELF binary: \`${verified.linuxBinarySha256}\`; tar/ELF validated and hash-pinned — not signature-verified because upstream does not publish detached Linux signatures)`,
     `- Linux GNOME Wayland helper: ${helperNote}`,
-    `- Skills archive SHA256: \`${verified.skillsSha256}\` (${Object.keys(verified.skillsFiles).length} markdown files verified)`,
+    `- Skills archive SHA256: \`${verified.skillsSha256}\` (${Object.keys(verified.skillsFiles).length} markdown files validated and hash-pinned — not signature-verified; review diff before merging)`,
     "",
   ].join("\n");
 }

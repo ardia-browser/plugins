@@ -366,6 +366,28 @@ describe("update-cua-driver applyUpdate round-trip", () => {
 
       expect(() => applyUpdate(tempRepo, current.version, current.metadataHash, baseVerified)).toThrow("without Apple Developer ID codesign verification");
 
+      const originalDriver = fs.readFileSync(path.join(tempRepo, "plugins/cli/ts/src/computer/driver.ts"), "utf8");
+      const originalSkill = fs.readFileSync(path.join(tempRepo, "plugins/cli/ts/src/cua-skill.ts"), "utf8");
+      let writeCount = 0;
+      expect(() =>
+        applyUpdate(
+          tempRepo,
+          current.version,
+          current.metadataHash,
+          { ...baseVerified, codesignVerified: true },
+          {
+            writeFile: (filePath, content) => {
+              writeCount += 1;
+              if (writeCount === 2) throw new Error("simulated write failure");
+              fs.writeFileSync(filePath, content);
+            },
+          },
+        ),
+      ).toThrow("simulated write failure");
+      expect(fs.readFileSync(path.join(tempRepo, "plugins/cli/ts/src/computer/driver.ts"), "utf8")).toBe(originalDriver);
+      expect(fs.readFileSync(path.join(tempRepo, "plugins/cli/ts/src/cua-skill.ts"), "utf8")).toBe(originalSkill);
+      expect(readCurrentPinnedState(tempRepo).version).toBe(current.version);
+
       const summary = applyUpdate(tempRepo, current.version, current.metadataHash, { ...baseVerified, codesignVerified: true });
       expect(summary.previousVersion).toBe(current.version);
       expect(summary.nextVersion).toBe(nextVersion);
@@ -406,6 +428,7 @@ describe("update-cua-driver applyUpdate round-trip", () => {
       expect(md).toContain(nextVersion);
       expect(md).toContain("API version: 14");
       expect(md).toContain("YCK386LBJ7");
+      expect(md).toContain("not signature-verified");
     } finally {
       fs.rmSync(tempRepo, { recursive: true, force: true });
     }

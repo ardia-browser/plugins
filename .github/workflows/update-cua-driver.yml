@@ -34,7 +34,7 @@ jobs:
       previous: ${{ steps.update.outputs.previous }}
       next: ${{ steps.update.outputs.next }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
@@ -84,7 +84,7 @@ jobs:
           git diff -- plugins/cli/ts/src/computer/driver.ts plugins/cli/ts/src/cua-skill.ts plugins/cli/ts/tests/parity/ > "$RUNNER_TEMP/cua-artifact/update.patch"
           cp "$RUNNER_TEMP/cua-summary.md" "$RUNNER_TEMP/cua-artifact/cua-summary.md"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: steps.update.outputs.updated == 'true' && inputs.dry_run != true
         with:
           name: cua-driver-update
@@ -111,11 +111,11 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           token: ${{ secrets.CUA_AUTO_UPDATE_TOKEN }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: cua-driver-update
           path: ${{ runner.temp }}/cua-artifact
