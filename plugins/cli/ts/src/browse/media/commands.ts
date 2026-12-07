@@ -390,26 +390,30 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   const urlBefore = page.url;
   let data: Uint8Array;
   let nativeMeta: { hash: string; width: number | null; height: number | null } | null = null;
+  const nativeFormat = fmt === "png" || (fmt === "jpeg" && (quality === null || (quality >= 1 && quality <= 100)));
+  const nativeQuality = fmt === "jpeg" ? (quality ?? 80) : null;
   const cachedOversized = oversizedViews.get(view);
   const viewOversized =
     cachedOversized !== undefined &&
     cachedOversized.navigations === navBefore &&
     cachedOversized.resizes === resizesBefore &&
-    cachedOversized.url === urlBefore;
+    cachedOversized.url === urlBefore &&
+    cachedOversized.quality === nativeQuality;
   if (cachedOversized !== undefined && !viewOversized) oversizedViews.delete(view);
-  const canUseNative = !full && !annotate && !selector && !page.overrides.has("Emulation.setDeviceMetricsOverride") && !ctx.state.leases.has("emulation") && fmt === "png" && !viewOversized;
+  const canUseNative = !full && !annotate && !selector && !page.overrides.has("Emulation.setDeviceMetricsOverride") && !ctx.state.leases.has("emulation") && nativeFormat && !viewOversized;
   if (canUseNative) {
     const prevHash = options["if_changed"] ? hashes.get(view) : undefined;
+    const matchingHash = prevHash !== undefined && prevHash.quality === nativeQuality ? prevHash : undefined;
     const native = await nativeScreenshot(ctx.state, page, {
       format: fmt as NativeScreenshotFormat,
-      quality,
-      ifHashMatches: prevHash?.hash ?? null,
-      expectedWidth: prevHash?.width ?? null,
-      expectedHeight: prevHash?.height ?? null,
+      quality: fmt === "jpeg" ? quality : null,
+      ifHashMatches: matchingHash?.hash ?? null,
+      expectedWidth: matchingHash?.width ?? null,
+      expectedHeight: matchingHash?.height ?? null,
     });
     if (native !== null && "oversized" in native) {
       if (page.navigations === navBefore && page.resizes === resizesBefore && page.url === urlBefore) {
-        oversizedViews.set(view, { navigations: navBefore, resizes: resizesBefore, url: urlBefore });
+        oversizedViews.set(view, { navigations: navBefore, resizes: resizesBefore, url: urlBefore, quality: nativeQuality });
       }
       data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
     } else if (native !== null && native.unchanged) {
@@ -418,8 +422,9 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
       if (native.bitmapHash !== null) {
         hashes.set(view, {
           hash: native.bitmapHash,
-          width: native.width ?? prevHash?.width ?? null,
-          height: native.height ?? prevHash?.height ?? null,
+          width: native.width ?? matchingHash?.width ?? null,
+          height: native.height ?? matchingHash?.height ?? null,
+          quality: nativeQuality,
         });
       }
       flag("screenshot_unchanged", true);
@@ -445,7 +450,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   const before = shots.get(view);
   if (options["if_changed"] && before !== undefined && unchanged(before, data, fmt, thresholdOf(options["threshold"] ?? null))) {
     shots.set(view, data);
-    if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height });
+    if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height, quality: nativeQuality });
     else hashes.delete(view);
     flag("screenshot_unchanged", true);
     return new Result({ path: null, unchanged: true }, "= Unchanged since the last screenshot of this view, so nothing was saved");
@@ -454,7 +459,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   makeParents(file);
   writeBytes(file, data);
   shots.set(view, data);
-  if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height });
+  if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height, quality: nativeQuality });
   else hashes.delete(view);
   rememberShotBytes(ctx.state, file, data, fmt);
   const shown = target || file;

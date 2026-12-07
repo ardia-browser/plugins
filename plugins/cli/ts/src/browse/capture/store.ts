@@ -38,8 +38,8 @@ export type CaptureState = {
   recording: Recording | null;
   stream: Stream | null;
   lastShots: Map<string, Uint8Array>;
-  lastShotHashes: Map<string, { hash: string; width: number | null; height: number | null }>;
-  oversizedNativeViews: Map<string, { navigations: number; resizes: number; url: string }>;
+  lastShotHashes: Map<string, { hash: string; width: number | null; height: number | null; quality: number | null }>;
+  oversizedNativeViews: Map<string, { navigations: number; resizes: number; url: string; quality: number | null }>;
   shotBuffers: Map<string, ShotBuffer>;
   shotBufferBytes: number;
 };

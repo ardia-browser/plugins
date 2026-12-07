@@ -3,6 +3,7 @@ import { BrowseError, OutcomeUnknown } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
 import { appCall, appTabMap, controlCall, ControlRefused, controlSocket, MethodUnknown, NotConnected, WINDOWS_TIMEOUT } from "./apptabs.ts";
 import { DOCUMENT_CHANGED, type Page } from "./page.ts";
+import { imageSize } from "../media/marks.ts";
 import { pngSizeOf } from "../media/png.ts";
 import { record } from "./records.ts";
 import type { State } from "./state.ts";
@@ -35,7 +36,7 @@ const NATIVE_BUTTONS = new Set(["left", "middle"]);
 
 export type TabCapabilities = { diagnostics: boolean; input: boolean; screenshot: boolean };
 export type TabToolName = keyof TabCapabilities;
-export type NativeScreenshotFormat = "png";
+export type NativeScreenshotFormat = "png" | "jpeg";
 export type NativeScreenshotQuery = {
   format: NativeScreenshotFormat;
   quality?: number | null;
@@ -348,6 +349,13 @@ function validNativeDimension(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_NATIVE_SCREENSHOT_SIDE ? value : null;
 }
 
+function nativeImageSize(bytes: Uint8Array, format: NativeScreenshotFormat): { width: number; height: number } | null {
+  if (format === "png") return pngSizeOf(bytes);
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  const size = imageSize(bytes);
+  return size !== null && size.width > 0 && size.height > 0 ? size : null;
+}
+
 export async function nativeScreenshot(state: State, page: Page, query: NativeScreenshotQuery): Promise<NativeScreenshotReply | null> {
   if (page.crashed) return null;
   const caps = await tabCapabilities(state);
@@ -355,6 +363,9 @@ export async function nativeScreenshot(state: State, page: Page, query: NativeSc
   const tab = await appTabOf(state, page);
   if (tab === null) return null;
   const params: Record<string, unknown> = { tab, format: query.format };
+  if (query.format === "jpeg" && query.quality !== undefined && query.quality !== null) {
+    params["quality"] = query.quality;
+  }
   if (query.clip) {
     params["clip"] = { x: query.clip.x, y: query.clip.y, width: query.clip.width, height: query.clip.height };
   }
@@ -385,7 +396,7 @@ export async function nativeScreenshot(state: State, page: Page, query: NativeSc
     const encoded = raw["data"];
     if (typeof encoded !== "string" || !encoded) return null;
     const bytes = Buffer.from(encoded, "base64");
-    const size = pngSizeOf(bytes);
+    const size = nativeImageSize(bytes, query.format);
     if (size === null || size.width > MAX_NATIVE_SCREENSHOT_SIDE || size.height > MAX_NATIVE_SCREENSHOT_SIDE) return null;
     if ((width !== null && size.width !== width) || (height !== null && size.height !== height)) return null;
     flag("tab_screenshot_used", true);
