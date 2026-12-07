@@ -51,7 +51,7 @@ if [ "$1" = "call" ]; then
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_FLOOD:-}" ]; then head -c 184320 /dev/zero | tr '\\0' e >&2; exit 2; fi
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_STDOUT:-}" ]; then printf '%s\\n' "$STUB_CHECK_STDOUT"; exit 2; fi
   if [ -n "$socket" ] && [ -n "\${STUB_CHECK_KILL:-}" ]; then kill -TERM $$; fi
-  for word in "$@"; do if [ "$word" = "--version" ]; then echo "cua-driver 0.73.1"; exit 0; fi; done
+  for word in "$@"; do if [ "$word" = "--version" ]; then echo "cua-driver ${VERSION}"; exit 0; fi; done
   if [ -n "$socket" ] && ! [ -S "$socket" ]; then
     printf 'Cua Driver daemon is not running on %s.\\nStart it first with: cua-driver serve --socket %s\\n' "$socket" "$socket" >&2
     exit 1
@@ -706,7 +706,7 @@ macOnly("a closed stdout during the argument check is stdout_closed, not bad_arg
 macOnly("a call the driver answers without a service, like --version, never starts one", async () => {
   const b = box();
   assert.equal(await run(b, ["call", "--version"]), 0);
-  assert.deepEqual(b.driver, ["1:cua-driver 0.73.1\n"]);
+  assert.deepEqual(b.driver, [`1:cua-driver ${VERSION}\n`]);
   assert.equal(b.io.errorCode, undefined);
   assert.ok(!fs.existsSync(path.join(b.root, "opened")));
   assert.deepEqual(b.log(), ["call --version --socket <check>"]);

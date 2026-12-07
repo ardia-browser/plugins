@@ -232,14 +232,14 @@ test("only the driver's files come out of its archive, and links or escapes are 
 macOnly("Info.plist reads in XML and binary form", () => {
   const box = sandbox();
   const file = path.join(box.root, "Info.plist");
-  fs.writeFileSync(file, infoPlist("com.trycua.driver", "0.73.1"));
+  fs.writeFileSync(file, infoPlist("com.trycua.driver", VERSION));
   const xml = loadPlist(fs.readFileSync(file));
   execFileSync("/usr/bin/plutil", ["-convert", "binary1", file], { timeout: 20_000 });
   const binary = loadPlist(fs.readFileSync(file));
   for (const parsed of [xml, binary]) {
     assert.ok(parsed instanceof Map);
     assert.equal(parsed.get("CFBundleIdentifier"), "com.trycua.driver");
-    assert.equal(parsed.get("CFBundleShortVersionString"), "0.73.1");
+    assert.equal(parsed.get("CFBundleShortVersionString"), VERSION);
   }
 });
 

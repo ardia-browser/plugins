@@ -18,7 +18,7 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 256;
-const CACHED_SHA256: Readonly<Record<string, string>> = {
+export const CACHED_SHA256: Readonly<Record<string, string>> = {
   "BROWSER.md": "9d3507f67eab30b1758bbdfc08675c1e59b60a5aeab0393edf001ad620472b9d",
   "EMBEDDING.md": "2e601a02b0a6a6f09ebb7366299fb59be609216f42443d4be97ccbb9ff3470a0",
   "LINUX.md": "6a8d161bf6557abb5ad6dbf0da6929bc089d163ce9e17517584303ef68177bf6",
