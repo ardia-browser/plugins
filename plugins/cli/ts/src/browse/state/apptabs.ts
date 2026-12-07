@@ -658,6 +658,26 @@ export async function whereAppHas(state: AppTabState, targetId: string): Promise
   return `Ardia has it open as ${row.id} at ${row["url"] || "no address yet"}`;
 }
 
+export async function appActiveTarget(state: AppTabState, timeout = WINDOWS_TIMEOUT): Promise<string | null> {
+  const windows = await appWindows(state, timeout);
+  if (windows === null) return null;
+  const ordered = [
+    ...windows.filter((win) => Boolean(record(win)["focused"])),
+    ...windows.filter((win) => !record(win)["focused"]),
+  ];
+  for (const win of ordered) {
+    const tabs = record(win)["tabs"];
+    if (!Array.isArray(tabs)) continue;
+    for (const tab of tabs) {
+      const row = record(tab);
+      if (row["active"] !== true) continue;
+      const target = row["targetId"];
+      if (typeof target === "string" && state.targetInfos.has(target)) return target;
+    }
+  }
+  return null;
+}
+
 export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<Map<string, string>> {
   const windows = await appWindows(state, timeout);
   if (windows === null) return new Map();

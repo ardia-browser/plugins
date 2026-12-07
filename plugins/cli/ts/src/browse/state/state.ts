@@ -12,7 +12,7 @@ import { release as releaseClaims } from "../daemon/claims.ts";
 import { type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
 import { wallSeconds } from "../tokens.ts";
-import { APP_TAB, appTabError, appTabMap, appTabTarget } from "./apptabs.ts";
+import { APP_TAB, appActiveTarget, appTabError, appTabMap, appTabTarget } from "./apptabs.ts";
 import { detachedError, type Element, Page, quiet, WORLD_NAME } from "./page.ts";
 import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
@@ -868,7 +868,10 @@ export class State extends Refs implements temptabs.TempTabState {
 
   async takeActive(): Promise<string> {
     let targetId = await this.activeTarget();
-    if (targetId === UNKNOWN) targetId = await this.shownTarget();
+    if (targetId === UNKNOWN) {
+      await this.refreshTargets();
+      targetId = (await appActiveTarget(this)) ?? (await this.shownTarget());
+    }
     if (!targetId) throw new BrowseError(NO_PAGE, null, "no_tab");
     await this.refreshTargets();
     if (!this.targetInfos.has(targetId)) throw new BrowseError(NO_PAGE, null, "no_tab");
@@ -897,20 +900,47 @@ export class State extends Refs implements temptabs.TempTabState {
 
   async shownTarget(): Promise<string | null> {
     await this.refreshTargets();
-    const candidates = [...this.targetInfos].filter(([, info]) => info["url"] !== "about:blank").map(([targetId]) => targetId);
+    const all = [...this.targetInfos].filter(([, info]) => info["url"] !== "about:blank").map(([targetId]) => targetId);
+    const [openedElsewhere, usedElsewhere] = this.registry.others(this.instance);
+    const owned = new Set<string>([...this.opened, ...openedElsewhere.keys(), ...usedElsewhere.keys()]);
+    const candidates = [
+      ...all.filter((targetId) => !owned.has(targetId)),
+      ...all.filter((targetId) => owned.has(targetId)),
+    ];
     const found = new Map<string, Probe>();
     let skipped = candidates;
+    let fastMatch: string | null = null;
     for (let attempt = 0; attempt < PROBE_PASSES; attempt += 1) {
       if (attempt) await sleep(PROBE_BACKOFF * attempt);
-      const probes = await gate(
-        skipped.map((targetId) => () => this.probe(targetId)),
+      const batch = skipped;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      let done!: () => void;
+      const raceWin = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      const allDone = gate(
+        batch.map((targetId) => async () => {
+          const probed = await this.probe(targetId);
+          if (probed !== null) {
+            found.set(targetId, probed);
+            if (fastMatch === null && probed[0] && probed[1] && !owned.has(targetId)) {
+              fastMatch = targetId;
+              graceTimer = setTimeout(done, 150);
+            }
+          }
+          return probed;
+        }),
         PROBE_FANOUT,
       );
-      skipped.forEach((targetId, index) => {
-        const probed = probes[index];
-        if (probed !== null && probed !== undefined) found.set(targetId, probed);
-      });
-      skipped = skipped.filter((_, index) => probes[index] === null);
+      let completedAll = false;
+      try {
+        await Promise.race([allDone.then(() => { completedAll = true; }), raceWin]);
+      } finally {
+        if (graceTimer !== null) clearTimeout(graceTimer);
+      }
+      if (!completedAll && fastMatch !== null) return fastMatch;
+      const probes = await allDone;
+      skipped = batch.filter((_, index) => probes[index] === null);
       if (skipped.length === 0 || [...found.values()].some(([visible, focused]) => visible && focused)) break;
     }
     const focused = candidates.filter((targetId) => {
