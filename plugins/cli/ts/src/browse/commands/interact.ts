@@ -24,11 +24,14 @@ export const OTP_BOXES = `(scope, length) => {
   };
   const inputs = Array.from(root.querySelectorAll("input")).filter(usable);
   const boxes = inputs.filter((el) => el.maxLength === 1);
+  const need = Math.max(4, length);
   const groups = new Map();
   for (const box of boxes) {
     let home = box.parentElement;
-    for (let up = 0; home && up < 4; up += 1, home = home.parentElement) {
-      if (Array.from(home.querySelectorAll("input")).filter((el) => el.maxLength === 1 && usable(el)).length >= 4) break;
+    for (let up = 0; home && up < 4; up += 1) {
+      if (Array.from(home.querySelectorAll("input")).filter((el) => el.maxLength === 1 && usable(el)).length >= need) break;
+      if (home === root || !home.parentElement) break;
+      home = home.parentElement;
     }
     const key = home || box.parentElement;
     if (!groups.has(key)) groups.set(key, []);
