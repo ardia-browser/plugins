@@ -654,7 +654,7 @@ async function setEditor(page: Page, editor: Element, text: string, humanize: bo
   const kind = await comboKind(page, editor);
   if (kind === "select") {
     await pickOption(page, editor, text);
-    return latchSecret(page, editor, false);
+    return false;
   }
   if (kind === "datalist") {
     const known = ((await page.call("(el) => ardiaBrowse.datalistValues(el)", [editor], { frame: editor.frame, read: true })) as string[] | null) ?? [];
@@ -665,7 +665,7 @@ async function setEditor(page: Page, editor: Element, text: string, humanize: bo
   }
   if (kind === "typeahead" || kind === "button") {
     await choose(page, editor, [text], humanize, editor.label);
-    return latchSecret(page, editor, false);
+    return false;
   }
   const [, , rb, fillSecret] = await fill(page, editor, text, humanize);
   return Boolean(fillSecret) || rb?.kind === "password" || isSecret(page.state, page, editor.frame, page.loader(editor.frame), editor.backendId);
