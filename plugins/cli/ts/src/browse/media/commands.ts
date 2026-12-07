@@ -16,13 +16,14 @@ import { pyError, pyFloat } from "../pyerror.ts";
 import { type Element, type Page, quiet } from "../state/page.ts";
 import { type Json, record } from "../state/records.ts";
 import { captureOf, rememberShotBytes } from "../capture/store.ts";
+import { type NativeScreenshotFormat, nativeScreenshot } from "../state/tabtools.ts";
 import { take } from "../snapshot/take.ts";
 import { frameOffset } from "../state/offsets.ts";
 import { localRootOffset } from "../state/frames.ts";
 import { type AnnotationRow, drawAnnotations, thresholdOf } from "./draw.ts";
 import { refNumber } from "../state/refs.ts";
 import { defaultPath } from "./paths.ts";
-import { type Comparison, comparePngs, encodePng } from "./png.ts";
+import { type Comparison, comparePngs, decodePng, encodePng } from "./png.ts";
 import { clipScale, type CoordinateFrame, frameLines, frameOf, imageSize, type Mark, markOf, marksText, parseRegion, parseScale, type Region } from "./marks.ts";
 
 export const mediaPairing: { withSnapshot: ((ctx: Ctx, file: string | null) => Promise<Result>) | null } = { withSnapshot: null };
@@ -275,7 +276,17 @@ async function layoutOf(page: Page): Promise<Layout> {
 
 export function unchanged(before: Uint8Array, after: Uint8Array, fmt: string, percent: number): boolean {
   if (Buffer.from(before.buffer, before.byteOffset, before.byteLength).equals(after)) return true;
-  if (fmt !== "png" || percent <= 0) return false;
+  if (fmt !== "png") return false;
+  if (percent <= 0) {
+    try {
+      const a = decodePng(before);
+      const b = decodePng(after);
+      if (a.width !== b.width || a.height !== b.height) return false;
+      return Buffer.from(a.pixels.buffer, a.pixels.byteOffset, a.pixels.byteLength).equals(b.pixels);
+    } catch {
+      return false;
+    }
+  }
   const { result } = comparePngs(before, after, 0.1);
   return result.diffPixels !== null && (result.diffPercent ?? 100) <= percent;
 }
@@ -369,7 +380,60 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   let rows: Annotation[] | null = null;
   let viewport: Viewport = {};
   if (annotate) [rows, viewport] = await annotations(ctx, page, full);
-  let data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
+  const store = captureOf(ctx.state);
+  const shots = store.lastShots;
+  const hashes = store.lastShotHashes;
+  const view = viewKey(page, selector, full, fmt, annotate);
+  const oversizedViews = store.oversizedNativeViews;
+  const navBefore = page.navigations;
+  const resizesBefore = page.resizes;
+  const urlBefore = page.url;
+  let data: Uint8Array;
+  let nativeMeta: { hash: string; width: number | null; height: number | null } | null = null;
+  const cachedOversized = oversizedViews.get(view);
+  const viewOversized =
+    cachedOversized !== undefined &&
+    cachedOversized.navigations === navBefore &&
+    cachedOversized.resizes === resizesBefore &&
+    cachedOversized.url === urlBefore;
+  if (cachedOversized !== undefined && !viewOversized) oversizedViews.delete(view);
+  const canUseNative = !full && !annotate && !selector && !page.overrides.has("Emulation.setDeviceMetricsOverride") && !ctx.state.leases.has("emulation") && fmt === "png" && !viewOversized;
+  if (canUseNative) {
+    const prevHash = options["if_changed"] ? hashes.get(view) : undefined;
+    const native = await nativeScreenshot(ctx.state, page, {
+      format: fmt as NativeScreenshotFormat,
+      quality,
+      ifHashMatches: prevHash?.hash ?? null,
+      expectedWidth: prevHash?.width ?? null,
+      expectedHeight: prevHash?.height ?? null,
+    });
+    if (native !== null && "oversized" in native) {
+      if (page.navigations === navBefore && page.resizes === resizesBefore && page.url === urlBefore) {
+        oversizedViews.set(view, { navigations: navBefore, resizes: resizesBefore, url: urlBefore });
+      }
+      data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
+    } else if (native !== null && native.unchanged) {
+      thresholdOf(options["threshold"] ?? null);
+      oversizedViews.delete(view);
+      if (native.bitmapHash !== null) {
+        hashes.set(view, {
+          hash: native.bitmapHash,
+          width: native.width ?? prevHash?.width ?? null,
+          height: native.height ?? prevHash?.height ?? null,
+        });
+      }
+      flag("screenshot_unchanged", true);
+      return new Result({ path: null, unchanged: true }, "= Unchanged since the last screenshot of this view, so nothing was saved");
+    } else if (native !== null) {
+      oversizedViews.delete(view);
+      data = native.bytes;
+      if (native.bitmapHash !== null) nativeMeta = { hash: native.bitmapHash, width: native.width, height: native.height };
+    } else {
+      data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
+    }
+  } else {
+    data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
+  }
   if (rows !== null) {
     let offset: [number, number] | null = null;
     if (full) {
@@ -378,17 +442,20 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     data = drawAnnotations(data, rows, { clientWidth: num(viewport["clientWidth"]) }, offset);
   }
-  const shots = captureOf(ctx.state).lastShots;
-  const view = viewKey(page, selector, full, fmt, annotate);
   const before = shots.get(view);
-  shots.set(view, data);
   if (options["if_changed"] && before !== undefined && unchanged(before, data, fmt, thresholdOf(options["threshold"] ?? null))) {
+    shots.set(view, data);
+    if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height });
+    else hashes.delete(view);
     flag("screenshot_unchanged", true);
     return new Result({ path: null, unchanged: true }, "= Unchanged since the last screenshot of this view, so nothing was saved");
   }
   const file = target ? ctx.path(target) : defaultPath(ctx, fmt === "jpeg" ? "jpg" : fmt === "webp" ? "webp" : "png");
   makeParents(file);
   writeBytes(file, data);
+  shots.set(view, data);
+  if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height });
+  else hashes.delete(view);
   rememberShotBytes(ctx.state, file, data, fmt);
   const shown = target || file;
   let text = `✓ Screenshot saved to ${shown}`;

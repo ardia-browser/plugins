@@ -139,6 +139,7 @@ export class Page {
   shownAt = 0;
   readonly input: PageInput;
   navigations = 0;
+  resizes = 0;
   readonly initScripts = new Map<string, string>();
   readonly scriptSources = new Map<string, string>();
   readonly scriptIds = new Map<string, string>();
@@ -906,6 +907,8 @@ export class Page {
           this.state.noteNavigated(this.targetId, this.url);
         }
       }
+    } else if (method === "Page.frameResized") {
+      this.resizes += 1;
     } else if (method === "Page.frameDetached") {
       const frameId = String(params["frameId"]);
       this.frames.delete(frameId);

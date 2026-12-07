@@ -38,6 +38,8 @@ export type CaptureState = {
   recording: Recording | null;
   stream: Stream | null;
   lastShots: Map<string, Uint8Array>;
+  lastShotHashes: Map<string, { hash: string; width: number | null; height: number | null }>;
+  oversizedNativeViews: Map<string, { navigations: number; resizes: number; url: string }>;
   shotBuffers: Map<string, ShotBuffer>;
   shotBufferBytes: number;
 };
@@ -48,11 +50,26 @@ const MAX_SHOT_BUFFER_TOTAL = 12 * 1024 * 1024;
 const STORES = new WeakMap<State, CaptureState>();
 const LOCKS = new WeakMap<State, CommandLock>();
 
+function viewMatchesTarget(view: string, targetId: string): boolean {
+  try {
+    const parsed = JSON.parse(view);
+    return Array.isArray(parsed) && parsed[0] === targetId;
+  } catch {
+    return false;
+  }
+}
+
 export function captureOf(state: State): CaptureState {
   let store = STORES.get(state);
   if (store === undefined) {
-    store = { routes: [], router: null, har: null, tracing: null, recording: null, stream: null, lastShots: new Map(), shotBuffers: new Map(), shotBufferBytes: 0 };
-    STORES.set(state, store);
+    const created: CaptureState = { routes: [], router: null, har: null, tracing: null, recording: null, stream: null, lastShots: new Map(), lastShotHashes: new Map(), oversizedNativeViews: new Map(), shotBuffers: new Map(), shotBufferBytes: 0 };
+    store = created;
+    STORES.set(state, created);
+    state.onForget?.push((targetId) => {
+      for (const view of [...created.oversizedNativeViews.keys()]) if (viewMatchesTarget(view, targetId)) created.oversizedNativeViews.delete(view);
+      for (const view of [...created.lastShots.keys()]) if (viewMatchesTarget(view, targetId)) created.lastShots.delete(view);
+      for (const view of [...created.lastShotHashes.keys()]) if (viewMatchesTarget(view, targetId)) created.lastShotHashes.delete(view);
+    });
   }
   return store;
 }
@@ -67,7 +84,7 @@ export function rememberShotBytes(state: State, file: string, bytes: Uint8Array,
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_SHOT_BUFFER_ENTRY) return;
   const stat = readShotStat(file);
   if (stat === null) return;
-  const mimeType = fmt === "jpeg" || fmt === "jpg" ? "image/jpeg" : "image/png";
+  const mimeType = fmt === "webp" ? "image/webp" : fmt === "jpeg" || fmt === "jpg" ? "image/jpeg" : "image/png";
   store.shotBuffers.set(file, { bytes, mimeType, stat });
   store.shotBufferBytes += bytes.byteLength;
   while (store.shotBuffers.size > MAX_SHOT_BUFFERS || store.shotBufferBytes > MAX_SHOT_BUFFER_TOTAL) {
