@@ -5,6 +5,7 @@ import path from "node:path";
 import { cleanMetrics as cleanAnswerMetrics } from "../src/browse/answer.ts";
 import "../src/browse/capture/network.ts";
 import "../src/browse/commands/batch.ts";
+import "../src/browse/commands/here.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { dispatch } from "../src/browse/commands/index.ts";
 import { cmdOpen } from "../src/browse/commands/core.ts";
@@ -999,11 +1000,12 @@ describe("open --with-snapshot budgeting, read cache, and scoped tab replacement
     setPage(page);
 
     const rawHeaderLen = "✓ Shop Page\n  https://shop.example/doc\n\n".length;
-    const rawReadLen = `${article}\n[read 2026-12-07 00:00:00Z]`.length;
+    const rawReadLen = `${article}\n[read 2026-12-07 00:00:00 UTC]`.length;
     const capBetweenRawAndSanitized = rawHeaderLen + rawReadLen;
 
     const cappedCtx = new Ctx(ctx.state, { ...ctx.options, max_output: capBetweenRawAndSanitized }, ctx.cwd, ctx.env, null, "open");
     const opened = await cmdOpen(cappedCtx, ["https://shop.example/doc", "--read"]);
+    expect((opened.text ?? "").length).toBeLessThanOrEqual(capBetweenRawAndSanitized);
     const [code, stdout] = renderPlain({ max_output: capBetweenRawAndSanitized, content_boundaries: false }, opened, null, "open");
     expect(code).toBe(0);
     expect(stdout).not.toContain("FINAL_SENTINEL");
@@ -1089,7 +1091,8 @@ describe("open --with-snapshot budgeting, read cache, and scoped tab replacement
       await origDispatch(batchCtx, "batch", ["get title", "open https://shop.example/closed --read", "tab close"]);
       expect(ctx.state.readsShown.size).toBe(24);
       expect(ctx.state.readsShown.has("KEEP-1|main|0")).toBe(true);
-      expect(ctx.state.readsShown.has(`${page.targetId}|main|0`)).toBe(false);
+      expect(ctx.state.readsShown.has(`${page.targetId}|main||false`)).toBe(false);
+      expect([...ctx.state.readsShown.keys()].some((key) => key.startsWith(`${page.targetId}|`))).toBe(false);
     } finally {
       spy.mockRestore();
     }
@@ -1464,7 +1467,10 @@ describe("open --with-snapshot budgeting, read cache, and scoped tab replacement
     const result = await dispatch(batchCtx, "batch", ["snapshot -i", "get url --full"]);
     expect(result.lost).toBeInstanceOf(ConnectionLost);
     expect(Array.isArray(result.batch)).toBe(true);
-    expect((result.batch as { success: boolean }[]).every((o) => o.success)).toBe(true);
+    const batchOutcomes = result.batch as { command: string[]; success: boolean }[];
+    expect(batchOutcomes).toHaveLength(2);
+    expect(batchOutcomes.map((o) => o.command)).toEqual([["snapshot", "-i"], ["get", "url", "--full"]]);
+    expect(batchOutcomes.every((o) => o.success)).toBe(true);
   });
 
   test("reload cleanup clears dead chosen child frame when loader changes before any navigation event arrives", async () => {
@@ -2200,6 +2206,155 @@ describe("open --with-snapshot budgeting, read cache, and scoped tab replacement
       expect([...ctx.state.refs.values()].some((ref) => ref.name === "Gone On Text URL")).toBe(false);
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  test("failed snapshot --out on tab B preserves tab B lastSnapshot when tab A expands", async () => {
+    const built = rig((method, params, opts) => {
+      if (method === "Target.attachToTarget") {
+        const targetId = String(params?.["targetId"] ?? "TARGET");
+        return { sessionId: `S-${targetId}` };
+      }
+      if (method === "Target.getTargets") {
+        return {
+          targetInfos: [
+            { targetId: "TARGET", type: "page", url: "https://one.example/", title: "One" },
+            { targetId: "T2", type: "page", url: "https://two.example/", title: "Two" },
+          ],
+        };
+      }
+      if (method === "Page.getFrameTree") {
+        const isT2 = opts === "S-T2" || (opts as { session?: string } | undefined)?.session === "S-T2";
+        return {
+          frameTree: {
+            frame: {
+              id: isT2 ? "main2" : "main1",
+              url: isT2 ? "https://two.example/" : "https://one.example/",
+              securityOrigin: isT2 ? "https://two.example" : "https://one.example",
+              loaderId: isT2 ? "L2" : "L1",
+            },
+            childFrames: [],
+          },
+        };
+      }
+      if (method === "Accessibility.getFullAXTree") {
+        const isT2 = opts === "S-T2" || (opts as { session?: string } | undefined)?.session === "S-T2";
+        if (isT2) {
+          return {
+            nodes: [
+              { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["b1"], backendDOMNodeId: 10 },
+              { nodeId: "b1", parentId: "root", role: { value: "button" }, name: { value: "Tab B Failed Save" }, childIds: [], backendDOMNodeId: 11 },
+            ],
+          };
+        }
+        return { nodes: interactiveNodes(7) };
+      }
+      if (method === "DOM.describeNode") return { node: { nodeName: "BUTTON" } };
+      if (method === "Runtime.callFunctionOn") return { result: { value: null } };
+      return undefined;
+    });
+    const page1 = await built.ctx.state.page();
+    built.ctx.state.opened.add(page1.targetId);
+    await built.ctx.state.page("T2");
+    built.ctx.state.opened.add("T2");
+    built.ctx.state.current = page1.targetId;
+    const t2Id = built.ctx.state.tabId("T2");
+
+    const dirOut = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-save-fail-dir-"));
+    try {
+      const batchCtx = new Ctx(built.ctx.state, { ...built.ctx.options, max_output: 80 }, built.ctx.cwd, built.ctx.env, null, "batch");
+      await dispatch(batchCtx, "batch", ["snapshot -i", `tab ${t2Id}`, `snapshot -i --full --out ${dirOut}`]);
+      expect(built.ctx.state.lastSnapshot).toContain("Tab B Failed Save");
+      expect(built.ctx.state.lastSnapshot).not.toContain("Checkout now");
+    } finally {
+      fs.rmSync(dirOut, { recursive: true, force: true });
+    }
+  });
+
+  test("cancelled deferred snapshot expansion rolls back undelivered read cache", async () => {
+    const { ctx, setPage } = makeNavRig({ readText: "Short article." });
+    const page = await ctx.state.page();
+    setPage(page);
+    const { Cancelled } = await import("../src/browse/cdp/cancel.ts");
+    let treeCalls = 0;
+    const origSend = ctx.state.browser!.send.bind(ctx.state.browser!);
+    ctx.state.browser!.send = (async (method: string, params?: Record<string, unknown>, opts?: unknown) => {
+      if (method === "Page.getFrameTree") {
+        treeCalls += 1;
+        if (treeCalls >= 3) {
+          expect(ctx.state.readsShown.size).toBe(1);
+          throw new Cancelled();
+        }
+      }
+      return origSend(method, params, opts as never);
+    }) as typeof origSend;
+
+    const batchCtx = new Ctx(ctx.state, { ...ctx.options, max_output: 80 }, ctx.cwd, ctx.env, null, "batch");
+    await expect(dispatch(batchCtx, "batch", ["snapshot -i", "read", "get url --full"])).rejects.toBeInstanceOf(Cancelled);
+    expect(ctx.state.readsShown.size).toBe(0);
+  });
+
+  test("batch script discarding a deferred browse read does not cache the undelivered article", async () => {
+    const longArticle = "Discarded script article. ".repeat(20);
+    const { ctx, setPage } = makeNavRig({ readText: longArticle });
+    const page = await ctx.state.page();
+    setPage(page);
+
+    const origDispatch = commandsIndex.dispatch;
+    const spy = spyOn(commandsIndex, "dispatch").mockImplementation(async (callCtx: Ctx, name: string, argv: string[]) => {
+      if (name === "script") {
+        await cmdRead(new Ctx(callCtx.state, { ...callCtx.options, max_output: 60 }, callCtx.cwd, callCtx.env, null, "read"), []);
+        return new Result({ ok: true }, "ok");
+      }
+      return origDispatch(callCtx, name, argv);
+    });
+    try {
+      const batchCtx = new Ctx(ctx.state, { ...ctx.options, max_output: 60 }, ctx.cwd, ctx.env, null, "batch");
+      await origDispatch(batchCtx, "batch", ["script -e ok", "get url"]);
+      expect(ctx.state.readsShown.size).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("here reserves its tab header when expanding a snapshot to a wider nonzero batch cap", async () => {
+    const built = rig((method, params) => {
+      if (method === "Target.attachToTarget") return { sessionId: `S-${params["targetId"]}` };
+      if (method === "Target.getTargets") {
+        return { targetInfos: [{ targetId: "TARGET", type: "page", url: "https://shop.example/product/item-long-slug", title: "Shop Product Page" }] };
+      }
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: { id: "main", url: "https://shop.example/product/item-long-slug", securityOrigin: "https://shop.example", loaderId: "L1" },
+            childFrames: [],
+          },
+        };
+      }
+      if (method === "Runtime.callFunctionOn") {
+        const fn = String(params["functionDeclaration"] ?? "");
+        if (fn.includes("visibilityState")) return { result: { value: false } };
+        if (fn.includes("document.title")) return { result: { value: "Shop Product Page" } };
+        if (fn.includes("document.readyState")) return { result: { value: "complete" } };
+        return { result: { value: null } };
+      }
+      if (method === "DOM.describeNode") return { node: { nodeName: "BUTTON" } };
+      if (method === "Accessibility.getFullAXTree") return { nodes: interactiveNodes(7) };
+      return undefined;
+    });
+    await built.ctx.state.page();
+    built.ctx.state.takeActive = async () => {
+      built.ctx.state.current = "TARGET";
+      return "TARGET";
+    };
+
+    const batchCtx = new Ctx(built.ctx.state, { ...built.ctx.options, max_output: 100 }, built.ctx.cwd, built.ctx.env, null, "batch");
+    const result = await dispatch(batchCtx, "batch", ["here", "get url --max-output 200"]);
+    const [code, stdout] = renderPlain({ max_output: 200, content_boundaries: false }, result, null, "batch");
+    expect(code).toBe(0);
+    expect(built.ctx.state.currentRefs.length).toBeGreaterThan(0);
+    for (const refId of built.ctx.state.currentRefs) {
+      expect(stdout).toContain(`[ref=${refId}]`);
     }
   });
 });

@@ -828,7 +828,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   let lost: BrowseError | null = null;
   type ReadEvent =
     | { kind: "forget"; targetId: string }
-    | { kind: "read"; index: number; key: string; origin: string; text: string; wrote: boolean };
+    | { kind: "read"; index: number; key: string; origin: string; text: string; wrote: boolean; deferred: boolean; direct: boolean };
   type SeenCheck = {
     index: number;
     seenRollbacks: [string, Seen | undefined, Seen | undefined][];
@@ -847,10 +847,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   const recordForget = (targetId: string) => {
     readLog.push({ kind: "forget", targetId });
   };
-  const recordRead = (key: string, origin: string, text: string) => {
+  const recordRead = (key: string, origin: string, text: string, deferred = false) => {
     if (currentReadLine < 0) return;
     sawReadEvent = true;
-    readLog.push({ kind: "read", index: currentReadLine, key, origin, text, wrote: false });
+    readLog.push({ kind: "read", index: currentReadLine, key, origin, text, wrote: false, deferred, direct: false });
   };
   const seenChecks: SeenCheck[] = [];
   const expandChecks: ExpandCheck[] = [];
@@ -1326,6 +1326,11 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       ctx.state.pendingShown.clear();
       for (const [target, entry] of staged) ctx.state.pendingShown.set(target, entry);
     }
+    if (ctx.state.snapshotWrites !== snapshotWritesBefore) {
+      const snapTarget = result?.snapshotExpand?.targetId ?? ctx.state.current;
+      if (snapTarget) lastSnapshotByTarget.set(snapTarget, index);
+      lastSnapshotLine = index;
+    }
     if (mayMutateAfter(ran, command.slice(1), lineOptions)) lastMutating = index;
     if (!commandSucceeded || (saving && !wrote)) {
       let droppedRead = false;
@@ -1343,10 +1348,14 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
         }
       }
     } else {
-      if (wrote) {
-        for (let at = logStart; at < readLog.length; at += 1) {
-          const event = readLog[at] as ReadEvent;
-          if (event.kind === "read") event.wrote = true;
+      const deliveredDelta = result?.readDelta ?? null;
+      for (let at = logStart; at < readLog.length; at += 1) {
+        const event = readLog[at] as ReadEvent;
+        if (event.kind === "read") {
+          if (wrote) event.wrote = true;
+          if (deliveredDelta !== null && deliveredDelta.readKey === event.key && deliveredDelta.origin === event.origin && deliveredDelta.content === event.text) {
+            event.direct = true;
+          }
         }
       }
       if (result && !wrote && seenBefore !== null) {
@@ -1357,11 +1366,6 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
           if (written !== prev) seenRollbacks.push([targetId, prev, written]);
         }
         if (seenRollbacks.length > 0) seenChecks.push({ index, seenRollbacks, snapshotPrefix: result.snapshotPrefix });
-      }
-      if (ctx.state.snapshotWrites !== snapshotWritesBefore) {
-        const snapTarget = result?.snapshotExpand?.targetId ?? ctx.state.current;
-        if (snapTarget) lastSnapshotByTarget.set(snapTarget, index);
-        lastSnapshotLine = index;
       }
       if (result && !wrote && result.snapshotExpand !== null) {
         expandChecks.push({
@@ -1410,61 +1414,79 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     }
   }
   const batchCap = ctx.options["full"] ? 0 : ctx.options["max_output"] === undefined || ctx.options["max_output"] === null ? OUTPUT_CAP : Number(ctx.options["max_output"]);
+  const rollbackUndelivered = () => {
+    for (let at = seenChecks.length - 1; at >= 0; at -= 1) {
+      const check = seenChecks[at] as SeenCheck;
+      for (const [targetId, prev, written] of check.seenRollbacks) restoreSeen(ctx.state, targetId, prev, written);
+    }
+    if (sawReadEvent && initialReads !== null) {
+      ctx.state.resetReads(initialReads);
+      for (const event of readLog) {
+        if (event.kind === "forget") ctx.state.forgetReads(event.targetId);
+        else if (event.wrote) ctx.state.rememberRead(event.key, event.origin, event.text);
+      }
+    }
+  };
   if (expandChecks.length > 0) {
     const reachedCap = ctx.options["full"] || ctx.options["json"] || batchCap <= 0 ? 0 : batchCap;
-    for (const item of expandChecks) {
-      if (reachedCap > 0 && reachedCap <= item.expand.ranLimit) continue;
-      if (lastSnapshotByTarget.get(item.expand.targetId) !== item.index) continue;
-      const tid = item.expand.targetId;
-      const commitAllowed =
-        lastMutating <= item.index &&
-        lastRefsByTarget.get(tid) === item.index &&
-        ctx.state.views?.get(tid) === item.viewAfter;
-      let expandMode: true | number | null = null;
-      if (commitAllowed) expandMode = true;
-      else if (lastMutating > item.index && lastRefsByTarget.get(tid) === lastMutating) {
-        const refreshedGen = lastRefsGenByTarget.get(tid);
-        if (refreshedGen !== undefined && refreshedGen > 0) expandMode = refreshedGen;
-      }
-      if (expandMode === null) continue;
-      const preserveLastSnapshot = commitAllowed && lastSnapshotLine !== item.index;
-      const preserveCurrentRefs = commitAllowed && lastRefsLine !== item.index;
-      const savedLastSnapshot = preserveLastSnapshot ? ctx.state.lastSnapshot : null;
-      const savedCurrentRefs = preserveCurrentRefs && ctx.state.currentRefs ? [...ctx.state.currentRefs] : null;
-      let expanded: Awaited<ReturnType<typeof item.expand.run>> = null;
-      try {
-        expanded = await item.expand.run(reachedCap, expandMode);
-      } catch (error) {
-        if (error instanceof ConnectionLost) {
-          lost = error;
-          break;
+    try {
+      for (const item of expandChecks) {
+        if (reachedCap > 0 && reachedCap <= item.expand.ranLimit) continue;
+        if (lastSnapshotByTarget.get(item.expand.targetId) !== item.index) continue;
+        const tid = item.expand.targetId;
+        const commitAllowed =
+          lastMutating <= item.index &&
+          lastRefsByTarget.get(tid) === item.index &&
+          ctx.state.views?.get(tid) === item.viewAfter;
+        let expandMode: true | number | null = null;
+        if (commitAllowed) expandMode = true;
+        else if (lastMutating > item.index && lastRefsByTarget.get(tid) === lastMutating) {
+          const refreshedGen = lastRefsGenByTarget.get(tid);
+          if (refreshedGen !== undefined && refreshedGen > 0) expandMode = refreshedGen;
         }
-        if (!(error instanceof BrowseError)) throw error;
-      } finally {
-        if (preserveLastSnapshot) ctx.state.lastSnapshot = savedLastSnapshot;
-        if (preserveCurrentRefs && savedCurrentRefs !== null) ctx.state.currentRefs = savedCurrentRefs;
-      }
-      if (expanded === null) continue;
-      const outcome = outcomes[item.index];
-      if (outcome && outcome.success) {
-        outcome.text = item.heals.length > 0 ? `${item.heals.join("\n")}\n${expanded.text || "✓ Done"}` : expanded.text;
-        if (expanded.data !== undefined) outcome.result = expanded.data;
-      }
-      const seenCheck = seenChecks.find((check) => check.index === item.index);
-      if (seenCheck) {
-        seenCheck.snapshotPrefix = expanded.snapshotPrefix;
-        if (expanded.seenUpdated) {
-          for (const entry of seenCheck.seenRollbacks) {
-            if (entry[0] === expanded.seenUpdated.targetId) entry[2] = expanded.seenUpdated.written as Seen | undefined;
+        if (expandMode === null) continue;
+        const preserveLastSnapshot = lastSnapshotLine !== item.index;
+        const preserveCurrentRefs = commitAllowed && lastRefsLine !== item.index;
+        const savedLastSnapshot = preserveLastSnapshot ? ctx.state.lastSnapshot : null;
+        const savedCurrentRefs = preserveCurrentRefs && ctx.state.currentRefs ? [...ctx.state.currentRefs] : null;
+        let expanded: Awaited<ReturnType<typeof item.expand.run>> = null;
+        try {
+          expanded = await item.expand.run(reachedCap, expandMode);
+        } catch (error) {
+          if (error instanceof ConnectionLost) {
+            lost = error;
+            break;
           }
+          if (!(error instanceof BrowseError)) throw error;
+        } finally {
+          if (preserveLastSnapshot) ctx.state.lastSnapshot = savedLastSnapshot;
+          if (preserveCurrentRefs && savedCurrentRefs !== null) ctx.state.currentRefs = savedCurrentRefs;
         }
-      } else if (expanded.seenUpdated) {
-        seenChecks.push({
-          index: item.index,
-          seenRollbacks: [[expanded.seenUpdated.targetId, expanded.seenUpdated.prev as Seen | undefined, expanded.seenUpdated.written as Seen | undefined]],
-          snapshotPrefix: expanded.snapshotPrefix,
-        });
+        if (expanded === null) continue;
+        const outcome = outcomes[item.index];
+        if (outcome && outcome.success) {
+          outcome.text = item.heals.length > 0 ? `${item.heals.join("\n")}\n${expanded.text || "✓ Done"}` : expanded.text;
+          if (expanded.data !== undefined) outcome.result = expanded.data;
+        }
+        const seenCheck = seenChecks.find((check) => check.index === item.index);
+        if (seenCheck) {
+          seenCheck.snapshotPrefix = expanded.snapshotPrefix;
+          if (expanded.seenUpdated) {
+            for (const entry of seenCheck.seenRollbacks) {
+              if (entry[0] === expanded.seenUpdated.targetId) entry[2] = expanded.seenUpdated.written as Seen | undefined;
+            }
+          }
+        } else if (expanded.seenUpdated) {
+          seenChecks.push({
+            index: item.index,
+            seenRollbacks: [[expanded.seenUpdated.targetId, expanded.seenUpdated.prev as Seen | undefined, expanded.seenUpdated.written as Seen | undefined]],
+            snapshotPrefix: expanded.snapshotPrefix,
+          });
+        }
       }
+    } catch (error) {
+      rollbackUndelivered();
+      throw error;
     }
   }
   compactBatchLines(outcomes, batchCap);
@@ -1504,6 +1526,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
           ctx.state.forgetReads(event.targetId);
           continue;
         }
+        if (event.deferred && !event.direct) continue;
         if (!event.wrote && visibleLen !== null) {
           const through = savePrefix + outcomeTexts.slice(0, event.index + 1).join("\n\n");
           if (sanitize(through).length > visibleLen) continue;

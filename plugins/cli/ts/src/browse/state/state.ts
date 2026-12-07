@@ -214,7 +214,7 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly snapshotsShown = new Map<string, unknown>();
   readonly readsShown = new Map<string, { origin: string; text: string }>();
   private readsShownChars = 0;
-  readonly onRead: ((key: string, origin: string, text: string) => void)[] = [];
+  readonly onRead: ((key: string, origin: string, text: string, deferred?: boolean) => void)[] = [];
 
   rememberRead(key: string, origin: string, text: string): void {
     const existing = this.readsShown.get(key);
@@ -233,11 +233,11 @@ export class State extends Refs implements temptabs.TempTabState {
         this.readsShown.delete(oldest);
       }
     }
-    for (const listener of this.onRead) listener(key, origin, text);
+    for (const listener of this.onRead) listener(key, origin, text, false);
   }
 
   noteDeferredRead(key: string, origin: string, text: string): void {
-    for (const listener of this.onRead) listener(key, origin, text);
+    for (const listener of this.onRead) listener(key, origin, text, true);
   }
 
   resetReads(snapshot: ReadonlyMap<string, { origin: string; text: string }>): void {

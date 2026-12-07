@@ -411,6 +411,7 @@ async function finish(ctx: Ctx, page: Page, plan: Plan, attempt: Attempt): Promi
           }
           const keptText = keptLines.map((line) => line.text).join("\n");
           const nextData: Record<string, unknown> = { ...data, refs: validatedRefs, snapshot: keptText, ...expandedAttempt.extra };
+          if (expandedAttempt.extra["diff"] === undefined) delete nextData["diff"];
           if (!expandedAttempt.trimmed) delete nextData["fit"];
           return {
             text: [...expandedAttempt.headers, expandedAttempt.body].filter((part) => part).join("\n"),
