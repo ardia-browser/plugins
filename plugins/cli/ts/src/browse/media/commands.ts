@@ -384,7 +384,6 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   const shots = store.lastShots;
   const hashes = store.lastShotHashes;
   const view = viewKey(page, selector, full, fmt, annotate);
-  const threshold = options["if_changed"] ? thresholdOf(options["threshold"] ?? null) : null;
   const oversizedViews = store.oversizedNativeViews;
   const navBefore = page.navigations;
   const resizesBefore = page.resizes;
@@ -400,7 +399,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
   if (cachedOversized !== undefined && !viewOversized) oversizedViews.delete(view);
   const canUseNative = !full && !annotate && !selector && !page.overrides.has("Emulation.setDeviceMetricsOverride") && !ctx.state.leases.has("emulation") && fmt === "png" && !viewOversized;
   if (canUseNative) {
-    const prevHash = threshold !== null ? hashes.get(view) : undefined;
+    const prevHash = options["if_changed"] ? hashes.get(view) : undefined;
     const native = await nativeScreenshot(ctx.state, page, {
       format: fmt as NativeScreenshotFormat,
       quality,
@@ -414,6 +413,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
       }
       data = await capturePng(page, full, clip, fmt, quality, 1, true, annotate);
     } else if (native !== null && native.unchanged) {
+      thresholdOf(options["threshold"] ?? null);
       oversizedViews.delete(view);
       if (native.bitmapHash !== null) {
         hashes.set(view, {
@@ -443,7 +443,7 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
     data = drawAnnotations(data, rows, { clientWidth: num(viewport["clientWidth"]) }, offset);
   }
   const before = shots.get(view);
-  if (threshold !== null && before !== undefined && unchanged(before, data, fmt, threshold)) {
+  if (options["if_changed"] && before !== undefined && unchanged(before, data, fmt, thresholdOf(options["threshold"] ?? null))) {
     shots.set(view, data);
     if (nativeMeta !== null) hashes.set(view, { hash: nativeMeta.hash, width: nativeMeta.width, height: nativeMeta.height });
     else hashes.delete(view);
