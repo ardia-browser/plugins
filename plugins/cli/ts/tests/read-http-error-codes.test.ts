@@ -4,12 +4,12 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { BrowseError } from "../src/browse/daemon-errors.ts";
-import { safeCode } from "../src/browse/codes.ts";
 import { decorateFailure } from "../src/browse/answer-codes.ts";
+import { safeCode } from "../src/browse/codes.ts";
+import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { answerOf } from "../src/browse/local-answer.ts";
 import { ACCEPT, fetchErrorCode, fetchUrl, run as fetchRun } from "../src/browse/read/fetch.ts";
-import { EXACT_TRUST, hopGuard, TransportError } from "../src/browse/read/netguard.ts";
+import { type HopGuard, TransportError } from "../src/browse/read/netguard.ts";
 import { TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 
 let certDir = "";
@@ -40,6 +40,15 @@ async function caught(work: Promise<unknown>): Promise<BrowseError> {
   throw new Error("expected BrowseError");
 }
 
+function rejectingGuard(error: Error): HopGuard {
+  return {
+    check: async (url) => ({ url, address: "127.0.0.1" }),
+    request: async () => {
+      throw error;
+    },
+  };
+}
+
 describe("read --http fetch failure error codes (#113)", () => {
   test("every fetch failure code is registered in browse codes and telemetry schema", () => {
     for (const code of ["cert", "tls", "dns", "refused", "reset", "timeout", "http"]) {
@@ -48,18 +57,12 @@ describe("read --http fetch failure error codes (#113)", () => {
     }
   });
 
-  test("classifies real local cert, tls, refused, reset, timeout, and http failures while keeping message text", async () => {
+  test("classifies real local cert, refused, reset, timeout, and http failures while keeping message text", async () => {
     const tlsServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       tls: selfSigned,
       fetch: () => new Response("ok"),
-    });
-    const plainServer = net.createServer((socket) => {
-      socket.once("data", () => {
-        socket.write(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]));
-        socket.end();
-      });
     });
     const resetServer = net.createServer((socket) => {
       socket.resetAndDestroy();
@@ -73,19 +76,12 @@ describe("read --http fetch failure error codes (#113)", () => {
         return new Response("missing", { status: 404 });
       },
     });
-    await new Promise<void>((resolve) => plainServer.listen(0, "127.0.0.1", resolve));
     await new Promise<void>((resolve) => resetServer.listen(0, "127.0.0.1", resolve));
-    const plainPort = (plainServer.address() as net.AddressInfo).port;
     const resetPort = (resetServer.address() as net.AddressInfo).port;
     try {
       const certErr = await caught(fetchUrl(`https://127.0.0.1:${tlsServer.port}/secret?token=1`, 5));
       expect(certErr.code).toBe("cert");
       expect(certErr.text).toContain("[SSL: CERTIFICATE_VERIFY_FAILED]");
-
-      const tlsUrl = `https://127.0.0.1:${plainPort}/`;
-      const tlsErr = await caught(fetchUrl(tlsUrl, 5, ACCEPT, "refuse", hopGuard(tlsUrl, undefined, EXACT_TRUST)));
-      expect(tlsErr.code).toBe("tls");
-      expect(tlsErr.text).toStartWith(`Couldn't fetch ${tlsUrl}: `);
 
       const refusedErr = await caught(fetchUrl("http://127.0.0.1:9/", 2));
       expect(refusedErr.code).toBe("refused");
@@ -112,18 +108,24 @@ describe("read --http fetch failure error codes (#113)", () => {
     } finally {
       tlsServer.stop(true);
       httpServer.stop(true);
-      plainServer.close();
       resetServer.close();
     }
   });
 
-  test("classifies structured DNS, cert, TLS, timeout, and wrapped cause errors without host-name false positives", () => {
+  test("classifies TLS handshake, DNS, cert, timeout, and wrapped cause errors through fetchUrl without host-name false positives", async () => {
     const withCode = (code: string, message: string) => Object.assign(new Error(message), { code });
-    expect(fetchErrorCode(withCode("ENOTFOUND", "getaddrinfo ENOTFOUND cert.invalid"))).toBe("dns");
+
+    const tlsErr = await caught(fetchUrl("https://example.test/", 5, ACCEPT, "refuse", rejectingGuard(withCode("ERR_SSL_WRONG_VERSION_NUMBER", "wrong version number"))));
+    expect(tlsErr.code).toBe("tls");
+    expect(tlsErr.text).toBe("Couldn't fetch https://example.test/: ERR_SSL_WRONG_VERSION_NUMBER: wrong version number");
+
+    const dnsErr = await caught(fetchUrl("https://cert.invalid/", 5, ACCEPT, "refuse", rejectingGuard(withCode("ENOTFOUND", "getaddrinfo ENOTFOUND cert.invalid"))));
+    expect(dnsErr.code).toBe("dns");
+    expect(dnsErr.text).toBe("Couldn't fetch https://cert.invalid/: [Errno 8] nodename nor servname provided, or not known");
+
     expect(fetchErrorCode(withCode("EAI_AGAIN", "getaddrinfo EAI_AGAIN tls.invalid"))).toBe("dns");
     expect(fetchErrorCode(withCode("CERT_HAS_EXPIRED", "certificate has expired"))).toBe("cert");
     expect(fetchErrorCode(withCode("ERR_TLS_CERT_ALTNAME_INVALID", "Hostname/IP does not match certificate"))).toBe("cert");
-    expect(fetchErrorCode(withCode("ERR_SSL_WRONG_VERSION_NUMBER", "wrong version number"))).toBe("tls");
     expect(fetchErrorCode(withCode("EPROTO", "EPROTO: The TLS handshake failed"))).toBe("tls");
     expect(fetchErrorCode(withCode("ECONNREFUSED", "connect ECONNREFUSED"))).toBe("refused");
     expect(fetchErrorCode(withCode("ECONNRESET", "read ECONNRESET"))).toBe("reset");
