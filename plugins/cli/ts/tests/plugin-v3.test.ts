@@ -1,11 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { manifestId, manifestProblems } from "../src/plugin-rules.ts";
 import { loads } from "../src/pyjson.ts";
 import type { JsonObject } from "../src/json.ts";
 
 const CLI_MANIFEST = path.resolve(import.meta.dir, "..", "..", "plugin.json");
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-plugin-v3-"));
+
+afterAll(() => {
+  fs.rmSync(DATA, { recursive: true, force: true });
+});
 
 function parse(text: string): JsonObject {
   return loads(text) as JsonObject;
@@ -16,7 +22,7 @@ describe("manifest v3 validation", () => {
     const doc = parse(fs.readFileSync(CLI_MANIFEST, "utf8"));
     expect(doc.get("manifest")).toBe(3n);
     expect(manifestId(doc)).toBe("cli");
-    expect(manifestProblems({}, doc)).toEqual([]);
+    expect(manifestProblems({ data_dir: DATA }, doc)).toEqual([]);
   });
 
   test("rejects missing capabilities.programs when contributes.programs is declared", () => {
@@ -29,7 +35,7 @@ describe("manifest v3 validation", () => {
         contributes: { programs: [{ name: "tool", path: "bin/tool" }] },
       }),
     );
-    expect(manifestProblems({}, doc)).toContain("contributes.programs needs capabilities.programs");
+    expect(manifestProblems({ data_dir: DATA }, doc)).toContain("contributes.programs needs capabilities.programs");
   });
 
   test("rejects invalid v3 ids and unknown capabilities", () => {
@@ -42,7 +48,7 @@ describe("manifest v3 validation", () => {
         capabilities: { bogus: true },
       }),
     );
-    const problems = manifestProblems({}, doc);
+    const problems = manifestProblems({ data_dir: DATA }, doc);
     expect(problems).toContain("id must be 1 to 64 lowercase letters, digits and dashes");
     expect(problems).toContain("capabilities.bogus is not a capability Ardia knows");
   });

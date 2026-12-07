@@ -24,6 +24,7 @@ export const RULES: Record<string, string> = {
   "skill-docs":
     "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
   "help-text": "the browse overview and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
+  "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
 };
 
 type Swap = { now: string; then: string };
@@ -76,8 +77,11 @@ function frozenMarker(text: string): string {
   return out;
 }
 
+const V3_LEGACY_CHECK_NOW = "  id must be 1 to 64 lowercase letters, digits and dashes\n  a plugin needs main, a dock, a slot or a contribution\n";
+const V3_LEGACY_CHECK_THEN = "  manifest 3 needs a newer Ardia (this one reads up to 2)\n";
+
 function swapped(text: string): string {
-  let out = text;
+  let out = text.includes(V3_LEGACY_CHECK_NOW) ? text.split(V3_LEGACY_CHECK_NOW).join(V3_LEGACY_CHECK_THEN) : text;
   for (const swap of frozenSwaps()) if (out.includes(swap.now)) out = out.split(swap.now).join(swap.then);
   return out;
 }

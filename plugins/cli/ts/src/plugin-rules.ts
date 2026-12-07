@@ -246,11 +246,13 @@ function currentManifest(manifest: JsonObject, known: bigint): [JsonObject | und
 }
 
 export function manifestProblems(args: Args, manifest: JsonObject): string[] {
-  if (manifest.get("manifest") === 3n) return [...new Set(v3Problems(manifest))];
   const where = files.places(args["data_dir"] as string | undefined);
-  const schema = pluginSchema(where);
-  const [doc, early] = currentManifest(manifest, manifestCeiling(schema));
+  const written = files.findSchema(where, SCHEMA).document;
+  const schema = written ?? pluginSchema(where);
+  const ceiling = written !== undefined ? manifestCeiling(written) : manifestCeiling(schema) > 3n ? manifestCeiling(schema) : 3n;
+  const [doc, early] = currentManifest(manifest, ceiling);
   if (doc === undefined) return early;
+  if (doc.get("manifest") === 3n) return [...new Set([...early, ...v3Problems(doc)])];
   const problems = [...early, ...schemaProblems(where, doc, schema)];
   if (problems.length === 0) {
     const declared = doc.get("manifest");
