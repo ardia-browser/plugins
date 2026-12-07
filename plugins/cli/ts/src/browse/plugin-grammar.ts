@@ -108,7 +108,7 @@ function answeredByTheClient(rest: readonly string[]): boolean {
   return hasHelpFlag(rest);
 }
 
-const OPEN_EXTRA_FLAGS: Readonly<Record<string, Kind>> = { "--here": "bool", "--lean": "bool", "--instant-motion": "bool" };
+const OPEN_EXTRA_FLAGS: Readonly<Record<string, Kind>> = { "--here": "bool", "--lean": "bool", "--instant-motion": "bool", "--with-snapshot": "bool" };
 
 export function pluginVerdict(rest: readonly string[]): Verdict {
   if (answeredByTheClient(rest)) return { allowed: true };
@@ -120,6 +120,7 @@ export function pluginVerdict(rest: readonly string[]): Verdict {
     const openGrammar = DAEMON_GRAMMAR.open as Grammar;
     const parsed = daemonParse(argv, { flags: { ...openGrammar.flags, ...OPEN_EXTRA_FLAGS }, aliases: openGrammar.aliases });
     if ("options" in parsed && parsed.options.get("read") === true) return { allowed: false, why: `\`${command} --read\``, nested: true };
+    if ("options" in parsed && parsed.options.get("with_snapshot") === true) return { allowed: false, why: `\`${command} --with-snapshot\``, nested: true };
   }
   const allowed = PLUGIN_FLAGS[name];
   const grammar = DAEMON_GRAMMAR[name];

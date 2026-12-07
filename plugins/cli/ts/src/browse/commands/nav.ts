@@ -25,6 +25,26 @@ function entryUrl(entry: unknown): unknown {
   return entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>)["url"] : undefined;
 }
 
+function clearMissingFrame(state: Ctx["state"], page: Page): void {
+  const chosen = state.frames.get(page.targetId);
+  if (chosen !== undefined && !page.frames.has(chosen)) state.frames.delete(page.targetId);
+}
+
+async function clearMissingFrameAfterError(
+  state: Ctx["state"],
+  page: Page,
+  before: number,
+  beforeLoader: string | null,
+  error: unknown,
+): Promise<void> {
+  if (error instanceof ConnectionLost || !state.frames.has(page.targetId)) return;
+  try {
+    await page.refreshFrames(true);
+  } catch {
+  }
+  if (page.navigations !== before || page.loader(page.mainFrame) !== beforeLoader) clearMissingFrame(state, page);
+}
+
 export async function cmdHistory(ctx: Ctx, _argv: string[]): Promise<Result> {
   const page = await ctx.state.page();
   const step = ctx.command === "back" ? -1 : 1;
@@ -43,6 +63,7 @@ export async function cmdHistory(ctx: Ctx, _argv: string[]): Promise<Result> {
     return new Result({ url: page.url }, page.url);
   }
   const before = page.navigations;
+  const beforeLoader = page.loader(page.mainFrame);
   const beforeUrl = page.url;
   try {
     await page.call(`() => { history.go(${step}); return true; }`, [], { frame: page.mainFrame });
@@ -62,10 +83,12 @@ export async function cmdHistory(ctx: Ctx, _argv: string[]): Promise<Result> {
     if (borrowed !== null && trailBefore !== null && (page.navigations !== before || page.url !== beforeUrl)) {
       noteBorrowedStep(ctx.state, borrowed, step, trailBefore);
     }
+    await clearMissingFrameAfterError(ctx.state, page, before, beforeLoader, error);
     throw error;
   }
   if (borrowed !== null && trailBefore !== null) noteBorrowedStep(ctx.state, borrowed, step, trailBefore);
   await page.refreshFrames();
+  if (page.navigations !== before || page.loader(page.mainFrame) !== beforeLoader) clearMissingFrame(ctx.state, page);
   return new Result({ url: page.url }, page.url);
 }
 
@@ -80,13 +103,29 @@ export async function cmdReload(ctx: Ctx, _argv: string[]): Promise<Result> {
   const page = await ctx.state.page();
   refuseOnBorrowed(ctx, page, "reload");
   if (page.crashed) {
-    await page.revive(ctx.timeout);
+    const before = page.navigations;
+    const beforeLoader = page.loader(page.mainFrame);
+    try {
+      await page.revive(ctx.timeout);
+    } catch (error) {
+      await clearMissingFrameAfterError(ctx.state, page, before, beforeLoader, error);
+      throw error;
+    }
+    await page.refreshFrames();
+    clearMissingFrame(ctx.state, page);
     return new Result({ url: page.url, crashed: true }, `${page.url}\n→ The page had crashed; it was reloaded`);
   }
   const before = page.navigations;
-  await page.send("Page.reload", {});
-  await waitPageEvents(page, NAV_EVENTS, () => settled(page, before), ctx.timeout, 0.05, "the reload", (m, p) => isMainNavEvent(page, m, p));
+  const beforeLoader = page.loader(page.mainFrame);
+  try {
+    await page.send("Page.reload", {});
+    await waitPageEvents(page, NAV_EVENTS, () => settled(page, before), ctx.timeout, 0.05, "the reload", (m, p) => isMainNavEvent(page, m, p));
+  } catch (error) {
+    await clearMissingFrameAfterError(ctx.state, page, before, beforeLoader, error);
+    throw error;
+  }
   await page.refreshFrames();
+  if (page.navigations !== before || page.loader(page.mainFrame) !== beforeLoader) clearMissingFrame(ctx.state, page);
   return new Result({ url: page.url }, page.url);
 }
 

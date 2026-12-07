@@ -1,8 +1,11 @@
 import { urljoin } from "../../pylib/urllib.ts";
 import { formatG } from "../../pylib/format.ts";
+import { pyLen } from "../../pylib/str.ts";
+import { redact } from "../../redact.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { OUTPUT_CAP, type ReadDelta, Result } from "../daemon/render.ts";
+import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { COMMANDS_READ_SCOPED } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { fastResult, fetchUrl, run as fetchRun } from "../read/fetch.ts";
@@ -139,7 +142,7 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
   const cap = ctx.options["full"] ? 0 : ctx.options["max_output"] === undefined || ctx.options["max_output"] === null ? OUTPUT_CAP : Number(ctx.options["max_output"]);
   const canRemember = Boolean(content && !ctx.options["out_body"] && !options["outline"] && !options["filter"] && !options["raw"]);
   const delta: ReadDelta = { readKey, origin, content, scope, readTime, emptyNote, canDelta, canRemember, cap };
-  if (ctx.options["parallel_batch"]) {
+  if (ctx.options["parallel_batch"] || ctx.options["defer_read_delta"]) {
     let shown = scope ? `${displayed}\n[scope: ${scope}]` : displayed || emptyNote;
     shown = shown ? `${shown}\n[read ${readTime}]` : shown;
     const out = new Result(
@@ -151,17 +154,20 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
     return out;
   }
   const shown = applyReadDelta(ctx.state, delta);
-  return new Result(
+  const out = new Result(
     { content, contentType: "text/html", finalUrl: page.url, source: "active-tab-html", truncated: false, url: page.url, scope: scope || null, readAt: readTime },
     shown,
     true,
   );
+  out.readDelta = delta;
+  return out;
 }
 
 export function applyReadDelta(
   state: {
     readsShown: ReadonlyMap<string, { origin: string; text: string }>;
     rememberRead(key: string, origin: string, text: string): void;
+    noteDeferredRead?(key: string, origin: string, text: string): void;
   },
   delta: ReadDelta,
 ): string {
@@ -173,8 +179,11 @@ export function applyReadDelta(
   }
   let shown = delta.scope ? `${displayed}\n[scope: ${delta.scope}]` : displayed || delta.emptyNote;
   shown = shown ? `${shown}\n[read ${delta.readTime}]` : shown;
-  const shownFits = delta.cap <= 0 || shown.length <= delta.cap;
-  if (delta.canRemember && shownFits) state.rememberRead(delta.readKey, delta.origin, delta.content);
+  const shownFits = !delta.overCap && (delta.cap <= 0 || pyLen(neutralize(redact(stripLoneSurrogates(shown)))) <= delta.cap);
+  if (delta.canRemember) {
+    if (shownFits) state.rememberRead(delta.readKey, delta.origin, delta.content);
+    else state.noteDeferredRead?.(delta.readKey, delta.origin, delta.content);
+  }
   return shown;
 }
 

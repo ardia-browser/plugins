@@ -1,5 +1,11 @@
 import { pyLen } from "../../pylib/str.ts";
+import { redact } from "../../redact.ts";
+import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { INTERACTIVE, type Node } from "./tree.ts";
+
+export function renderedLen(text: string): number {
+  return pyLen(neutralize(redact(stripLoneSurrogates(text))));
+}
 
 export type Tier = 1 | 2 | 3;
 export type BudgetRow = { text: string; level: number; tier: Tier; ref: string | null; refs?: readonly string[] | undefined; bare?: boolean | undefined; counts?: TierCounts | undefined };
@@ -49,9 +55,9 @@ function totals(rows: readonly BudgetRow[], kept?: readonly boolean[]): TierCoun
 export function fit(rows: readonly BudgetRow[], limit: number | null): Fitted {
   const all = rows.map((row) => row.text).join("\n");
   const total = totals(rows);
-  if (limit === null || pyLen(all) <= limit) return { kept: rows.map(() => true), text: all, trimmed: false, shown: total, total };
+  if (limit === null || renderedLen(all) <= limit) return { kept: rows.map(() => true), text: all, trimmed: false, shown: total, total };
   const parents = parentsOf(rows);
-  const cost = rows.map((row) => pyLen(row.text) + 1);
+  const cost = rows.map((row) => renderedLen(row.text) + 1);
   const kept = rows.map(() => false);
   let used = 0;
   const room = limit + 1;
@@ -88,7 +94,7 @@ export function shortNotice(limit: number): string {
 }
 
 export function noticeRoom(limit: number, total: TierCounts): number {
-  return pyLen(trimNotice(limit, total, total)) + 1;
+  return renderedLen(trimNotice(limit, total, total)) + 1;
 }
 
 export function fitWithNotice(rows: readonly BudgetRow[], limit: number, reserved = 0): Fitted & { notice: string | null } {
@@ -96,14 +102,17 @@ export function fitWithNotice(rows: readonly BudgetRow[], limit: number, reserve
   const room = limit - reserved;
   const whole = fit(rows, Math.max(room, 0));
   if (!whole.trimmed) return { ...whole, notice: null };
+  const short = shortNotice(limit);
+  const shortRoom = renderedLen(short) + 1;
+  const shortFitted = fit(rows, Math.max(room - shortRoom, 0));
   const full = noticeRoom(limit, whole.total);
   if (full <= room) {
     const fitted = fit(rows, room - full);
-    return { ...fitted, notice: trimNotice(limit, fitted.shown, fitted.total) };
+    if ((fitted.shown[0] > 0 || shortFitted.shown[0] === 0) && (fitted.text || !shortFitted.text)) {
+      return { ...fitted, notice: trimNotice(limit, fitted.shown, fitted.total) };
+    }
   }
-  const short = shortNotice(limit);
-  const fitted = fit(rows, Math.max(room - pyLen(short) - 1, 0));
-  return { ...fitted, notice: pyLen(short) + 1 <= room ? short : null };
+  return { ...shortFitted, notice: shortRoom <= room ? short : null };
 }
 
 export function droppedRefs(rows: readonly BudgetRow[], kept: readonly boolean[]): Set<string> {
@@ -123,7 +132,7 @@ export function fitHeaders(headers: readonly string[], limit: number | null): st
   const out: string[] = [];
   let used = 0;
   for (const header of headers) {
-    const cost = pyLen(header) + 1;
+    const cost = renderedLen(header) + 1;
     if (used + cost > limit) continue;
     out.push(header);
     used += cost;
@@ -133,5 +142,5 @@ export function fitHeaders(headers: readonly string[], limit: number | null): st
 
 export function roomAfter(headers: readonly string[], limit: number, reserve = 0): number {
   if (limit <= 0) return 0;
-  return Math.max(limit - reserve - headers.reduce((sum, header) => sum + pyLen(header) + 1, 0), 0);
+  return Math.max(limit - reserve - headers.reduce((sum, header) => sum + renderedLen(header) + 1, 0), 0);
 }

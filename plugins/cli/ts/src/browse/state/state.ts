@@ -214,6 +214,7 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly snapshotsShown = new Map<string, unknown>();
   readonly readsShown = new Map<string, { origin: string; text: string }>();
   private readsShownChars = 0;
+  readonly onRead: ((key: string, origin: string, text: string) => void)[] = [];
 
   rememberRead(key: string, origin: string, text: string): void {
     const existing = this.readsShown.get(key);
@@ -221,15 +222,30 @@ export class State extends Refs implements temptabs.TempTabState {
       this.readsShownChars -= existing.text.length;
       this.readsShown.delete(key);
     }
-    if (text.length > 200_000) return;
-    this.readsShown.set(key, { origin, text });
-    this.readsShownChars += text.length;
-    while (this.readsShown.size > 24 || this.readsShownChars > 200_000) {
-      const oldest = this.readsShown.keys().next().value;
-      if (oldest === undefined) break;
-      const entry = this.readsShown.get(oldest);
-      if (entry !== undefined) this.readsShownChars -= entry.text.length;
-      this.readsShown.delete(oldest);
+    if (text.length <= 200_000) {
+      this.readsShown.set(key, { origin, text });
+      this.readsShownChars += text.length;
+      while (this.readsShown.size > 24 || this.readsShownChars > 200_000) {
+        const oldest = this.readsShown.keys().next().value;
+        if (oldest === undefined) break;
+        const entry = this.readsShown.get(oldest);
+        if (entry !== undefined) this.readsShownChars -= entry.text.length;
+        this.readsShown.delete(oldest);
+      }
+    }
+    for (const listener of this.onRead) listener(key, origin, text);
+  }
+
+  noteDeferredRead(key: string, origin: string, text: string): void {
+    for (const listener of this.onRead) listener(key, origin, text);
+  }
+
+  resetReads(snapshot: ReadonlyMap<string, { origin: string; text: string }>): void {
+    this.readsShown.clear();
+    this.readsShownChars = 0;
+    for (const [key, entry] of snapshot) {
+      this.readsShown.set(key, entry);
+      this.readsShownChars += entry.text.length;
     }
   }
 

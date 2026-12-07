@@ -22,6 +22,24 @@ export async function cmdHere(ctx: Ctx, argv: string[]): Promise<Result> {
   const data = { ...(tab.data as Record<string, unknown>), [reading ? "read" : "snapshot"]: body.data };
   const result = new Result(data, [tab.text, body.text].filter((part) => part).join("\n"), true);
   result.notice = body.notice;
+  if (!reading && body.snapshotExpand) {
+    const baseExpand = body.snapshotExpand;
+    result.snapshotExpand = {
+      targetId: baseExpand.targetId,
+      ranLimit: baseExpand.ranLimit,
+      run: async (limit: number, mode: true | number = true) => {
+        const expanded = await baseExpand.run(limit, mode);
+        if (expanded === null) return null;
+        if (expanded.data !== undefined) data["snapshot"] = expanded.data;
+        return {
+          text: [tab.text, expanded.text].filter((part) => part).join("\n"),
+          data,
+          snapshotPrefix: null,
+          seenUpdated: expanded.seenUpdated,
+        };
+      },
+    };
+  }
   return result;
 }
 
