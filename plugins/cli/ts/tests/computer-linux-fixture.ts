@@ -104,10 +104,10 @@ const socket = process.argv[2];
 const env = {};
 for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK", "XDG_RUNTIME_DIR"]) if (process.env[key] !== undefined) env[key] = process.env[key];
 if (process.env.FAKE_SERVE_WRONG_ENV) env.WAYLAND_DISPLAY = process.env.FAKE_SERVE_WRONG_ENV;
+process.on("SIGTERM", () => { try { fs.unlinkSync(socket); } catch {} process.exit(0); });
 try { fs.unlinkSync(socket); } catch {}
 fs.writeFileSync(socket + ".who", JSON.stringify({ pid: process.pid, env }));
 net.createServer((connection) => connection.end()).listen(socket);
-process.on("SIGTERM", () => { try { fs.unlinkSync(socket); } catch {} process.exit(0); });
 `;
 
 export function fakeDriver(serveJs: string): string {

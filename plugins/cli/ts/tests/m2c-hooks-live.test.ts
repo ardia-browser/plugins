@@ -205,7 +205,7 @@ function alive(pid: number): boolean {
   }
 }
 
-const IGNORES_TERM = (pidFile: string) => `(trap '' TERM; exec >/dev/null 2>&1 </dev/null; echo $$ > ${pidFile}.self; exec sleep 30) & echo $! > ${pidFile}; wait`;
+const IGNORES_TERM = (pidFile: string) => `(trap '' TERM; exec >/dev/null 2>&1 </dev/null; printf '%s\n' "$$" > ${pidFile}.tmp && mv ${pidFile}.tmp ${pidFile}.self; exec sleep 30) & echo $! > ${pidFile}; wait`;
 
 test("a timed-out hook's descendant that ignores SIGTERM and closed its output is killed at the end of the grace", async () => {
   const dir = folder();
@@ -227,7 +227,7 @@ test("stopping the runner kills a TERM-ignoring descendant once the grace is ove
   const pidFile = path.join(dir, "pid");
   const runner = new HookRunner(hook({ name: "stubborn", on: ["tab.opened"], run: ["/bin/sh", "-c", IGNORES_TERM(pidFile)], timeout: 60 }), memoryLog(), true);
   runner.offer(value({ event: "tab.opened" }) as JsonObject);
-  await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "");
+  await until(() => fs.existsSync(`${pidFile}.self`) && fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "");
   const descendant = Number(fs.readFileSync(pidFile, "utf8"));
   const started = performance.now();
   await runner.stop(0.3);
