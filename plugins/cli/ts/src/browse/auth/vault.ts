@@ -401,9 +401,14 @@ export type LoginActions = {
   click: (page: Page, element: Element, humanize: boolean) => Promise<void>;
   pressEnter: (page: Page, frame: string, humanize: boolean) => Promise<void>;
 };
-async function typeInto(page: Page, element: Element, frame: string, text: string, humanize: boolean, guard: Guard, beforeUp: Guard = guard): Promise<void> {
+export async function typeInto(page: Page, element: Element, frame: string, text: string, humanize: boolean, guard: Guard, beforeUp: Guard = guard): Promise<void> {
   const facts = await page.call("(el) => ardiaBrowse.info(el)", [element], { frame });
-  await focusField(page, element, facts !== null && typeof facts === "object" ? (facts as Record<string, unknown>) : {}, humanize);
+  const factsObj = facts !== null && typeof facts === "object" ? (facts as Record<string, unknown>) : {};
+  await focusField(page, element, factsObj, humanize);
+  if (!(await focusedFrameOrigin(page, frame)).focus) {
+    await loginHooks.actions.click(page, element, humanize);
+  }
+  await guard();
   await clearField(page, element, humanize);
   const input = inputOf(page);
   const keyboard = input.keyboard(element, null);
@@ -569,32 +574,38 @@ export async function login(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     await page.refreshFrames();
     const frame = passwordElement.frame;
-    const expected = [page.loader(page.mainFrame), page.loader(frame)];
-    const frameOrigin = originOfFrame(page, frame);
     const topOrigin = originOfFrame(page, page.mainFrame);
-    if (!origins.has(frameOrigin ?? "") || !origins.has(topOrigin ?? "")) {
-      throw new BrowseError(
-        `Refusing to type ${name}'s credentials: the page is ${topOrigin || "unknown"}` +
-          `${frame === page.mainFrame ? "" : ` with the field in ${frameOrigin ?? "None"}`}, not ${[...origins].sort().join(", ")}`,
-      );
-    }
+    const checkAllowedFrame = (targetFrame: string): void => {
+      const targetOrigin = originOfFrame(page, targetFrame);
+      if (!origins.has(targetOrigin ?? "") || !origins.has(topOrigin ?? "")) {
+        throw new BrowseError(
+          `Refusing to type ${name}'s credentials: the page is ${topOrigin || "unknown"}` +
+            `${targetFrame === page.mainFrame ? "" : ` with the field in ${targetOrigin ?? "None"}`}, not ${[...origins].sort().join(", ")}`,
+        );
+      }
+    };
+    checkAllowedFrame(frame);
+    if (usernameElement !== null) checkAllowedFrame(usernameElement.frame);
     const navigations = page.navigations;
-    const makeGuard =
-      (element: Element): Guard =>
-      async () => {
+    const mainLoader = page.loader(page.mainFrame);
+    const makeGuard = (element: Element): Guard => {
+      const elFrame = element.frame;
+      const elLoader = page.loader(elFrame);
+      return async () => {
         await page.refreshFrames();
-        if (page.navigations !== navigations || page.loader(page.mainFrame) !== expected[0] || page.loader(frame) !== expected[1] || !origins.has(originOfFrame(page, frame) ?? "")) {
+        if (page.navigations !== navigations || page.loader(page.mainFrame) !== mainLoader || page.loader(elFrame) !== elLoader || !origins.has(originOfFrame(page, elFrame) ?? "")) {
           throw new BrowseError(`Stopped typing ${name}'s credentials: the page navigated or the frame changed`);
         }
-        const focused = await page.call("(el) => document.activeElement === el || el.contains(document.activeElement)", [element], { frame });
+        const focused = await page.call("(el) => document.activeElement === el || el.contains(document.activeElement)", [element], { frame: elFrame });
         if (!focused) throw new BrowseError(`Stopped typing ${name}'s credentials: focus left the field`);
-        await checkFocusedOrigin(page, frame, origins, name);
-        if (frame !== page.mainFrame && !(await frameOwnerFocused(page, frame))) {
+        await checkFocusedOrigin(page, elFrame, origins, name);
+        if (elFrame !== page.mainFrame && !(await frameOwnerFocused(page, elFrame))) {
           throw new BrowseError(`Stopped typing ${name}'s credentials: focus left the field's frame`);
         }
       };
+    };
     try {
-      if (usernameElement !== null) await actions.typeInto(page, usernameElement, frame, String(meta["username"]), humanize, makeGuard(usernameElement));
+      if (usernameElement !== null) await actions.typeInto(page, usernameElement, usernameElement.frame, String(meta["username"]), humanize, makeGuard(usernameElement));
       await actions.typeInto(page, passwordElement, frame, password as string, humanize, makeGuard(passwordElement));
     } finally {
       password = null;
