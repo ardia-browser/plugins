@@ -196,9 +196,13 @@ export function canonicalLink(url: string): string {
 
 export function distinctLinks(raw: readonly string[]): string[] {
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const given of raw) {
     const url = canonicalLink(given);
-    if (!out.includes(url)) out.push(url);
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
   }
   return out;
 }
@@ -225,6 +229,7 @@ export function wantedUrls(options: Options, positional: readonly string[], stdi
   const urls = positional.filter((url) => url !== "-");
   if (readsStdin(options, positional)) urls.push(...urlLines(stdin));
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const given of urls) {
     let url = given;
     if (relative(url)) {
@@ -232,7 +237,10 @@ export function wantedUrls(options: Options, positional: readonly string[], stdi
       url = urljoin(base, url);
     }
     url = normalizeUrl(url);
-    if (!out.includes(url)) out.push(url);
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
   }
   return out;
 }
@@ -493,7 +501,9 @@ export async function collectLinksFrom(
   await temptabs.sweep(state);
   const opened: string[] = [];
   const links: string[] = [];
+  const seenLinks = new Set<string>();
   const picked: string[] = [];
+  const seenPicked = new Set<string>();
   const sources: string[] = [];
   const failures: ListingFailure[] = [];
   const skipped = new Set(listings.map(sameUrlKey));
@@ -519,7 +529,7 @@ export async function collectLinksFrom(
         page ??= await openReader(ctx, opened, lean, listingDeadline);
         reader = page;
         const navBudget = lean ? Math.max(0.05, listingDeadline - monotonic()) : timeout;
-        found = await readers.linksIn(reader, listing, pattern, navBudget, (now, landed) => keep(now, landed).some((url) => !picked.includes(url)), lean);
+        found = await readers.linksIn(reader, listing, pattern, navBudget, (now, landed) => keep(now, landed).some((url) => !seenPicked.has(url)), lean);
       } catch (error) {
         if (!quiet(error) || error instanceof ConnectionLost || (error instanceof OutcomeUnknown && page !== null && state.targetInfos.has(page.targetId))) throw error;
         failures.push(listingFailure(listing, error as BrowseError));
@@ -531,9 +541,15 @@ export async function collectLinksFrom(
       const provenance = linkSource(reader, reader.mainFrame as string, landed);
       skipped.add(sameUrlKey(landed));
       sources.push(landed);
-      for (const url of found) if (!links.includes(url)) links.push(url);
+      for (const url of found) {
+        if (!seenLinks.has(url)) {
+          seenLinks.add(url);
+          links.push(url);
+        }
+      }
       for (const url of keep(found, landed)) {
-        if (!picked.includes(url)) {
+        if (!seenPicked.has(url)) {
+          seenPicked.add(url);
           picked.push(url);
           originsOut?.set(url, provenance);
         }
@@ -590,7 +606,9 @@ export async function collectLinksOverHttp(
   originsOut?: Map<string, LinkSource>,
 ): Promise<[string, string[], string[], ListingFailure[]]> {
   const links: string[] = [];
+  const seenLinks = new Set<string>();
   const picked: string[] = [];
+  const seenPicked = new Set<string>();
   const sources: string[] = [];
   const failures: ListingFailure[] = [];
   const skipped = new Set(listings.map(sameUrlKey));
@@ -606,9 +624,15 @@ export async function collectLinksOverHttp(
     const here = sameUrlKey(got.landed);
     skipped.add(here);
     sources.push(got.landed);
-    for (const url of got.found) if (!links.includes(url)) links.push(url);
+    for (const url of got.found) {
+      if (!seenLinks.has(url)) {
+        seenLinks.add(url);
+        links.push(url);
+      }
+    }
     for (const url of pickLinks(got.found, pattern, got.landed)) {
-      if (skipped.has(sameUrlKey(url)) || sameUrlKey(url) === here || picked.includes(url)) continue;
+      if (skipped.has(sameUrlKey(url)) || sameUrlKey(url) === here || seenPicked.has(url)) continue;
+      seenPicked.add(url);
       picked.push(url);
       originsOut?.set(url, got.source);
     }
