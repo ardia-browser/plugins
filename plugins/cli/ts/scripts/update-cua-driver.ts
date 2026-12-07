@@ -580,19 +580,27 @@ function commitPlannedWrites(
   writes: readonly PlannedFileWrite[],
   writeFile: (path: string, content: string) => void = (path, content) => writeFileSync(path, content),
 ): void {
-  const written: PlannedFileWrite[] = [];
+  const attempted: PlannedFileWrite[] = [];
   try {
     for (const item of writes) {
+      attempted.push(item);
       writeFile(item.path, item.next);
-      written.push(item);
     }
   } catch (error) {
-    for (let i = written.length - 1; i >= 0; i -= 1) {
-      const item = written[i] as PlannedFileWrite;
+    const rollbackErrors: string[] = [];
+    for (let i = attempted.length - 1; i >= 0; i -= 1) {
+      const item = attempted[i] as PlannedFileWrite;
       try {
         writeFileSync(item.path, item.original);
-      } catch {
+      } catch (rollbackError) {
+        rollbackErrors.push(
+          `${item.relPath}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+        );
       }
+    }
+    if (rollbackErrors.length > 0) {
+      const primary = error instanceof Error ? error.message : String(error);
+      throw new Error(`${primary} (rollback failed: ${rollbackErrors.join("; ")})`);
     }
     throw error;
   }

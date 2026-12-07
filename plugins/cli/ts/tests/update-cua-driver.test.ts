@@ -378,7 +378,10 @@ describe("update-cua-driver applyUpdate round-trip", () => {
           {
             writeFile: (filePath, content) => {
               writeCount += 1;
-              if (writeCount === 2) throw new Error("simulated write failure");
+              if (writeCount === 2) {
+                fs.writeFileSync(filePath, "partial-corrupted-write");
+                throw new Error("simulated write failure");
+              }
               fs.writeFileSync(filePath, content);
             },
           },
