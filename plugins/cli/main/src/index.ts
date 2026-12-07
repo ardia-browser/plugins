@@ -1,6 +1,13 @@
-import { definePlugin } from "@ardia/plugin-sdk";
-import { CommandLineStatus } from "./status";
+export {
+  EXAMPLE,
+  PROGRAM,
+  canRetry,
+  isLinked,
+  readStatus,
+  retryLink,
+  statusMarkdown,
+  statusMetadata,
+  type DetailMetadata,
+} from "./status.ts";
 
-void definePlugin({
-  views: { status: CommandLineStatus },
-});
+export function activate(): void {}

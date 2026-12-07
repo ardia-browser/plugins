@@ -1,0 +1,49 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { manifestId, manifestProblems } from "../src/plugin-rules.ts";
+import { loads } from "../src/pyjson.ts";
+import type { JsonObject } from "../src/json.ts";
+
+const CLI_MANIFEST = path.resolve(import.meta.dir, "..", "..", "plugin.json");
+
+function parse(text: string): JsonObject {
+  return loads(text) as JsonObject;
+}
+
+describe("manifest v3 validation", () => {
+  test("plugins/cli/plugin.json passes manifest v3 checks", () => {
+    const doc = parse(fs.readFileSync(CLI_MANIFEST, "utf8"));
+    expect(doc.get("manifest")).toBe(3n);
+    expect(manifestId(doc)).toBe("cli");
+    expect(manifestProblems({}, doc)).toEqual([]);
+  });
+
+  test("rejects missing capabilities.programs when contributes.programs is declared", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "tool",
+        name: "Tool",
+        main: "dist/main.js",
+        contributes: { programs: [{ name: "tool", path: "bin/tool" }] },
+      }),
+    );
+    expect(manifestProblems({}, doc)).toContain("contributes.programs needs capabilities.programs");
+  });
+
+  test("rejects invalid v3 ids and unknown capabilities", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "Bad_ID",
+        name: "Bad",
+        main: "dist/main.js",
+        capabilities: { bogus: true },
+      }),
+    );
+    const problems = manifestProblems({}, doc);
+    expect(problems).toContain("id must be 1 to 64 lowercase letters, digits and dashes");
+    expect(problems).toContain("capabilities.bogus is not a capability Ardia knows");
+  });
+});

@@ -1,46 +1,16 @@
 {
-  "$schema": "https://raw.githubusercontent.com/ardia-browser/ardia/main/docs/plugin.schema.json",
-  "manifest": 2,
-  "name": "cli",
-  "title": "Command Line",
+  "manifest": 3,
+  "id": "cli",
+  "name": "Command Line",
   "description": "Drive Ardia from your terminal or an agent.",
   "version": "0.7.0",
-  "requires": "0.2.48",
-  "icon": "terminal.fill",
-  "keywords": [
-    "command line",
-    "terminal",
-    "shell",
-    "agent",
-    "automation",
-    "cli",
-    "scripting",
-    "PATH",
-    "ardia command",
-    "coding agent"
-  ],
-  "alwaysOn": true,
   "official": true,
+  "alwaysOn": true,
   "main": "dist/main.js",
-  "permissions": {
-    "control": true
+  "capabilities": {
+    "programs": true
   },
   "contributes": {
-    "commands": [
-      {
-        "name": "show-status",
-        "title": "Command Line: Show Status",
-        "icon": "terminal",
-        "view": "status",
-        "keywords": [
-          "ardia",
-          "PATH",
-          "terminal",
-          "link",
-          "install"
-        ]
-      }
-    ],
     "programs": [
       {
         "name": "ardia",

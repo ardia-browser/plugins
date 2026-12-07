@@ -22,7 +22,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 version=${ARDIA_PLUGIN_VERSION:-$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$here/plugin.json" | head -n 1)}
 
-build_manifest_v2_main() {
+build_main() {
   dest=$1
   [ -d "$here/main" ] || return 0
   (cd "$here/main" && npm ci --ignore-scripts --no-audit --no-fund --silent && npm run --silent build)
@@ -77,7 +77,7 @@ rm -rf "$dest"
 mv "$work/ardia-cli-$version" "$dest"
 rmdir "$dest/.leases"
 sed "s/^\( *\"version\": *\)\"[^\"]*\"/\1\"$version\"/" "$here/plugin.json" | grep -v '"\$schema"' >"$dest/plugin.json"
-build_manifest_v2_main "$dest"
+build_main "$dest"
 if [ -n "${ARDIA_SIGN_CMD:-}" ]; then
   rm -f "$tarball" "$tarball.sha256" "$out/$packed" "$out/$packed.sha256"
 fi

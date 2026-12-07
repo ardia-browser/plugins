@@ -8,6 +8,7 @@ import { codePoints } from "./pystr.ts";
 import { isDict, isList, isNumber, isStr, less, pyEqual, pyStr } from "./pyvalue.ts";
 import { formatPath, validate } from "./schema-check.ts";
 import { v2Defaults, v2Problems } from "./plugin-v2.ts";
+import { isV3Id, v3Problems } from "./plugin-v3.ts";
 import shippedSchema from "../assets/plugin.schema.json" with { type: "text" };
 
 export const MANIFEST = "plugin.json";
@@ -19,6 +20,18 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 
 export function isPluginName(name: string): boolean {
   return NAME.test(name);
+}
+
+export function isPluginId(name: string): boolean {
+  return NAME.test(name) || isV3Id(name);
+}
+
+export function manifestId(manifest: JsonObject): Value | undefined {
+  return manifest.get("manifest") === 3n ? manifest.get("id") : manifest.get("name");
+}
+
+export function manifestTitle(manifest: JsonObject): Value | undefined {
+  return manifest.get("manifest") === 3n ? manifest.get("name") : manifest.get("title");
 }
 
 function dictOr(value: Value | undefined): JsonObject {
@@ -233,6 +246,7 @@ function currentManifest(manifest: JsonObject, known: bigint): [JsonObject | und
 }
 
 export function manifestProblems(args: Args, manifest: JsonObject): string[] {
+  if (manifest.get("manifest") === 3n) return [...new Set(v3Problems(manifest))];
   const where = files.places(args["data_dir"] as string | undefined);
   const schema = pluginSchema(where);
   const [doc, early] = currentManifest(manifest, manifestCeiling(schema));
