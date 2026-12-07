@@ -11,7 +11,7 @@ import { computerMain } from "../src/computer/cli.ts";
 import { daemonMatches, daemonTiming, daemonTools, serviceAnswers } from "../src/computer/daemon.ts";
 import { COMPUTER_ERROR_CODES, COMPUTER_ROUTES } from "../src/computer/codes.ts";
 import { agentDisplayEnv, agentDisplayUnit, chooseRoute, decodeSystemdValue, desktopEnv, detectRoute, displayTiming, gnomeVersionOf, linuxTools, onPath, parseAgentEnv, parseEnvironment, readAgentEnv, lifecycleLockPath, readRoute, routeFor, saveRoute, sessionOf, sizeOf, swayConfig, takeLifecycleLock, withUserBus } from "../src/computer/linux.ts";
-import { keepsSkillFile as keepsCuaSkill, skillFs, skillHost, skillPack } from "../src/cua-skill.ts";
+import { CACHED_SHA256, keepsSkillFile as keepsCuaSkill, skillFs, skillHost, skillPack } from "../src/cua-skill.ts";
 import { cleanEvent, TELEMETRY_ERROR_CODES } from "../src/telemetry-schema.ts";
 import { type Value } from "../src/json.ts";
 import {
@@ -656,17 +656,10 @@ test("Linux keeps cua's LINUX.md and drops the macOS and Windows docs; macOS kee
 
 function skillsTarball(root: string): Buffer {
   const blobs = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "parity", "blobs.json"), "utf8")) as Record<string, { text?: string; base64?: string }>;
-  const digests: Record<string, string> = {
-    "BROWSER.md": "9d3507f67eab30b1758bbdfc08675c1e59b60a5aeab0393edf001ad620472b9d", "EMBEDDING.md": "2e601a02b0a6a6f09ebb7366299fb59be609216f42443d4be97ccbb9ff3470a0",
-    "LINUX.md": "6a8d161bf6557abb5ad6dbf0da6929bc089d163ce9e17517584303ef68177bf6", "MACOS.md": "4c2e03b67e4a458b9dc37c098ec17427b0078523170c40a5eb7ea4ee79db94aa",
-    "README.md": "ac61b12f47f6578741b50ebc38bd472e32a06490a2f486578a2aa49cb5e35ec6", "RECORDING.md": "2eee60dc1b0f93bfa6fb55a9b5dc1545af0b39f6f4d41f253f16e59894dfaf54",
-    "RUNTIME.md": "8468827630a48ed991a6ba1aefa4c93dfb1da78ccda88f5ee399b91d5efa7b3c", "SKILL.md": "b9369573324f92855e96f50814d9d5dccb01098ca91942362ac184a717c1227d",
-    "VISUAL.md": "46e4bc53ba678f7922f4b809d7515405ca1b19a8aaf52df1d9ae59893ef7be6b", "WORKFLOW.md": "bc9eecd15371d9e793fd39e2b06dd01cdf88551ecc0ef106f24059008500afe7",
-  };
   const top = `cua-driver-rs-v${VERSION}-skills`;
   const folder = path.join(root, "skills-tree", top);
   fs.mkdirSync(folder, { recursive: true });
-  for (const [name, digest] of Object.entries(digests)) {
+  for (const [name, digest] of Object.entries(CACHED_SHA256)) {
     const blob = blobs[digest];
     const bytes = blob?.base64 !== undefined ? Buffer.from(blob.base64, "base64") : blob?.text !== undefined ? Buffer.from(blob.text, "utf8") : undefined;
     if (bytes === undefined || sha(bytes) !== digest) throw new Error(`no blob for ${name}`);
