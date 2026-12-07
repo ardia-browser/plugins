@@ -499,21 +499,29 @@ describe("tabs.screenshot CLI integration", () => {
     }
   });
 
-  test("jpeg and webp stay on CDP and webp remembers its mime type", async () => {
-    const sock = await startControlSocket((method) => {
+  test("jpeg uses native tabs.screenshot with quality and ifHashMatches while webp and quality 0 stay on CDP", async () => {
+    const hashA = "c".repeat(64);
+    const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9]);
+    let corrupt = false;
+    const sock = await startControlSocket((method, params) => {
       if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      if (method === "tabs.screenshot") {
+        if (corrupt) return { result: { tab: "tab-1", data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64"), format: "jpeg", bitmapHash: hashA, width: 3, height: 2 } };
+        if (params["ifHashMatches"] === hashA) return { result: { tab: "tab-1", unchanged: true, format: "jpeg", bitmapHash: hashA, width: 3, height: 2 } };
+        return { result: { tab: "tab-1", data: tinyJpeg.toString("base64"), format: "jpeg", bitmapHash: hashA, width: 3, height: 2 } };
+      }
       return { error: { code: "unknown_method", message: "unknown" } };
     });
     const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-fmt-")));
     try {
       const { state, page, cdpCalls } = makeFakePage(sock.dir);
       const fakeWebp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x0c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
-      const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+      const cdpJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
       page.send = (async (method: string, params?: unknown) => {
         cdpCalls.push({ method, params });
         if (method === "Page.captureScreenshot") {
           const fmt = (params as Record<string, unknown>)?.["format"];
-          return { data: (fmt === "webp" ? fakeWebp : fakeJpeg).toString("base64") };
+          return { data: (fmt === "webp" ? fakeWebp : cdpJpeg).toString("base64") };
         }
         return {};
       }) as Page["send"];
@@ -521,11 +529,38 @@ describe("tabs.screenshot CLI integration", () => {
       const webpOut = path.join(outDir, "shot.webp");
       await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [webpOut]);
       expect(shotBytesOf(state, webpOut)?.mimeType).toBe("image/webp");
-
-      const jpgOut = path.join(outDir, "shot.jpg");
-      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [jpgOut]);
-      expect(shotBytesOf(state, jpgOut)?.mimeType).toBe("image/jpeg");
       expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(0);
+
+      const jpg1 = path.join(outDir, "shot1.jpg");
+      await cmdScreenshot(new Ctx(state, { screenshot_quality: 50 }, outDir, {}, null, "screenshot"), [jpg1]);
+      expect(shotBytesOf(state, jpg1)?.mimeType).toBe("image/jpeg");
+      expect(fs.readFileSync(jpg1).equals(tinyJpeg)).toBe(true);
+      const nativeCalls1 = sock.calls.filter((call) => call.method === "tabs.screenshot");
+      expect(nativeCalls1).toHaveLength(1);
+      expect(nativeCalls1[0]?.params).toEqual({ tab: "tab-1", format: "jpeg", quality: 50 });
+
+      const jpg2 = path.join(outDir, "shot2.jpg");
+      const unchangedRes = await cmdScreenshot(new Ctx(state, { screenshot_quality: 50 }, outDir, {}, null, "screenshot"), [jpg2, "--if-changed"]);
+      expect((unchangedRes.data as { unchanged?: boolean }).unchanged).toBe(true);
+      expect(fs.existsSync(jpg2)).toBe(false);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")[1]?.params["ifHashMatches"]).toBe(hashA);
+
+      const jpgDiffQuality = path.join(outDir, "shot3.jpg");
+      await cmdScreenshot(new Ctx(state, { screenshot_quality: 90 }, outDir, {}, null, "screenshot"), [jpgDiffQuality, "--if-changed"]);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")[2]?.params["ifHashMatches"]).toBeUndefined();
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")[2]?.params["quality"]).toBe(90);
+
+      const beforeCdp = cdpCalls.filter((call) => call.method === "Page.captureScreenshot").length;
+      const beforeNative = sock.calls.filter((call) => call.method === "tabs.screenshot").length;
+      await cmdScreenshot(new Ctx(state, { screenshot_quality: "0" }, outDir, {}, null, "screenshot"), [path.join(outDir, "q0.jpg")]);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(beforeNative);
+      expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot")).toHaveLength(beforeCdp + 1);
+
+      corrupt = true;
+      const fallbackOut = path.join(outDir, "fallback.jpg");
+      await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [fallbackOut]);
+      expect(fs.readFileSync(fallbackOut).equals(cdpJpeg)).toBe(true);
+      expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot")).toHaveLength(beforeCdp + 2);
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
       await sock.close();
