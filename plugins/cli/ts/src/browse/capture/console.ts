@@ -168,12 +168,25 @@ function mappedFrame(page: Page, frame: ErrorDetail["stack"][number], maps: Read
 async function uncaught(ctx: Ctx, page: Page, errors: readonly unknown[]): Promise<{ lines: string[]; rows: Record<string, unknown>[] }> {
   const lines: string[] = [];
   const rows: Record<string, unknown>[] = [];
-  const chainSource = errors.length > 0 ? await chainFunction(ctx) : { source: CHAIN_FUNCTION, args: [CAUSES_KEPT] };
+  if (errors.length === 0) return { lines, rows };
+  const chainSource = await chainFunction(ctx);
+  const prepared: { error: unknown; row: Record<string, unknown>; detail: ErrorDetail | undefined; chain: ChainLink[]; urls: Set<string> }[] = [];
+  const allUrls = new Set<string>();
   for (const error of errors) {
     const row = record(error);
     const detail = (error as Record<symbol, ErrorDetail | undefined>)[ERROR_DETAIL];
     const chain = await chainOf(page, detail, chainSource);
-    const maps = await inlineMapsOf(ctx, page, stackUrls(detail, chain));
+    const urls = stackUrls(detail, chain);
+    for (const url of urls) allUrls.add(url);
+    prepared.push({ error, row, detail, chain, urls });
+  }
+  const allMaps = allUrls.size > 0 ? await inlineMapsOf(ctx, page, allUrls) : new Map<string, string>();
+  for (const { error, row, detail, chain, urls } of prepared) {
+    const maps = new Map<string, string>();
+    for (const url of urls) {
+      const mapUrl = allMaps.get(url);
+      if (mapUrl !== undefined) maps.set(url, mapUrl);
+    }
     const asked: Record<string, unknown> = { error: chain.length > 0 ? chain : { exceptionDetails: detail?.details ?? { text: row["text"] } } };
     if (maps.size > 0) asked["sourceMaps"] = Object.fromEntries(maps);
     const fromArdia = await askArdia(ctx, STACK_METHOD, asked, 10).catch(() => null);
