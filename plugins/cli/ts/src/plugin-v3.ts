@@ -1,9 +1,36 @@
+import { LIMITS, NAME, UNSAFE_TEXT, VERSION } from "./app-manifest/pluginChecks.ts";
 import type { JsonObject, Value } from "./json.ts";
 import { isDict, isList } from "./pyvalue.ts";
 
 const ID_V3 = /^[a-z0-9][a-z0-9-]{0,63}$/u;
-const PROGRAM_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 const ENTRY_EXTS = new Set(["ts", "tsx", "js", "jsx", "mjs"]);
+const KNOWN_TOP = new Set([
+  "$schema",
+  "manifest",
+  "id",
+  "name",
+  "version",
+  "description",
+  "official",
+  "alwaysOn",
+  "main",
+  "capabilities",
+  "contributes",
+  "telemetry",
+]);
+const KNOWN_TELEMETRY = new Set(["title", "items"]);
+const KNOWN_CONTRIBUTES = new Set([
+  "docks",
+  "slots",
+  "shortcuts",
+  "commands",
+  "extensions",
+  "scripts",
+  "styles",
+  "themes",
+  "programs",
+]);
+const KNOWN_PROGRAM = new Set(["name", "path", "claim", "example", "afterUpdate"]);
 const KNOWN_CAPS = new Set([
   "process",
   "fs",
@@ -47,10 +74,17 @@ const BOOL_CAPS = new Set([
 ]);
 
 const DETAIL_CAPS = new Set(["process", "fs", "net", "scripts"]);
-const DISALLOWED_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 function hasControl(text: string): boolean {
-  return DISALLOWED_TEXT.test(text);
+  return UNSAFE_TEXT.test(text);
+}
+
+function unknownKeys(doc: JsonObject, known: ReadonlySet<string>, where: string, problems: string[]): void {
+  for (const key of doc.keys()) {
+    if (!known.has(key)) {
+      problems.push(`${where ? `${where}.${key}` : key} isn't a key of ${where || "a manifest v3 plugin"}`);
+    }
+  }
 }
 
 function checkDetailList(key: string, value: Value, allowBoolOrNull: boolean, problems: string[]): void {
@@ -63,8 +97,8 @@ function checkDetailList(key: string, value: Value, allowBoolOrNull: boolean, pr
     );
     return;
   }
-  if (value.length > 32) {
-    problems.push(`capabilities.${key} lists at most 32 items`);
+  if (value.length > LIMITS.allowedHosts) {
+    problems.push(`capabilities.${key} lists at most ${LIMITS.allowedHosts} items`);
     return;
   }
   if (value.some((item) => !cleanText(item, 256) || !item)) {
@@ -96,6 +130,7 @@ export function isV3Id(value: string): boolean {
 
 export function v3Problems(doc: JsonObject): string[] {
   const problems: string[] = [];
+  unknownKeys(doc, KNOWN_TOP, "", problems);
   const id = doc.get("id");
   if (!cleanText(id, 64) || !id || !isV3Id(id)) {
     problems.push("id must be 1 to 64 lowercase letters, digits and dashes");
@@ -105,8 +140,8 @@ export function v3Problems(doc: JsonObject): string[] {
     problems.push("name must be 1 to 80 bytes with no control characters");
   }
   const version = doc.get("version");
-  if (version !== undefined && !cleanText(version, 32)) {
-    problems.push("version must be at most 32 bytes with no control characters");
+  if (version !== undefined && (typeof version !== "string" || !VERSION.test(version))) {
+    problems.push("version must be MAJOR.MINOR.PATCH (optional -prerelease)");
   }
   const description = doc.get("description");
   if (description !== undefined && !cleanText(description, 300)) {
@@ -127,15 +162,18 @@ export function v3Problems(doc: JsonObject): string[] {
     if (!isDict(telemetry)) {
       problems.push("telemetry must be an object");
     } else {
+      unknownKeys(telemetry, KNOWN_TELEMETRY, "telemetry", problems);
       const title = telemetry.get("title");
       const items = telemetry.get("items");
-      if (!cleanText(title, 120) || !title) problems.push("telemetry.title must be 1 to 120 bytes");
-      if (!isList(items) || items.length === 0 || items.length > 16) {
-        problems.push("telemetry.items must list 1 to 16 disclosures");
+      if (!cleanText(title, LIMITS.example) || !title) {
+        problems.push(`telemetry.title must be 1 to ${LIMITS.example} bytes`);
+      }
+      if (!isList(items) || items.length === 0 || items.length > LIMITS.telemetryItems) {
+        problems.push(`telemetry.items must list 1 to ${LIMITS.telemetryItems} disclosures`);
       } else {
         items.forEach((item, index) => {
-          if (!cleanText(item, 800) || !item) {
-            problems.push(`telemetry.items[${index}] must be 1 to 800 bytes`);
+          if (!cleanText(item, LIMITS.telemetryItem) || !item) {
+            problems.push(`telemetry.items[${index}] must be 1 to ${LIMITS.telemetryItem} bytes`);
           }
         });
       }
@@ -172,27 +210,30 @@ export function v3Problems(doc: JsonObject): string[] {
     if (!isDict(contributes)) {
       problems.push("contributes must be an object");
     } else {
+      unknownKeys(contributes, KNOWN_CONTRIBUTES, "contributes", problems);
       for (const key of ["docks", "slots", "extensions", "scripts", "styles", "themes"]) {
         const list = contributes.get(key);
         if (isList(list) && list.length > 0) hasContribution = true;
       }
       const programs = contributes.get("programs");
       if (programs !== undefined) {
-        if (!isList(programs) || programs.length > 4) {
-          problems.push("contributes.programs must list at most 4 programs");
+        if (!isList(programs) || programs.length > LIMITS.programs) {
+          problems.push(`contributes.programs must list at most ${LIMITS.programs} programs`);
         } else {
           if (programs.length > 0) {
             hasContribution = true;
             hasPrograms = true;
           }
+          const [maxSteps, maxArgs] = LIMITS.afterUpdate;
           programs.forEach((entry, index) => {
             const at = `contributes.programs[${index}]`;
             if (!isDict(entry)) {
               problems.push(`${at} must be an object`);
               return;
             }
+            unknownKeys(entry, KNOWN_PROGRAM, at, problems);
             const progName = entry.get("name");
-            if (typeof progName !== "string" || !PROGRAM_NAME.test(progName)) {
+            if (typeof progName !== "string" || !NAME.test(progName)) {
               problems.push(`${at}.name must be a valid program name`);
             }
             if (!validRelative(entry.get("path"))) {
@@ -203,22 +244,28 @@ export function v3Problems(doc: JsonObject): string[] {
               problems.push(`${at}.claim must be true or false`);
             }
             const example = entry.get("example");
-            if (example !== undefined && (!cleanText(example, 120) || !example)) {
-              problems.push(`${at}.example must be 1 to 120 bytes`);
+            if (example !== undefined && (!cleanText(example, LIMITS.example) || !example)) {
+              problems.push(`${at}.example must be 1 to ${LIMITS.example} bytes`);
             }
             const afterUpdate = entry.get("afterUpdate");
             if (afterUpdate !== undefined) {
-              if (!isList(afterUpdate) || afterUpdate.length > 4) {
-                problems.push(`${at}.afterUpdate lists at most 4 commands`);
+              if (!isList(afterUpdate) || afterUpdate.length > maxSteps) {
+                problems.push(`${at}.afterUpdate lists at most ${maxSteps} commands`);
               } else {
                 afterUpdate.forEach((step, stepIndex) => {
                   if (
                     !isList(step) ||
                     step.length === 0 ||
-                    step.length > 8 ||
-                    step.some((arg) => typeof arg !== "string" || !arg || Buffer.byteLength(arg, "utf8") > 1024 || arg.includes("\0"))
+                    step.length > maxArgs ||
+                    step.some(
+                      (arg) =>
+                        typeof arg !== "string" ||
+                        !arg ||
+                        Buffer.byteLength(arg, "utf8") > LIMITS.argBytes ||
+                        arg.includes("\0"),
+                    )
                   ) {
-                    problems.push(`${at}.afterUpdate[${stepIndex}] must list 1 to 8 non-empty arguments`);
+                    problems.push(`${at}.afterUpdate[${stepIndex}] must list 1 to ${maxArgs} non-empty arguments`);
                   }
                 });
               }

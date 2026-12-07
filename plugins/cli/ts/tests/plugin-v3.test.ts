@@ -70,4 +70,31 @@ describe("manifest v3 validation", () => {
     expect(problems).toContain("capabilities.net must be true, false or a list of what it uses");
     expect(problems).toContain("capabilities.webview must be a list of origins or patterns");
   });
+
+  test("rejects unknown top-level or nested keys and malformed versions", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "tool",
+        name: "Tool",
+        version: "not-semver",
+        main: "dist/main.js",
+        permissions: { secrets: true },
+        process: { run: ["/bin/sh"] },
+        capabilities: { programs: true },
+        contributes: {
+          bogus: [],
+          programs: [{ name: "tool", path: "bin/tool", extra: true }],
+        },
+        telemetry: { title: "Usage", items: ["Count"], extra: 1 },
+      }),
+    );
+    const problems = manifestProblems({ data_dir: DATA }, doc);
+    expect(problems).toContain("permissions isn't a key of a manifest v3 plugin");
+    expect(problems).toContain("process isn't a key of a manifest v3 plugin");
+    expect(problems).toContain("version must be MAJOR.MINOR.PATCH (optional -prerelease)");
+    expect(problems).toContain("contributes.bogus isn't a key of contributes");
+    expect(problems).toContain("contributes.programs[0].extra isn't a key of contributes.programs[0]");
+    expect(problems).toContain("telemetry.extra isn't a key of telemetry");
+  });
 });
