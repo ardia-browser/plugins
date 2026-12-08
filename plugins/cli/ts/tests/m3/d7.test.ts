@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runRequest } from "../../src/notes-files.ts";
-import { call, credential, pluginEnv, resolveSpec, runTool, saveRegistry } from "../../src/browse/auth/providers.ts";
+import { call, credential, pluginEnv, resolveSpec, runTool, saveRegistry, tools as providerTools } from "../../src/browse/auth/providers.ts";
 import { commandLine, quote, readSecret, security, storeSecret, tools } from "../../src/browse/auth/vault.ts";
 import { buildParams, ParamsError, pyLoads, strictJson } from "../../src/browse/cdp/params.ts";
 import { BrowseError } from "../../src/browse/daemon-errors.ts";
@@ -181,15 +181,19 @@ describe("credential providers", () => {
 
   test("a GitHub ref resolves through git ls-remote to a full commit", async () => {
     const dir = tempDir();
-    stub(dir, "git", `[ "$1" = ls-remote ] && [ "$2" = https://github.com/own/repo ] && [ "$3" = main ] && printf '%s\\tref\\n' 0123456789abcdef0123456789abcdef01234567`);
-    const before = process.env["PATH"];
-    process.env["PATH"] = `${dir}:${before}`;
+    const fakeGit = stub(dir, "git", `[ "$1" = ls-remote ] && [ "$2" = https://github.com/own/repo ] && [ "$3" = main ] && printf '%s\\tref\\n' 0123456789abcdef0123456789abcdef01234567`);
+    const saved = providerTools.git;
+    providerTools.git = fakeGit;
     try {
       expect(await resolveSpec("own/repo#main")).toEqual(["github:own/repo#0123456789abcdef0123456789abcdef01234567", "repo", "0123456789abcdef0123456789abcdef01234567"]);
       await expect(resolveSpec("own/other")).rejects.toThrow("git ls-remote https://github.com/own/other failed");
     } finally {
-      process.env["PATH"] = before;
+      providerTools.git = saved;
     }
+  });
+
+  test("resolveSpec uses the trusted /usr/bin/git path rather than a shadowed git on PATH", () => {
+    if (fs.existsSync("/usr/bin/git")) expect(providerTools.git).toBe("/usr/bin/git");
   });
 });
 

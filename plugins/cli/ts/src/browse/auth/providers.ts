@@ -11,6 +11,8 @@ import { run, RunTimedOut, SpawnFailed } from "./run.ts";
 import { originOf } from "./origin.ts";
 
 export const PROTOCOL = "agent-browser.plugin.v1";
+const TRUSTED_GIT = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
+export const tools = { git: TRUSTED_GIT.find((candidate) => fs.existsSync(candidate)) ?? "/usr/bin/git" };
 export const REGISTRY = "registry.json";
 export const RUN_TIMEOUT = 60;
 export const MAX_REPLY = 1024 * 1024;
@@ -81,7 +83,7 @@ export async function resolveSpec(ref: string): Promise<[string, string, string]
   const github = GITHUB.exec(ref);
   if (github && !ref.startsWith("@")) {
     const [, owner, repo, branch] = github as unknown as [string, string, string, string | undefined];
-    const out = await runTool(["git", "ls-remote", `https://github.com/${owner}/${repo}`, branch || "HEAD"], 60);
+    const out = await runTool([tools.git, "ls-remote", `https://github.com/${owner}/${repo}`, branch || "HEAD"], 60);
     const line = out.split(/\r\n|\r|\n/u).find((row) => row.trim()) ?? "";
     const sha = line ? (line.trim().split(/\s+/u)[0] ?? "") : "";
     if (!SHA.test(sha)) throw new BrowseError(`Couldn't resolve ${ref} to a commit`);
