@@ -224,6 +224,16 @@ describe(`requests (${label} daemon)`, () => {
 });
 }
 
+async function waitUntilBusy(data: string, key: string): Promise<void> {
+  const deadline = performance.now() + 5_000;
+  while (performance.now() < deadline) {
+    const reply = await ask(data, key, ["wait", "1"], {}, { beside_if_busy: true }).catch(() => null);
+    if (reply?.["code"] === "session_busy") return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("daemon never became busy");
+}
+
 describe("lifetime", () => {
   for (const [label, choose] of [["ts", tsChoice]] as const) {
   test(`${label} daemon: SIGTERM during a request lets it finish within the settle time, then cleans up`, async () => {
@@ -231,7 +241,7 @@ describe("lifetime", () => {
     const { key, pid } = await start(found.data, "term", choose());
     pids.push(pid);
     const pending = ask(found.data, key, ["wait", "1000"]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitUntilBusy(found.data, key);
     process.kill(pid, "SIGTERM");
     expect((await pending)["exit"]).toBe(0);
     expect(await until(() => !alive(pid), 10_000)).toBe(true);
@@ -244,7 +254,7 @@ describe("lifetime", () => {
     const { key, pid } = await start(found.data, "intr", choose());
     pids.push(pid);
     const pending = raw(socketFile(found.data, key), `${JSON.stringify({ argv: ["wait", "60000"], options: {} })}\n`, { timeoutMs: 30_000 });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitUntilBusy(found.data, key);
     const sent = performance.now();
     process.kill(pid, "SIGINT");
     expect(await pending).toEqual({ text: "", closed: true });
@@ -261,10 +271,18 @@ describe("lifetime", () => {
     const { key, pid } = await start(found.data, "closing");
     pids.push(pid);
     const pending = ask(found.data, key, ["wait", "1500"]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitUntilBusy(found.data, key);
     process.kill(pid, "SIGHUP");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const refused = await ask(found.data, key, ["session"]).catch(() => null);
+    let refused: Record<string, unknown> | null = null;
+    const closeDeadline = performance.now() + 1_000;
+    while (performance.now() < closeDeadline) {
+      const reply = await ask(found.data, key, ["session"]).catch(() => null);
+      if (reply === null || reply["code"] === "session_closing") {
+        refused = reply;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     if (refused !== null) expect(refused).toMatchObject({ exit: 1, code: "session_closing" });
     expect((await pending)["exit"]).toBe(0);
     expect(await until(() => !alive(pid), 10_000)).toBe(true);

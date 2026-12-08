@@ -9,14 +9,23 @@ afterEach(cleanup);
 describe("Wave 25: precise settledSuggestions wakeup", () => {
   test("wakes reliably right after SUGGESTION_SETTLE without early-wake extra polls across repeated runs", async () => {
     for (let round = 0; round < 10; round += 1) {
-      let changedAt = 0;
+      let virtualSec = 10;
+      const sleeps: number[] = [];
+      const clock = {
+        now: () => virtualSec,
+        sleep: async (seconds: number) => {
+          sleeps.push(seconds);
+          virtualSec += seconds;
+        },
+      };
+      const changedAt = virtualSec * 1000 - (SUGGESTION_SETTLE * 1000 - 25);
       let polls = 0;
       const { ctx } = rig((method, params) => {
         if (method === "Runtime.callFunctionOn") {
           const fn = String(params["functionDeclaration"] ?? "");
           if (fn.includes("suggestionState")) {
             polls += 1;
-            return { result: { value: { busy: false, changed: changedAt, since: changedAt - 10, now: 10_000 + performance.now() } } };
+            return { result: { value: { busy: false, changed: changedAt, since: changedAt - 10, now: virtualSec * 1000 } } };
           }
           if (fn.includes("suggestions(")) return { result: { type: "object", objectId: "OBJ-OPTS" } };
           return { result: { value: [{ text: "Books" }] } };
@@ -27,27 +36,34 @@ describe("Wave 25: precise settledSuggestions wakeup", () => {
       });
       const page = await ctx.state.page();
       const el = new Element(page.mainFrame ?? "MAIN", "OBJ-COMBO", 55, "combobox");
-      changedAt = 10_000 + performance.now() - (SUGGESTION_SETTLE * 1000 - 25);
 
-      const t0 = performance.now();
-      const [, , fresh] = await settledSuggestions(page, el, 1.0, "Books");
-      const elapsed = performance.now() - t0;
+      const [, , fresh] = await settledSuggestions(page, el, 1.0, "Books", clock);
       expect(fresh).toBe(true);
       expect(polls).toBe(2);
-      expect(elapsed).toBeLessThan(85);
+      expect(sleeps).toHaveLength(1);
+      expect(sleeps[0]).toBeCloseTo(0.028, 6);
       cleanup();
     }
   });
 
   test("keeps 100 ms polling while busy even near settle boundary and clamps sleep to the remaining deadline", async () => {
+    let virtualSec = 10;
+    const sleeps: number[] = [];
     const pollTimes: number[] = [];
-    let changedAt = 0;
+    const clock = {
+      now: () => virtualSec,
+      sleep: async (seconds: number) => {
+        sleeps.push(seconds);
+        virtualSec += seconds;
+      },
+    };
+    const changedAt = virtualSec * 1000 - (SUGGESTION_SETTLE * 1000 - 25);
     const { ctx } = rig((method, params) => {
       if (method === "Runtime.callFunctionOn") {
         const fn = String(params["functionDeclaration"] ?? "");
         if (fn.includes("suggestionState")) {
-          pollTimes.push(performance.now());
-          return { result: { value: { busy: true, changed: changedAt, since: changedAt - 10, now: 10_000 + performance.now() } } };
+          pollTimes.push(virtualSec * 1000);
+          return { result: { value: { busy: true, changed: changedAt, since: changedAt - 10, now: virtualSec * 1000 } } };
         }
         if (fn.includes("suggestions(")) return { result: { type: "object", objectId: "OBJ-OPTS" } };
         return { result: { value: [] } };
@@ -57,16 +73,14 @@ describe("Wave 25: precise settledSuggestions wakeup", () => {
     });
     const page = await ctx.state.page();
     const el = new Element(page.mainFrame ?? "MAIN", "OBJ-COMBO", 56, "combobox");
-    changedAt = 10_000 + performance.now() - (SUGGESTION_SETTLE * 1000 - 25);
 
-    const t0 = performance.now();
-    const [, , fresh] = await settledSuggestions(page, el, 0.14, "Books");
-    const elapsed = performance.now() - t0;
+    const [, , fresh] = await settledSuggestions(page, el, 0.14, "Books", clock);
     expect(fresh).toBe(false);
-    expect(pollTimes.length).toBeGreaterThanOrEqual(2);
-    expect(pollTimes.length).toBeLessThanOrEqual(4);
-    expect((pollTimes[1] as number) - (pollTimes[0] as number)).toBeGreaterThanOrEqual(85);
-    expect(elapsed).toBeGreaterThanOrEqual(130);
-    expect(elapsed).toBeLessThan(180);
+    expect(pollTimes).toHaveLength(3);
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps[0]).toBeCloseTo(0.1, 6);
+    expect(sleeps[1]).toBeCloseTo(0.04, 6);
+    expect((pollTimes[1] as number) - (pollTimes[0] as number)).toBeCloseTo(100, 6);
+    expect((pollTimes[2] as number) - (pollTimes[0] as number)).toBeCloseTo(140, 6);
   });
 });

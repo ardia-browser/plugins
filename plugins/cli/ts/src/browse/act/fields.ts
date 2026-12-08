@@ -1114,8 +1114,16 @@ export function quiet(watch: Watch): boolean {
   return !watch.busy && (watch.now - Math.max(watch.changed, watch.since)) / 1000 >= SUGGESTION_SETTLE;
 }
 
-export async function settledSuggestions(page: Page, element: Element, timeout: number, value: string | null = null): Promise<[Element[], Item[], boolean]> {
-  const deadline = monotonic() + timeout;
+export type SuggestionClock = { now: () => number; sleep: (seconds: number) => Promise<void> };
+
+export async function settledSuggestions(
+  page: Page,
+  element: Element,
+  timeout: number,
+  value: string | null = null,
+  clock: SuggestionClock = { now: monotonic, sleep },
+): Promise<[Element[], Item[], boolean]> {
+  const deadline = clock.now() + timeout;
   for (;;) {
     const watch = asRecord(await page.call("(el) => ardiaBrowse.suggestionState(el)", [element], { frame: element.frame, read: true })) as unknown as Watch;
     if (suggestionsReady(watch)) return [...(await suggestionsNow(page, element)), true];
@@ -1123,7 +1131,7 @@ export async function settledSuggestions(page: Page, element: Element, timeout: 
       const [options, items] = await suggestionsNow(page, element);
       if (exactPick(value, items) !== null) return [options, items, false];
     }
-    const left = deadline - monotonic();
+    const left = deadline - clock.now();
     if (left <= 0) return [...(await suggestionsNow(page, element)), false];
     let step = 0.1;
     if (!watch.busy) {
@@ -1134,7 +1142,7 @@ export async function settledSuggestions(page: Page, element: Element, timeout: 
         if (remaining > 0) step = Math.min(0.1, Math.max(remaining + 0.003, 0.015));
       }
     }
-    await sleep(Math.min(step, left));
+    await clock.sleep(Math.min(step, left));
   }
 }
 
