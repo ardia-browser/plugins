@@ -1,11 +1,10 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
-import { dataRoot } from "../control.ts";
+import { socketFile } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
 import { osErrorText, strerrorOr } from "../pyerr.ts";
-import { SOCKET_FILE } from "../protocol.ts";
 import { pySplitlines, pyStrip } from "../pystrings.ts";
 import { routedCaller } from "../routed.ts";
 import { connectStream } from "../stream.ts";
@@ -244,10 +243,6 @@ export async function hooksUninstall(io: CommandIo, dataDir: string | undefined,
   });
 }
 
-function socketFor(dataDir: string | undefined): string {
-  return join(dataRoot(dataDir), SOCKET_FILE);
-}
-
 type Stoppable = { stop(): Promise<void> };
 
 async function runUntilSignal(service: Stoppable, main: (stopped: () => boolean) => Promise<void>): Promise<number> {
@@ -278,9 +273,10 @@ export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOp
   const logFile = logOption === "-" ? null : logOption ? purePath(expandUser(logOption)) : logPath(paths);
   const log = new Log(logFile);
   const path = hooksFile(dataDir);
-  const socket = socketFor(dataDir);
+  const socket = socketFile(dataDir);
   const caller = routedCaller();
-  const service = new Service(socket, log, true, (where) => connectStream(where, caller), undefined, undefined, join(socket.slice(0, socket.lastIndexOf("/")) || "/", LAUNCH_STATE));
+  // Looked up again at every connection attempt: the service starts at login, before Ardia has made its socket.
+  const service = new Service(socket, log, true, () => connectStream(socketFile(dataDir), caller), undefined, undefined, join(socket.slice(0, socket.lastIndexOf("/")) || "/", LAUNCH_STATE));
   try {
     return await runUntilSignal(service, async (stopped) => {
       log.write(`ardia hooks run: watching ${path}`);
@@ -322,7 +318,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = routedCaller();
-  const service = new Service(socketFor(args.dataDir), new Log(), false, (where) => connectStream(where, caller));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, () => connectStream(socketFile(args.dataDir), caller));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

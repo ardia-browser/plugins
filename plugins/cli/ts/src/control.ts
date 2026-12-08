@@ -7,6 +7,7 @@ import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, str
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { strOf, truthy, Unsupported } from "./py.ts";
 import { routedCaller } from "./routed.ts";
+import { appSocket, chooseSocket, webuiDataDir } from "./socket-folder.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'
@@ -63,15 +64,22 @@ function marked(error: unknown, sent: boolean): unknown {
 
 export function installedDataDir(linux: boolean = LINUX): string {
   if (!linux) return join(home(), "Library", "Application Support", "com.ardia.browser");
-  const configHome = envSet("ARDIA_CONFIG_HOME");
-  if (configHome !== undefined) return join(purePath(configHome), "ardia");
-  const xdg = envSet("XDG_CONFIG_HOME");
-  return join(xdg !== undefined ? purePath(xdg) : join(home(), ".config"), "ardia");
+  return webuiDataDir();
 }
 
 export function dataRoot(dataDir: string | undefined): string {
   const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
   return root === undefined ? installedDataDir() : purePath(expandUser(root));
+}
+
+export function socketCandidates(root: string): [string, ...string[]] {
+  const beside = join(root, SOCKET_FILE);
+  const app = appSocket(root);
+  return app === undefined ? [beside] : [app, beside];
+}
+
+export function socketFile(dataDir: string | undefined): string {
+  return chooseSocket(socketCandidates(dataRoot(dataDir)));
 }
 
 export function missingSocketDetail(path: string): string {
@@ -279,7 +287,7 @@ export class Session {
 }
 
 export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>): Promise<T> {
-  const path = join(dataRoot(dataDir), SOCKET_FILE);
+  const path = socketFile(dataDir);
   checkSocket(path);
   const socket = await connectSocket(path, CONNECT_TIMEOUT);
   const name = baseName(path);

@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "bun:test";
+import "./libc-loaded.ts";
+import { announcePath } from "../src/browse/daemon/announce.ts";
+import { call, ControlFailure, type Failure } from "../src/control.ts";
+import { LINUX } from "../src/paths.ts";
+import { FakeArdia } from "./fake-ardia.ts";
+
+const linuxTest = LINUX ? test : test.skip;
+const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "lsf-")));
+process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
+let counter = 0;
+
+const VARIABLES = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ARDIA_CONFIG_HOME", "ARDIA_DATA_DIR"] as const;
+type Env = Partial<Record<(typeof VARIABLES)[number], string>>;
+
+async function withEnv<T>(values: Env, work: () => Promise<T> | T): Promise<T> {
+  const saved = VARIABLES.map((name) => [name, process.env[name]] as const);
+  for (const name of VARIABLES) {
+    const value = values[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  try {
+    return await work();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+function home(): string {
+  counter += 1;
+  const dir = path.join(scratch, `h${counter}`);
+  fs.mkdirSync(dir);
+  return dir;
+}
+
+async function serve(folder: string, label: string): Promise<FakeArdia> {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const server = new FakeArdia(path.join(folder, "ArdiaControl.sock"));
+  server.replies.set("windows", () => [{ id: label }]);
+  return server.start();
+}
+
+function text(failure: Failure): string {
+  return "message" in failure && failure.message !== undefined ? failure.message : failure.kind;
+}
+
+async function windows(dataDir?: string): Promise<string[]> {
+  try {
+    const listed = await call(dataDir, "windows", undefined);
+    return (listed as Map<string, string>[]).map((window) => window.get("id") as string);
+  } catch (error) {
+    throw new Error(error instanceof ControlFailure ? text(error.failure) : String(error));
+  }
+}
+
+linuxTest("the Linux app keeps its socket in ~/.local/share/ardia-gpui, and the ardia command answers there", async () => {
+  const root = home();
+  const server = await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(), ["gpui"]);
+    });
+    assert.equal(server.of("hello").length, 1);
+    assert.equal(server.of("windows").length, 1);
+  } finally {
+    await server.stop();
+  }
+});
+
+linuxTest("XDG_DATA_HOME moves the app's folder, and an empty one counts as unset", async () => {
+  const root = home();
+  const moved = await serve(path.join(root, "data", "ardia-gpui"), "xdg");
+  const usual = await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui");
+  try {
+    await withEnv({ HOME: root, XDG_DATA_HOME: path.join(root, "data") }, async () => {
+      assert.deepEqual(await windows(), ["xdg"]);
+    });
+    await withEnv({ HOME: root, XDG_DATA_HOME: "" }, async () => {
+      assert.deepEqual(await windows(), ["gpui"]);
+    });
+  } finally {
+    await moved.stop();
+    await usual.stop();
+  }
+});
+
+linuxTest("an Ardia that still keeps its socket in the old ~/.config/ardia folder keeps answering", async () => {
+  const root = home();
+  const server = await serve(path.join(root, ".config", "ardia"), "webui");
+  const elsewhere = await serve(path.join(root, "config-home", "ardia"), "config-home");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(), ["webui"]);
+    });
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: path.join(root, "config-home") }, async () => {
+      assert.deepEqual(await windows(), ["config-home"]);
+    });
+    await withEnv({ HOME: root, ARDIA_CONFIG_HOME: path.join(root, "config-home") }, async () => {
+      assert.deepEqual(await windows(), ["config-home"]);
+    });
+  } finally {
+    await server.stop();
+    await elsewhere.stop();
+  }
+});
+
+linuxTest("with a socket in both folders, the app's own folder wins", async () => {
+  const root = home();
+  const old = await serve(path.join(root, ".config", "ardia"), "webui");
+  const current = await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(), ["gpui"]);
+    });
+    assert.equal(old.connections, 0);
+  } finally {
+    await old.stop();
+    await current.stop();
+  }
+});
+
+linuxTest("a folder named with --data-dir or ARDIA_DATA_DIR is the only one looked in", async () => {
+  const root = home();
+  const app = await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui");
+  const named = path.join(root, "scratch");
+  fs.mkdirSync(named, { mode: 0o700 });
+  try {
+    await withEnv({ HOME: root }, async () => {
+      await assert.rejects(windows(named), (error: Error) => error.message.endsWith(`(no ArdiaControl.sock in ${named})`));
+    });
+    await withEnv({ HOME: root, ARDIA_DATA_DIR: named }, async () => {
+      await assert.rejects(windows(), (error: Error) => error.message.endsWith(`(no ArdiaControl.sock in ${named})`));
+    });
+    const scratchServer = await serve(named, "named");
+    try {
+      await withEnv({ HOME: root, ARDIA_DATA_DIR: named }, async () => {
+        assert.deepEqual(await windows(), ["named"]);
+      });
+    } finally {
+      await scratchServer.stop();
+    }
+    assert.equal(app.connections, 0);
+  } finally {
+    await app.stop();
+  }
+});
+
+linuxTest("with no socket anywhere, the line names the folder of the Ardia that was installed", async () => {
+  const modern = home();
+  fs.mkdirSync(path.join(modern, ".local", "share", "ardia-gpui"), { recursive: true, mode: 0o700 });
+  await withEnv({ HOME: modern }, async () => {
+    await assert.rejects(windows(), (error: Error) => error.message.endsWith(`(no ArdiaControl.sock in ${path.join(modern, ".local", "share", "ardia-gpui")})`));
+  });
+  const old = home();
+  fs.mkdirSync(path.join(old, ".config", "ardia"), { recursive: true, mode: 0o700 });
+  await withEnv({ HOME: old }, async () => {
+    await assert.rejects(windows(), (error: Error) => error.message.endsWith(`(no ArdiaControl.sock in ${path.join(old, ".config", "ardia")})`));
+  });
+  const fresh = home();
+  await withEnv({ HOME: fresh }, async () => {
+    await assert.rejects(windows(), (error: Error) => error.message.includes(`no ArdiaControl.sock in ${path.join(fresh, ".local", "share", "ardia-gpui")}`));
+  });
+});
+
+linuxTest("browse announces itself to the app's socket, not to one beside the control file it read in ~/.config/ardia", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const current = path.join(root, ".local", "share", "ardia-gpui");
+  const file = path.join(old, "ArdiaControl.json");
+  await withEnv({ HOME: root }, async () => {
+    fs.mkdirSync(old, { recursive: true, mode: 0o700 });
+    assert.equal(announcePath(file, true), path.join(old, "ArdiaControl.sock"));
+    const server = await serve(current, "gpui");
+    try {
+      assert.equal(announcePath(file, true), path.join(current, "ArdiaControl.sock"));
+      const scratchFile = path.join(root, "scratch", "ArdiaControl.json");
+      assert.equal(announcePath(scratchFile, true), path.join(root, "scratch", "ArdiaControl.sock"));
+    } finally {
+      await server.stop();
+    }
+  });
+  assert.equal(announcePath("/Users/me/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json", false), "/Users/me/Library/Application Support/com.ardia.browser/ArdiaControl.sock");
+});

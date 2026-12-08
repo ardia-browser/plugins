@@ -2308,8 +2308,14 @@ Ardia).
    `~/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json`.
    On Linux the browser is Chromium itself and its user data dir is the data dir, so it's `<data dir>/ArdiaControl.json`
    and the installed app's is `${XDG_CONFIG_HOME:-~/.config}/ardia/ArdiaControl.json` (`$ARDIA_CONFIG_HOME/ardia` when
-   that's set, as the engine does). The control socket is `<data dir>/ArdiaControl.sock` on both, checked with
+   that's set, as the engine does). The control socket is `<data dir>/ArdiaControl.sock`, checked with
    `LOCAL_PEERCRED` on macOS and `SO_PEERCRED` on Linux; its path may be 103 bytes on macOS and 107 on Linux.
+   Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
+   in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
+   profile and `ArdiaControl.json` stay in the folder above. The CLI looks for the socket in `ardia-gpui` first and then
+   beside the control file, for an Ardia that still binds it there, and uses the first that holds a socket; with none, the
+   first whose folder exists, so the line names the folder of the Ardia that is installed. A folder named with
+   `--data-dir` or `$ARDIA_DATA_DIR` is the only one looked in. `ardia browse` announces itself to the same socket.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
@@ -3818,7 +3824,9 @@ the `js/*` recordings:
 The same CLI, with these differences:
 
 - Paths: data dir `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia` (the engine's Chromium user data dir,
-  holding `ArdiaControl.json`, `ArdiaControl.sock` and the `Default`/`Profile N` folders), config folder
+  holding `ArdiaControl.json` and the `Default`/`Profile N` folders, and `ArdiaControl.sock` for an Ardia that still
+  binds it there; the current app binds it in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`, which the CLI tries first,
+  see How it finds Ardia), config folder
   `<data dir>/config` (`${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config` by default, which the app
   reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well, CLI home
   `${XDG_DATA_HOME:-~/.local/share}/ardia/cli`, bin dir `~/.local/bin`, hooks log
