@@ -36,12 +36,16 @@ function errnoError(code: string): NodeJS.ErrnoException {
 
 function rootOwnedPid(): number | undefined {
   const listing = execFileSync("ps", ["-axo", "pid=,uid="], { encoding: "utf8", timeout: 20_000 });
+  let fallback: number | undefined;
   for (const line of listing.split("\n")) {
     const [pid, owner] = line.trim().split(/\s+/).map(Number);
-    if (pid !== undefined && pid > 1 && owner === 0) return pid;
+    if (pid === 1 && owner === 0) return 1;
+    if (fallback === undefined && pid !== undefined && pid > 1 && owner === 0) fallback = pid;
   }
-  return undefined;
+  return fallback;
 }
+
+const ROOT_PID = process.getuid?.() === 0 ? undefined : rootOwnedPid();
 
 function writeControl(root: string, pid: number): string {
   const file = controlFilePath(root);
@@ -147,8 +151,8 @@ test("a control file whose pid answers EPERM resolves only when its own process 
   }
 });
 
-test("a real root-owned pid answers EPERM", { skip: process.getuid?.() === 0 || rootOwnedPid() === undefined }, () => {
-  assert.equal(pidState(rootOwnedPid() as number), "unsignalable");
+test("a real root-owned pid answers EPERM", { skip: ROOT_PID === undefined }, () => {
+  assert.equal(pidState(ROOT_PID as number), "unsignalable");
 });
 
 test("a missing control socket names the folder, and why Ardia would refuse to open it there", () => {
