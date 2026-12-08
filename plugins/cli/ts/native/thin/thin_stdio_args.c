@@ -211,6 +211,7 @@ const char *stdio_unsupported_reason(const StdioArgv *a, bool has_stdin) {
   size_t second_len = 0;
   bool is_diff = stdio_str_eq(a, 0, "diff");
   bool is_fill = stdio_str_eq(a, 0, "fill");
+  bool is_native_out = stdio_str_eq(a, 0, "screenshot") || stdio_str_eq(a, 0, "shot") || stdio_str_eq(a, 0, "perf");
   for (size_t i = 1; i < a->count; i++) {
     if (stdio_str_eq(a, i, "--")) break;
     if (is_fill && pos_count == 0
@@ -233,7 +234,12 @@ const char *stdio_unsupported_reason(const StdioArgv *a, bool has_stdin) {
       pos_count++;
       continue;
     }
-    if (stdio_str_eq(a, i, "--out") || stdio_str_starts(a, i, "--out=") || (!is_diff && stdio_str_eq(a, i, "-o"))) {
+    if (stdio_str_eq(a, i, "--out") || stdio_str_starts(a, i, "--out=")) {
+      if (!is_native_out) return "--out is not supported in stdio mode";
+      if (stdio_str_eq(a, i, "--out") && i + 1 < a->count) i++;
+      continue;
+    }
+    if (!is_diff && stdio_str_eq(a, i, "-o")) {
       return "--out is not supported in stdio mode";
     }
     if (stdio_is_value_flag(a, i)) {

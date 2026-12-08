@@ -12,7 +12,7 @@ import { inlineCode, MAX_SCRIPT_SOURCE } from "./local.ts";
 import { opaqueSlot } from "./opaque.ts";
 import { agentEnv } from "./request.ts";
 import { openPersistentSession, type PersistentSession } from "./serve.ts";
-import { DEFAULT_TIMEOUT_MS, VALUE_FLAGS } from "./tables.ts";
+import { ALIASES, DEFAULT_TIMEOUT_MS, VALUE_FLAGS } from "./tables.ts";
 import type { Value } from "../json.ts";
 import { answerDeadline } from "./deadline.ts";
 import { formatG, mutatingCommand, outcomeUnknown, stalled } from "./errors.ts";
@@ -326,8 +326,11 @@ class ChunkLineReader {
   }
 }
 
+const NATIVE_OUT_COMMANDS = new Set(["screenshot", "perf"]);
+
 export function unsupportedReason(argv: readonly string[], hasStdin: boolean): string | null {
   const head = argv[0] ?? "";
+  const canonical = ALIASES[head] ?? head;
   if (UNSUPPORTED_COMMANDS.has(head)) return `${head} is not supported in stdio mode`;
   if ((head === "close" || head === "quit" || head === "exit") && argv.slice(1).includes("--all")) return "close --all is not supported in stdio mode";
   const positionals: string[] = [];
@@ -343,7 +346,12 @@ export function unsupportedReason(argv: readonly string[], hasStdin: boolean): s
       positionals.push(arg);
       continue;
     }
-    if (arg === "--out" || arg.startsWith("--out=") || (arg === "-o" && head !== "diff")) return "--out is not supported in stdio mode";
+    if (arg === "--out" || arg.startsWith("--out=")) {
+      if (!NATIVE_OUT_COMMANDS.has(canonical)) return "--out is not supported in stdio mode";
+      if (arg === "--out" && i + 1 < argv.length) i += 1;
+      continue;
+    }
+    if (arg === "-o" && head !== "diff") return "--out is not supported in stdio mode";
     if (VALUE_FLAGS.includes(arg) || arg === "--tab") {
       if (i + 1 < argv.length) i += 1;
       continue;

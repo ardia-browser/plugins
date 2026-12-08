@@ -113,7 +113,13 @@ describe("Wave 18: stdio and thin client hardening", () => {
     expect(unsupportedReason(["type", "@e1", "-o"], false)).toBeNull();
     expect(unsupportedReason(["keyboard", "type", "-o"], false)).toBeNull();
     expect(unsupportedReason(["diff", "screenshot", "-b", "a.png", "-o", "b.png"], false)).toBeNull();
+    expect(unsupportedReason(["screenshot", "--out", "shot.png"], false)).toBeNull();
+    expect(unsupportedReason(["screenshot", "--out=shot.png"], false)).toBeNull();
+    expect(unsupportedReason(["shot", "--out", "shot.png"], false)).toBeNull();
+    expect(unsupportedReason(["perf", "trace", "--out", "trace.json"], false)).toBeNull();
+    expect(unsupportedReason(["screenshot", "-o", "shot.png"], false)).toBe("--out is not supported in stdio mode");
     expect(unsupportedReason(["snapshot", "-o", "out.txt"], false)).toBe("--out is not supported in stdio mode");
+    expect(unsupportedReason(["read", "--out", "out.txt"], false)).toBe("--out is not supported in stdio mode");
     expect(unsupportedReason(["open", "https://example.com", "--out", "out.txt"], false)).toBe("--out is not supported in stdio mode");
   });
 
@@ -267,6 +273,85 @@ describe("Wave 18: stdio and thin client hardening", () => {
       expect(row["id"]).toBe("after-idle");
       expect(row["ok"]).toBe(true);
       expect(row["out"]).toBe("reconnected\n");
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("native C11 stdio forwards screenshot/perf --out while rejecting read --out", async () => {
+    if (!fs.existsSync(BIN)) return;
+    const rawDir = fs.mkdtempSync(path.join("/tmp", "ardia-w18-out-"));
+    const dir = fs.realpathSync(rawDir);
+    const browseDir = path.join(dir, "Browse");
+    fs.mkdirSync(browseDir, { mode: 0o700, recursive: true });
+    const session = "w18out";
+    const build = "w18-out";
+    const seed = Buffer.from(`\0token:${dir}\0${session}\0build:${build}`, "utf8");
+    const key = crypto.createHash("sha256").update(seed).digest("hex").slice(0, 24);
+    const sockPath = path.join(browseDir, `${key}.sock`);
+    const seen: unknown[] = [];
+    const server = net.createServer((socket) => {
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line) as Record<string, unknown>;
+          seen.push(req["argv"]);
+          if (typeof req["req_id"] === "number") {
+            socket.write(`${JSON.stringify({ req_id: req["req_id"], exit: 0, out: "ok\n", err: "" })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(sockPath, () => {
+        fs.chmodSync(sockPath, 0o600);
+        resolve();
+      });
+    });
+    try {
+      const res = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(BIN, ["browse", "--session", session, "stdio"], {
+          env: {
+            ...process.env,
+            ARDIA_DATA_DIR: dir,
+            ARDIA_BROWSE_BUILD: build,
+            ARDIA_NO_TELEMETRY: "1",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (c: Buffer) => { stdout += c.toString("utf8"); });
+        child.stderr.on("data", (c: Buffer) => { stderr += c.toString("utf8"); });
+        child.once("error", reject);
+        child.once("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+        child.stdin.end(
+          [
+            JSON.stringify({ id: "shot", argv: ["screenshot", "--out", "shot.png"] }),
+            JSON.stringify({ id: "perf", argv: ["perf", "trace", "--out", "trace.json"] }),
+            JSON.stringify({ id: "read", argv: ["read", "--out", "page.txt"] }),
+          ].join("\n") + "\n",
+        );
+      });
+      expect(res.code).toBe(0);
+      const rows = new Map(
+        res.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+          .map((row) => [String(row["id"]), row]),
+      );
+      expect(rows.get("shot")?.["ok"]).toBe(true);
+      expect(rows.get("perf")?.["ok"]).toBe(true);
+      expect(rows.get("read")?.["ok"]).toBe(false);
+      expect(rows.get("read")?.["error"]).toBe("--out is not supported in stdio mode");
+      expect(seen).toEqual([["screenshot", "--out", "shot.png"], ["perf", "trace", "--out", "trace.json"]]);
     } finally {
       server.close();
       fs.rmSync(dir, { recursive: true, force: true });
