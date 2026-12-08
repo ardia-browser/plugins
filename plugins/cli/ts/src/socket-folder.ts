@@ -19,8 +19,10 @@ export function gpuiDataDir(): string {
   return join(xdg !== undefined ? purePath(xdg) : join(home(), ".local", "share"), "ardia-gpui");
 }
 
-// Where the app that owns `root` binds its socket when that isn't beside ArdiaControl.json: only for the installed
-// Linux profile folder, never for a folder named with --data-dir or ARDIA_DATA_DIR, which is its own instance.
+// Where the app that wrote an ArdiaControl.json in `root` binds its socket when that isn't beside it: only for the
+// installed Linux profile folder, which the current app adopts as its Chromium profile while it keeps its own data
+// folder, and so its socket, apart. Browse follows the control file it read, whichever way that folder was chosen;
+// the socket commands (control.ts socketFile) know whether the folder was named and don't use this.
 export function appSocket(root: string, linux: boolean = LINUX): string | undefined {
   return linux && root === webuiDataDir() ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
 }

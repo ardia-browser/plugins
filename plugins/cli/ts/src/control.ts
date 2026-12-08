@@ -7,7 +7,7 @@ import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, str
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { strOf, truthy, Unsupported } from "./py.ts";
 import { routedCaller } from "./routed.ts";
-import { appSocket, chooseSocket, webuiDataDir } from "./socket-folder.ts";
+import { chooseSocket, gpuiDataDir, webuiDataDir } from "./socket-folder.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'
@@ -67,19 +67,28 @@ export function installedDataDir(linux: boolean = LINUX): string {
   return webuiDataDir();
 }
 
-export function dataRoot(dataDir: string | undefined): string {
+// The folder `--data-dir` or $ARDIA_DATA_DIR names, or undefined when neither is set.
+function namedDataRoot(dataDir: string | undefined): string | undefined {
   const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
-  return root === undefined ? installedDataDir() : purePath(expandUser(root));
+  return root === undefined ? undefined : purePath(expandUser(root));
 }
 
-export function socketCandidates(root: string): [string, ...string[]] {
-  const beside = join(root, SOCKET_FILE);
-  const app = appSocket(root);
-  return app === undefined ? [beside] : [app, beside];
+export function dataRoot(dataDir: string | undefined): string {
+  return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
+// The installed app's control socket. On Linux the current app binds it in its own data folder, away from the
+// Chromium profile folder, and an Ardia that still binds it beside the profile is looked for second.
+function installedSocket(): string {
+  const beside = join(installedDataDir(), SOCKET_FILE);
+  return LINUX ? chooseSocket([join(gpuiDataDir(), SOCKET_FILE), beside]) : beside;
+}
+
+// The control socket the socket commands and the hooks service connect to. A folder named with `--data-dir` or
+// $ARDIA_DATA_DIR is the app's own data folder there, so its socket is the only one looked for, whichever folder it is.
 export function socketFile(dataDir: string | undefined): string {
-  return chooseSocket(socketCandidates(dataRoot(dataDir)));
+  const named = namedDataRoot(dataDir);
+  return named === undefined ? installedSocket() : join(named, SOCKET_FILE);
 }
 
 export function missingSocketDetail(path: string): string {

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { installedDataDir } from "../control.ts";
 import { type JsonObject, type Value } from "../json.ts";
-import { abspath, envSet, home, join, LINUX, xdgDir } from "../paths.ts";
+import { abspath, envSet, home, join, LINUX, purePath, xdgDir } from "../paths.ts";
 import { dumpsXml, type PlistValue } from "../plist.ts";
 import { reprStr } from "../py.ts";
 import { pySplitlines, pyStrip } from "../pystrings.ts";
@@ -24,10 +24,14 @@ export type AgentPaths = {
   configHome: string | null;
   stateHome: string | null;
   ardiaConfigHome: string | null;
+  // XDG_DATA_HOME as the installing shell has it (null when unset): the current Linux app keeps its data folder, and
+  // so the control socket, under it.
+  ardiaDataHome: string | null;
 };
 
 export function agentPaths(linux: boolean = LINUX): AgentPaths {
   if (linux) {
+    const dataHome = envSet("XDG_DATA_HOME");
     return {
       home: home(),
       cliHome: cliHome(true),
@@ -35,9 +39,10 @@ export function agentPaths(linux: boolean = LINUX): AgentPaths {
       configHome: xdgDir("XDG_CONFIG_HOME", ".config"),
       stateHome: xdgDir("XDG_STATE_HOME", ".local", "state"),
       ardiaConfigHome: abspath(dirname(installedDataDir(true))),
+      ardiaDataHome: dataHome === undefined ? null : abspath(purePath(dataHome)),
     };
   }
-  return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null };
+  return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null };
 }
 
 export function agentsDir(paths: AgentPaths): string {
@@ -151,6 +156,7 @@ export function serviceUnit(paths: AgentPaths, launcher: string, pathEnv: string
   const command = [launcher, "hooks", "run", "--log", logPath(paths)].map((part) => systemdQuote(part)).join(" ");
   const pinned = [`PATH=${pathEnv || DEFAULT_PATH}`, "ARDIA_DATA_DIR="];
   if (paths.ardiaConfigHome !== null) pinned.push(`ARDIA_CONFIG_HOME=${paths.ardiaConfigHome}`);
+  if (paths.ardiaDataHome !== null) pinned.push(`XDG_DATA_HOME=${paths.ardiaDataHome}`);
   const environment = pinned.map((item) => systemdQuote(item, false)).join(" ");
   return `[Unit]
 Description=Ardia hooks (ardia hooks run)

@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
-import { socketFile } from "../control.ts";
+import { dataRoot, socketFile } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
 import { osErrorText, strerrorOr } from "../pyerr.ts";
@@ -273,10 +273,11 @@ export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOp
   const logFile = logOption === "-" ? null : logOption ? purePath(expandUser(logOption)) : logPath(paths);
   const log = new Log(logFile);
   const path = hooksFile(dataDir);
-  const socket = socketFile(dataDir);
   const caller = routedCaller();
-  // Looked up again at every connection attempt: the service starts at login, before Ardia has made its socket.
-  const service = new Service(socket, log, true, () => connectStream(socketFile(dataDir), caller), undefined, undefined, join(socket.slice(0, socket.lastIndexOf("/")) || "/", LAUNCH_STATE));
+  // The socket is looked up again at every connection attempt: the service starts at login, before Ardia has made it.
+  // The launch state stays in the data folder whichever folder the socket turns up in, so it survives an Ardia that
+  // moves its socket.
+  const service = new Service(socketFile(dataDir), log, true, () => connectStream(socketFile(dataDir), caller), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
   try {
     return await runUntilSignal(service, async (stopped) => {
       log.write(`ardia hooks run: watching ${path}`);

@@ -5,6 +5,7 @@ import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
 import { call, ControlFailure, type Failure } from "../src/control.ts";
+import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { LINUX } from "../src/paths.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 
@@ -150,6 +151,34 @@ linuxTest("a folder named with --data-dir or ARDIA_DATA_DIR is the only one look
   } finally {
     await app.stop();
   }
+});
+
+linuxTest("naming the old ~/.config/ardia folder itself with --data-dir or ARDIA_DATA_DIR uses only that folder's socket", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const named = await serve(old, "named");
+  const app = await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(old), ["named"]);
+      assert.deepEqual(await windows("~/.config/ardia"), ["named"]);
+    });
+    await withEnv({ HOME: root, ARDIA_DATA_DIR: old }, async () => {
+      assert.deepEqual(await windows(), ["named"]);
+    });
+    assert.equal(app.connections, 0);
+  } finally {
+    await named.stop();
+    await app.stop();
+  }
+});
+
+test("the hooks service unit pins the XDG_DATA_HOME the installing shell has, so it finds the same socket folder", async () => {
+  const root = home();
+  const unit = (values: Env) => withEnv(values, () => serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin"));
+  assert.ok((await unit({ HOME: root, XDG_DATA_HOME: "/srv/data" })).includes('"XDG_DATA_HOME=/srv/data"'));
+  assert.ok(!(await unit({ HOME: root })).includes("XDG_DATA_HOME"));
+  assert.ok(!(await unit({ HOME: root, XDG_DATA_HOME: "" })).includes("XDG_DATA_HOME"));
 });
 
 linuxTest("with no socket anywhere, the line names the folder of the Ardia that was installed", async () => {

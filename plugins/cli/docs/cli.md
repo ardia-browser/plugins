@@ -2315,7 +2315,8 @@ Ardia).
    profile and `ArdiaControl.json` stay in the folder above. The CLI looks for the socket in `ardia-gpui` first and then
    beside the control file, for an Ardia that still binds it there, and uses the first that holds a socket; with none, the
    first whose folder exists, so the line names the folder of the Ardia that is installed. A folder named with
-   `--data-dir` or `$ARDIA_DATA_DIR` is the only one looked in. `ardia browse` announces itself to the same socket.
+   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands look in, even when it is that same folder.
+   `ardia browse` announces itself to the socket of the app that wrote the `ArdiaControl.json` it read, found the same way.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
@@ -3835,10 +3836,11 @@ The same CLI, with these differences:
   `ARDIA_CONFIG_HOME`) for the data dir and config folder, where Chromium takes any non-empty value.
 - `ardia hooks install` writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/dev.ardia.hooks.service` (`Type=exec`,
   `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder, `PATH`
-  from the installing shell, an empty `ARDIA_DATA_DIR` and `ARDIA_CONFIG_HOME` set to the folder the installing
-  shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`), so the service reads the same
-  `hooks.json` and reaches the same Ardia as `ardia hooks list` even when the systemd user manager's environment
-  differs, `Restart=on-failure` with `RestartSec=10` and
+  from the installing shell, an empty `ARDIA_DATA_DIR`, `ARDIA_CONFIG_HOME` set to the folder the installing
+  shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`) and `XDG_DATA_HOME` as the installing
+  shell has it (left out when it is unset or empty), so the service reads the same
+  `hooks.json` and reaches the same Ardia (its socket is in `ardia-gpui` under that data home) as `ardia hooks list`
+  even when the systemd user manager's environment differs, `Restart=on-failure` with `RestartSec=10` and
   `StartLimitIntervalSec=0` so it never gives up, output to null, `WantedBy=default.target`), then runs `systemctl
   --user daemon-reload`, `enable` and `restart` (so a reinstall picks up a new unit). `hooks run` exits 0 only on
   SIGTERM or SIGHUP, so `systemctl --user stop` sticks and every crash restarts it. `uninstall` runs `disable --now`,
