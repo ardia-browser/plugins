@@ -274,15 +274,28 @@ describe("lifetime", () => {
     await waitUntilBusy(found.data, key);
     process.kill(pid, "SIGHUP");
     let refused: Record<string, unknown> | null = null;
+    let observedClose = false;
+    let lastReply: Record<string, unknown> | null = null;
     const closeDeadline = performance.now() + 1_000;
     while (performance.now() < closeDeadline) {
-      const reply = await ask(found.data, key, ["session"]).catch(() => null);
-      if (reply === null || reply["code"] === "session_closing") {
-        refused = reply;
+      let disconnected = false;
+      const reply = await ask(found.data, key, ["session"]).catch(() => {
+        disconnected = true;
+        return null;
+      });
+      if (disconnected) {
+        observedClose = true;
         break;
       }
+      if (reply !== null && reply["code"] === "session_closing") {
+        refused = reply;
+        observedClose = true;
+        break;
+      }
+      lastReply = reply;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    expect(observedClose, `expected session_closing or closed socket, last reply: ${JSON.stringify(lastReply)}`).toBe(true);
     if (refused !== null) expect(refused).toMatchObject({ exit: 1, code: "session_closing" });
     expect((await pending)["exit"]).toBe(0);
     expect(await until(() => !alive(pid), 10_000)).toBe(true);
