@@ -236,6 +236,11 @@ describe("binary plist bounds", () => {
     const crafted = Buffer.concat([body, offsets, trailer]);
     expect(() => loadPlist(crafted)).toThrow();
   });
+
+  test("binary plist integer markers outside 1, 2, 4 or 8 bytes are rejected", () => {
+    const oversizedInt = Buffer.concat([Buffer.from([0x14]), Buffer.alloc(16)]);
+    expect(() => loadPlist(bplist([oversizedInt], 0, 1))).toThrow();
+  });
 });
 
 describe("one stop path for helpers", () => {

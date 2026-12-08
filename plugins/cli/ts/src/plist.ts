@@ -292,6 +292,8 @@ function parseBinary(data: Buffer): PlistValue {
     if (marker === 0x09) return true;
     if (kind === 0x1) {
       const size = 1 << info;
+      if (!INT_SIZES.includes(size)) throw new Malformed();
+      charge(size);
       if (size === 8) return data.readBigInt64BE(within(at + 1, 8));
       return BigInt(readInt(within(at + 1, size), size));
     }
