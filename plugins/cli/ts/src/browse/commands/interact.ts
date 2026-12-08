@@ -24,21 +24,25 @@ export const OTP_BOXES = `(scope, length) => {
   };
   const inputs = Array.from(root.querySelectorAll("input")).filter(usable);
   const boxes = inputs.filter((el) => el.maxLength === 1);
-  const need = Math.max(4, length);
-  const groups = new Map();
-  for (const box of boxes) {
-    let home = box.parentElement;
-    for (let up = 0; home && up < 4; up += 1) {
-      if (Array.from(home.querySelectorAll("input")).filter((el) => el.maxLength === 1 && usable(el)).length >= need) break;
-      if (home === root || !home.parentElement) break;
-      home = home.parentElement;
+  const matchGroups = (minCount) => {
+    const groups = new Map();
+    for (const box of boxes) {
+      let home = box.parentElement;
+      for (let up = 0; home && up < 4; up += 1) {
+        if (Array.from(home.querySelectorAll("input")).filter((el) => el.maxLength === 1 && usable(el)).length >= minCount) break;
+        if (home === root || !home.parentElement) break;
+        home = home.parentElement;
+      }
+      const key = home || box.parentElement;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(box);
     }
-    const key = home || box.parentElement;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(box);
-  }
-  const fits = [...groups.values()].filter((group) => group.length >= 4 && group.length <= 8 && group.length >= length);
-  fits.sort((a, b) => Number(b.length === length) - Number(a.length === length));
+    const found = [...groups.values()].filter((group) => group.length >= 4 && group.length <= 8 && group.length >= length);
+    found.sort((a, b) => Number(b.length === length) - Number(a.length === length));
+    return found;
+  };
+  let fits = matchGroups(4);
+  if (fits.length === 0 && length > 4) fits = matchGroups(length);
   if (fits.length > 0) return fits[0].slice(0, length);
   const oneTime = inputs.find((el) => (el.getAttribute("autocomplete") || "").toLowerCase().includes("one-time-code"));
   if (oneTime) return [oneTime];

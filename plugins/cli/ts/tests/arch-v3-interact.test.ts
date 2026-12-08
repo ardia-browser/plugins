@@ -504,4 +504,13 @@ describe("OTP_BOXES handles segmented split-box layouts without escaping scope",
     for (let i = 0; i < 4; i += 1) makeNode(right, `R${i}`, 1);
     expect(runOtpBoxes(left, doc, 8)).toEqual([]);
   });
+
+  test("preserves an 8-box group when a sibling nested 4-box widget exists in the same container", () => {
+    const doc = makeNode(null, "doc");
+    const scope = makeNode(doc, "scope");
+    for (let i = 0; i < 8; i += 1) makeNode(scope, `D${i}`, 1);
+    const nested = makeNode(scope, "nested");
+    for (let i = 0; i < 4; i += 1) makeNode(nested, `N${i}`, 1);
+    expect(runOtpBoxes(scope, doc, 8).map((el) => el.id)).toEqual(["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]);
+  });
 });
