@@ -212,6 +212,30 @@ describe("binary plist bounds", () => {
     expect(Array.isArray(top)).toBe(true);
     expect(top.length).toBe(2);
   });
+
+  test("overlapping binary plist offsets that exceed the decoding work budget are rejected", () => {
+    const refSize = 2;
+    const refsCount = 128;
+    const blobLen = 2048;
+    const blob = Buffer.concat([Buffer.from([0x5f, 0x11, (blobLen >> 8) & 0xff, blobLen & 0xff]), Buffer.alloc(blobLen, 0x61)]);
+    const refBytes = Buffer.alloc(refsCount * refSize);
+    for (let i = 0; i < refsCount; i += 1) refBytes.writeUInt16BE(i + 1, i * refSize);
+    const topArray = Buffer.concat([Buffer.from([0xaf, 0x10, refsCount]), refBytes]);
+    const body = Buffer.concat([Buffer.from("bplist00", "latin1"), topArray, blob]);
+    const tableAt = body.length;
+    const offsets = Buffer.alloc((refsCount + 1) * 2);
+    offsets.writeUInt16BE(8, 0);
+    const blobOffset = 8 + topArray.length;
+    for (let i = 1; i <= refsCount; i += 1) offsets.writeUInt16BE(blobOffset, i * 2);
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 2;
+    trailer[7] = refSize;
+    trailer.writeBigUInt64BE(BigInt(refsCount + 1), 8);
+    trailer.writeBigUInt64BE(0n, 16);
+    trailer.writeBigUInt64BE(BigInt(tableAt), 24);
+    const crafted = Buffer.concat([body, offsets, trailer]);
+    expect(() => loadPlist(crafted)).toThrow();
+  });
 });
 
 describe("one stop path for helpers", () => {
