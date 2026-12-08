@@ -115,6 +115,6 @@ test("a v2 command with nothing to do needs a main", () => {
   assert.deepEqual(check({ ...doc, main: "index.js" }), []);
 });
 
-test("manifest 3 needs a newer Ardia", () => {
-  assert.deepEqual(check({ manifest: 3, name: "x" }), ["manifest 3 needs a newer Ardia (this one reads up to 2)"]);
+test("manifest 4 needs a newer Ardia", () => {
+  assert.deepEqual(check({ manifest: 4, name: "x" }), ["manifest 4 needs a newer Ardia (this one reads up to 3)"]);
 });

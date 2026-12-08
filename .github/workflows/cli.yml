@@ -168,7 +168,7 @@ jobs:
             || { echo "::error::plugins/cli/ts/assets/plugin.schema.json isn't ardia $ardia_ref's docs/plugin.schema.json: copy it over"; exit 1; }
 
   main:
-    name: Manifest v2 main on ubuntu-24.04
+    name: Manifest v3 main on ubuntu-24.04
     needs: route
     if: needs.route.outputs.main == 'true'
     runs-on: ubuntu-24.04

@@ -13,7 +13,7 @@ import { JsonDecodeError, JsonValueError } from "./pyjson.ts";
 import { effects, EEXIST, ENOENT, exists, fromErrno, isDir, isFile, isSymlink, mkdirs, osError, PyOSError } from "./pyos.ts";
 import { isDict, isList, isStr } from "./pyvalue.ts";
 import { shown } from "./printable.ts";
-import { isPluginName, MANIFEST, manifestProblems } from "./plugin-rules.ts";
+import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
 
 const MAX_MANIFEST = 1 << 20;
 const MAX_COPY = 200 << 20;
@@ -81,13 +81,15 @@ function filesListing(args: Args): JsonObject[] {
   const folder = pluginsFolder(args);
   const out: JsonObject[] = [];
   for (const name of isDir(folder) ? entries(folder) : []) {
-    if (!isPluginName(name)) continue;
+    if (!isPluginId(name)) continue;
     const entry = join(folder, name);
     try {
       const manifest = readManifest(entry);
       const problems = manifestProblems(args, manifest);
-      if (manifest.get("name") !== name) problems.push(`name is ${text(manifest.get("name") ?? null)}, but its folder is ${name}`);
-      const title = manifest.get("title");
+      const id = manifestId(manifest);
+      const field = manifest.get("manifest") === 3n ? "id" : "name";
+      if (id !== name) problems.push(`${field} is ${text(id ?? null)}, but its folder is ${name}`);
+      const title = manifestTitle(manifest);
       out.push(
         new Map<string, Value>([
           ["name", name],
@@ -367,7 +369,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     for (const problem of problems) io.complain(`ardia plugins install: ${problem}`);
     return 1;
   }
-  const name = manifest.get("name") as string;
+  const name = manifestId(manifest) as string;
   const folder = pluginsFolder(args);
   const target = join(folder, name);
   const force = Boolean(args["force"]);
@@ -392,7 +394,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     }
     verifyCopy(staged);
     const copied = readManifest(staged);
-    const again = [...manifestProblems(args, copied), ...(copied.get("name") === name ? [] : [`its name changed to ${text(copied.get("name") ?? null)} while it was copied`])];
+    const again = [...manifestProblems(args, copied), ...(manifestId(copied) === name ? [] : [`its name changed to ${text(manifestId(copied) ?? null)} while it was copied`])];
     if (again.length > 0) throw new ConfigError(again.join("; "));
     if (force && present(target)) await ask(args, "plugins.disable", new Map<string, Value>([["name", name]]));
     replacing = publish(staged, target, join(staging, "previous"), force);
@@ -427,7 +429,7 @@ function cmdCheck(args: Args, io: Io): number {
   else if (given) targets = [purePath(join(pluginsFolder(args), given))];
   else {
     const folder = pluginsFolder(args);
-    targets = isDir(folder) ? entries(folder).filter(isPluginName).map((name) => join(folder, name)) : [];
+    targets = isDir(folder) ? entries(folder).filter(isPluginId).map((name) => join(folder, name)) : [];
   }
   const report: JsonObject[] = [];
   for (const target of targets) {
@@ -436,7 +438,9 @@ function cmdCheck(args: Args, io: Io): number {
       const manifest = readManifest(target);
       problems = manifestProblems(args, manifest);
       const folderName = target.slice(target.lastIndexOf("/") + 1);
-      if (installed && manifest.get("name") !== folderName) problems.push(`name is ${text(manifest.get("name") ?? null)}, but its folder is ${folderName}`);
+      const id = manifestId(manifest);
+      const field = manifest.get("manifest") === 3n ? "id" : "name";
+      if (installed && id !== folderName) problems.push(`${field} is ${text(id ?? null)}, but its folder is ${folderName}`);
     } catch (error) {
       problems = [errorText(osError(error))];
     }
@@ -491,7 +495,7 @@ async function cmdRemove(args: Args, io: Io): Promise<number> {
     return unreachableExit(failure, io);
   }
   const target = join(pluginsFolder(args), name);
-  if (!isPluginName(name) || !present(target)) {
+  if (!isPluginId(name) || !present(target)) {
     io.complain(`ardia plugins remove: there's no plugin ${name}`);
     return 1;
   }
