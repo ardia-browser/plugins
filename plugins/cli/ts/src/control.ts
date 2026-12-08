@@ -16,10 +16,6 @@ export const NOT_REACHABLE = LINUX
 const SUN_PATH_MAX = 103;
 const LINUX_SUN_PATH_MAX = 107;
 const CONNECT_TIMEOUT = 5;
-// Ardia reads nothing from a program it doesn't know (on Linux that is the ardia command: nothing signs it) until the
-// person allows it at the prompt it shows, which waits 60 s, so the answer to hello comes after that. The wait is a little
-// longer than the prompt, so the command doesn't give up (and take the prompt away) before the person has had its time,
-// as the DevTools endpoint's wait doesn't (DEVTOOLS_ENDPOINT_TIMEOUT); the notice tells the person where to answer.
 export type HelloWait = { noticeAfter: number; limit: number; say: (line: string) => void };
 export const HELLO_WAIT: HelloWait = {
   noticeAfter: CONNECT_TIMEOUT,
@@ -79,7 +75,6 @@ export function installedDataDir(linux: boolean = LINUX): string {
   return webuiDataDir();
 }
 
-// The folder `--data-dir` or $ARDIA_DATA_DIR names, or undefined when neither is set.
 function namedDataRoot(dataDir: string | undefined): string | undefined {
   const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
   return root === undefined ? undefined : purePath(expandUser(root));
@@ -89,15 +84,11 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
-// The installed app's control socket. On Linux the current app binds it in its own data folder, away from the
-// Chromium profile folder, and an Ardia that still binds it beside the profile is looked for second.
 function installedSocket(): string {
   const beside = join(installedDataDir(), SOCKET_FILE);
   return LINUX ? chooseSocket([join(gpuiDataDir(), SOCKET_FILE), beside]) : beside;
 }
 
-// The control socket the socket commands and the hooks service connect to. A folder named with `--data-dir` or
-// $ARDIA_DATA_DIR is the app's own data folder there, so its socket is the only one looked for, whichever folder it is.
 export function socketFile(dataDir: string | undefined): string {
   const named = namedDataRoot(dataDir);
   return named === undefined ? installedSocket() : join(named, SOCKET_FILE);

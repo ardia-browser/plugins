@@ -306,10 +306,6 @@ function checked(path: string): void {
   }
 }
 
-// `timeout` is for the socket to accept; `wait` is for the answer to hello, which comes only once Ardia has admitted
-// the program, so it outlasts the "allow this program" prompt as a one-off command's does (control.ts HELLO_WAIT): a
-// service that left after 5 s would take the prompt away, and ask again at every retry. `stopped` ends the wait early,
-// which closes the connection.
 export async function connectStream(path: string, caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
   checked(path);
   const name = baseName(path);

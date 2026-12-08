@@ -64,8 +64,6 @@ export class LaunchSeen {
 }
 
 type Runner = HookRunner | CommandRunner;
-// `stopped` aborts when the service is stopped, so a connection that waits for Ardia's hello (it can wait out the
-// "allow this program" prompt) doesn't keep the process, and a restart of it, waiting.
 export type Connect = (path: string, stopped: AbortSignal) => Promise<StreamConnection>;
 
 export class Service {

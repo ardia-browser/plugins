@@ -16,8 +16,6 @@ let counter = 0;
 
 type Held = { dir: string; connections: () => number; stop(): Promise<void> };
 
-// An Ardia that keeps a program's hello unread, as it does while its "allow this program" prompt is up, then answers
-// it `holdMs` later (never, when there is none).
 function holding(holdMs: number | undefined): Promise<Held> {
   counter += 1;
   const dir = path.join(scratch, `d${counter}`);

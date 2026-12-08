@@ -24,14 +24,16 @@ export type AgentPaths = {
   configHome: string | null;
   stateHome: string | null;
   ardiaConfigHome: string | null;
-  // XDG_DATA_HOME as the installing shell has it (null when unset): the current Linux app keeps its data folder, and
-  // so the control socket, under it.
   ardiaDataHome: string | null;
 };
 
+function dataHomeOf(homeDir: string): string {
+  const dataHome = envSet("XDG_DATA_HOME");
+  return dataHome === undefined ? join(homeDir, ".local", "share") : absolute(dataHome);
+}
+
 export function agentPaths(linux: boolean = LINUX): AgentPaths {
   if (linux) {
-    const dataHome = envSet("XDG_DATA_HOME");
     return {
       home: home(),
       cliHome: cliHome(true),
@@ -39,7 +41,7 @@ export function agentPaths(linux: boolean = LINUX): AgentPaths {
       configHome: xdgDir("XDG_CONFIG_HOME", ".config"),
       stateHome: xdgDir("XDG_STATE_HOME", ".local", "state"),
       ardiaConfigHome: abspath(dirname(installedDataDir(true))),
-      ardiaDataHome: dataHome === undefined ? null : absolute(dataHome),
+      ardiaDataHome: dataHomeOf(home()),
     };
   }
   return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null };

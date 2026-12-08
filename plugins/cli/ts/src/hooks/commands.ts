@@ -274,11 +274,6 @@ export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOp
   const log = new Log(logFile);
   const path = hooksFile(dataDir);
   const caller = routedCaller();
-  // The socket is looked up again at every connection attempt: the service starts at login, before Ardia has made it.
-  // The launch state stays in the data folder whichever folder the socket turns up in, so it survives an Ardia that
-  // moves its socket.
-  // Its output goes nowhere under systemd, so the notice that Ardia may be asking whether this program may control it
-  // goes in the log, which is where the service says what it waits for.
   const wait: HelloWait = { ...HELLO_WAIT, say: (line) => log.write(line) };
   const service = new Service(socketFile(dataDir), log, true, (_where, stopped) => connectStream(socketFile(dataDir), caller, undefined, wait, stopped), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
   try {

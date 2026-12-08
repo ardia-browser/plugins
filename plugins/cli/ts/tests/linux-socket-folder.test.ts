@@ -173,12 +173,29 @@ linuxTest("naming the old ~/.config/ardia folder itself with --data-dir or ARDIA
   }
 });
 
-test("the hooks service unit pins the XDG_DATA_HOME the installing shell has, so it finds the same socket folder", async () => {
+test("the hooks service unit pins the data home the installing shell resolves, so a systemd manager's own XDG_DATA_HOME can't move it", async () => {
   const root = home();
   const unit = (values: Env) => withEnv(values, () => serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin"));
   assert.ok((await unit({ HOME: root, XDG_DATA_HOME: "/srv/data" })).includes('"XDG_DATA_HOME=/srv/data"'));
-  assert.ok(!(await unit({ HOME: root })).includes("XDG_DATA_HOME"));
-  assert.ok(!(await unit({ HOME: root, XDG_DATA_HOME: "" })).includes("XDG_DATA_HOME"));
+  const usual = `"XDG_DATA_HOME=${path.join(root, ".local", "share")}"`;
+  assert.ok((await unit({ HOME: root })).includes(usual));
+  assert.ok((await unit({ HOME: root, XDG_DATA_HOME: "" })).includes(usual));
+});
+
+linuxTest("a hooks service started by a manager with another XDG_DATA_HOME still reaches the app the installing shell reaches", async () => {
+  const root = home();
+  const shell = await serve(path.join(root, ".local", "share", "ardia-gpui"), "shell");
+  const manager = await serve(path.join(root, "manager-data", "ardia-gpui"), "manager");
+  try {
+    const pinned = await withEnv({ HOME: root }, () => pinnedDataHome(serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin")));
+    await withEnv({ HOME: root, XDG_DATA_HOME: pinned }, async () => {
+      assert.deepEqual(await windows(), ["shell"]);
+    });
+    assert.equal(manager.connections, 0);
+  } finally {
+    await shell.stop();
+    await manager.stop();
+  }
 });
 
 function pinnedDataHome(unit: string): string {
@@ -192,7 +209,6 @@ linuxTest("the hooks service keeps a '..' behind a symlink in XDG_DATA_HOME for 
   const child = path.join(root, "real", "child");
   fs.mkdirSync(child, { recursive: true });
   fs.symlinkSync(child, path.join(root, "link"));
-  // link/.. is real/, not the folder above link: the data folder is real/data.
   const given = `${root}/link/../data`;
   const server = await serve(path.join(root, "real", "data", "ardia-gpui"), "behind-the-link");
   try {
@@ -200,7 +216,6 @@ linuxTest("the hooks service keeps a '..' behind a symlink in XDG_DATA_HOME for 
       assert.deepEqual(await windows(), ["behind-the-link"]);
     });
     const pinned = await withEnv({ HOME: root, XDG_DATA_HOME: given }, () => pinnedDataHome(serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin")));
-    // Opened by the kernel, which follows the link before the `..`: the pinned folder is the one that holds the socket.
     assert.deepEqual(fs.readdirSync(pinned), ["ardia-gpui"]);
     await withEnv({ HOME: root, XDG_DATA_HOME: pinned }, async () => {
       assert.deepEqual(await windows(), ["behind-the-link"]);
