@@ -2317,6 +2317,11 @@ Ardia).
    first whose folder exists, so the line names the folder of the Ardia that is installed. A folder named with
    `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands look in, even when it is that same folder.
    `ardia browse` announces itself to the socket of the app that wrote the `ArdiaControl.json` it read, found the same way.
+   The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
+   command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
+   The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
+   prompt away) before the person has had its 60 s, and after 5 s without one print `ardia: Ardia hasn't answered yet…`
+   on stderr, naming Ardia's window as the place to answer.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)

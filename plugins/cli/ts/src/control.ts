@@ -6,6 +6,7 @@ import { dumps, field, object, same, type Value } from "./json.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { strOf, truthy, Unsupported } from "./py.ts";
+import { toStderr } from "./printable.ts";
 import { routedCaller } from "./routed.ts";
 import { chooseSocket, gpuiDataDir, webuiDataDir } from "./socket-folder.ts";
 
@@ -15,6 +16,17 @@ export const NOT_REACHABLE = LINUX
 const SUN_PATH_MAX = 103;
 const LINUX_SUN_PATH_MAX = 107;
 const CONNECT_TIMEOUT = 5;
+// Ardia reads nothing from a program it doesn't know (on Linux that is the ardia command: nothing signs it) until the
+// person allows it at the prompt it shows, which waits 60 s, so the answer to hello comes after that. The wait is a little
+// longer than the prompt, so the command doesn't give up (and take the prompt away) before the person has had its time,
+// as the DevTools endpoint's wait doesn't (DEVTOOLS_ENDPOINT_TIMEOUT); the notice tells the person where to answer.
+export type HelloWait = { noticeAfter: number; limit: number; say: (line: string) => void };
+export const HELLO_WAIT: HelloWait = {
+  noticeAfter: CONNECT_TIMEOUT,
+  limit: 70,
+  say: (line) => void toStderr(line),
+};
+const HELLO_NOTICE = "ardia: Ardia hasn't answered yet. If it is asking whether the ardia command may control it, answer in Ardia's window (it asks for up to 60 s).\n";
 export const CALL_TIMEOUT = 30;
 const ENOENT = 2;
 const ENOTDIR = 20;
@@ -237,16 +249,19 @@ function spokenProtocol(info: Value): string {
   return typeof spoken === "bigint" ? spoken.toString() : "1";
 }
 
-async function hello(connection: Connection, name: string, callerWire: Value): Promise<void> {
+async function hello(connection: Connection, name: string, callerWire: Value, wait: HelloWait): Promise<void> {
   let info: Value;
+  const noticeTimer = setTimeout(() => wait.say(HELLO_NOTICE), wait.noticeAfter * 1000);
   try {
-    info = await callOn(connection, "hello", object([["caller", callerWire], ["protocol", BigInt(PROTOCOL)]]), CONNECT_TIMEOUT);
+    info = await callOn(connection, "hello", object([["caller", callerWire], ["protocol", BigInt(PROTOCOL)]]), wait.limit);
   } catch (error) {
     if (!(error instanceof ControlFailure)) throw error;
     const failure = error.failure;
     if (failure.kind === "method" && failure.code === "unsupported_protocol") throw new ControlFailure({ kind: "incompatible", message: failure.message });
     if (failure.kind === "method") throw unreachable(`hello failed: ${failure.message}`);
     throw marked(error, false);
+  } finally {
+    clearTimeout(noticeTimer);
   }
   if (!same(field(info, "app"), "Ardia")) throw unreachable(`something other than Ardia answers on ${name}`);
   const spoken = spokenProtocol(info);
@@ -295,7 +310,7 @@ export class Session {
   }
 }
 
-export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>): Promise<T> {
+export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
   const path = socketFile(dataDir);
   checkSocket(path);
   const socket = await connectSocket(path, CONNECT_TIMEOUT);
@@ -309,7 +324,7 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     if (peer === undefined || typeof fd !== "number") throw unreachable(`${name} couldn't check who serves it`);
     if (peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
-    await hello(connection, name, routedCaller());
+    await hello(connection, name, routedCaller(), wait);
     return await work(new Session(connection));
   } finally {
     subscription(undefined);
