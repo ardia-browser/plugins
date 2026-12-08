@@ -11,7 +11,8 @@ import { run, RunTimedOut, SpawnFailed } from "./run.ts";
 import { originOf } from "./origin.ts";
 
 export const PROTOCOL = "agent-browser.plugin.v1";
-export const tools = { git: fs.existsSync("/usr/bin/git") ? "/usr/bin/git" : "git" };
+const TRUSTED_GIT = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
+export const tools = { git: TRUSTED_GIT.find((candidate) => fs.existsSync(candidate)) ?? "/usr/bin/git" };
 export const REGISTRY = "registry.json";
 export const RUN_TIMEOUT = 60;
 export const MAX_REPLY = 1024 * 1024;
