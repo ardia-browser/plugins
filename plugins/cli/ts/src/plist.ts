@@ -230,6 +230,12 @@ function parseBinary(data: Buffer): PlistValue {
     if (offset < 8 || offset >= tableAt) throw new Malformed();
     offsets.push(offset);
   }
+  const maxWork = Math.max(data.length * 4, 64 * 1024);
+  let work = 0;
+  const charge = (units: number): void => {
+    work += units;
+    if (work > maxWork) throw new Malformed();
+  };
   const decoded = new Map<number, PlistValue>();
   const heights = new Map<number, number>();
   const seen = new Set<number>();
@@ -244,6 +250,7 @@ function parseBinary(data: Buffer): PlistValue {
       return known;
     }
     if (seen.size >= MAX_DEPTH) throw new Malformed();
+    charge(1);
     seen.add(ref);
     const outer = below;
     below = 0;
@@ -285,6 +292,8 @@ function parseBinary(data: Buffer): PlistValue {
     if (marker === 0x09) return true;
     if (kind === 0x1) {
       const size = 1 << info;
+      if (!INT_SIZES.includes(size)) throw new Malformed();
+      charge(size);
       if (size === 8) return data.readBigInt64BE(within(at + 1, 8));
       return BigInt(readInt(within(at + 1, size), size));
     }
@@ -292,14 +301,17 @@ function parseBinary(data: Buffer): PlistValue {
     if (kind === 0x3) return new Date((Date.UTC(2001, 0, 1) / 1000 + data.readDoubleBE(within(at + 1, 8))) * 1000);
     if (kind === 0x4) {
       const [length, start] = lengthAt(at, info);
+      charge(length);
       return Buffer.from(data.subarray(start, start + length));
     }
     if (kind === 0x5) {
       const [length, start] = lengthAt(at, info);
+      charge(length);
       return data.subarray(start, start + length).toString("latin1");
     }
     if (kind === 0x6) {
       const [length, start] = lengthAt(at, info, 2);
+      charge(length * 2);
       const units = data.subarray(start, start + length * 2);
       const swapped = Buffer.from(units);
       swapped.swap16();
@@ -307,12 +319,14 @@ function parseBinary(data: Buffer): PlistValue {
     }
     if (kind === 0xa) {
       const [length, start] = lengthAt(at, info, refSize);
+      charge(length);
       const items: PlistValue[] = [];
       for (let index = 0; index < length; index += 1) items.push(object(readInt(start + index * refSize, refSize)));
       return items;
     }
     if (kind === 0xd) {
       const [length, start] = lengthAt(at, info, refSize * 2);
+      charge(length * 2);
       const map = new Map<string, PlistValue>();
       for (let index = 0; index < length; index += 1) {
         const key = object(readInt(start + index * refSize, refSize));
