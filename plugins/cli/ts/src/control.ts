@@ -26,7 +26,7 @@ export const HELLO_WAIT: HelloWait = {
   limit: 70,
   say: (line) => void toStderr(line),
 };
-const HELLO_NOTICE = "ardia: Ardia hasn't answered yet. If it is asking whether the ardia command may control it, answer in Ardia's window (it asks for up to 60 s).\n";
+export const HELLO_NOTICE = "ardia: Ardia hasn't answered yet. If it is asking whether the ardia command may control it, answer in Ardia's window (it asks for up to 60 s).\n";
 export const CALL_TIMEOUT = 30;
 const ENOENT = 2;
 const ENOTDIR = 20;

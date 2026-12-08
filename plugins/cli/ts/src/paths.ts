@@ -137,6 +137,13 @@ export function abspath(text: string): string {
   return normpath(text.startsWith("/") ? text : `${currentDir()}/${text}`);
 }
 
+// `text` as an absolute path, a relative one taken from the working directory, with its `..` left for the kernel to
+// resolve. Behind a symlink `link/..` is not the folder above `link`, which abspath's lexical normpath would pick, so
+// use this where the folder is named for another process (a service unit) that opens it the way this one does.
+export function absolute(text: string): string {
+  return purePath(text.startsWith("/") ? text : `${currentDir()}/${text}`);
+}
+
 export function realpath(text: string): string {
   const absolute = text.startsWith("/") ? text : `${currentDir()}/${text}`;
   const pending = absolute.split("/").filter((part) => part !== "").reverse();

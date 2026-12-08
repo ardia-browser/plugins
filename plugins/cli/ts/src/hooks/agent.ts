@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { installedDataDir } from "../control.ts";
 import { type JsonObject, type Value } from "../json.ts";
-import { abspath, envSet, home, join, LINUX, purePath, xdgDir } from "../paths.ts";
+import { abspath, absolute, envSet, home, join, LINUX, xdgDir } from "../paths.ts";
 import { dumpsXml, type PlistValue } from "../plist.ts";
 import { reprStr } from "../py.ts";
 import { pySplitlines, pyStrip } from "../pystrings.ts";
@@ -39,7 +39,7 @@ export function agentPaths(linux: boolean = LINUX): AgentPaths {
       configHome: xdgDir("XDG_CONFIG_HOME", ".config"),
       stateHome: xdgDir("XDG_STATE_HOME", ".local", "state"),
       ardiaConfigHome: abspath(dirname(installedDataDir(true))),
-      ardiaDataHome: dataHome === undefined ? null : abspath(purePath(dataHome)),
+      ardiaDataHome: dataHome === undefined ? null : absolute(dataHome),
     };
   }
   return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null };

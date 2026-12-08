@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
-import { dataRoot, socketFile } from "../control.ts";
+import { dataRoot, HELLO_WAIT, type HelloWait, socketFile } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
 import { osErrorText, strerrorOr } from "../pyerr.ts";
@@ -277,7 +277,10 @@ export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOp
   // The socket is looked up again at every connection attempt: the service starts at login, before Ardia has made it.
   // The launch state stays in the data folder whichever folder the socket turns up in, so it survives an Ardia that
   // moves its socket.
-  const service = new Service(socketFile(dataDir), log, true, () => connectStream(socketFile(dataDir), caller), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
+  // Its output goes nowhere under systemd, so the notice that Ardia may be asking whether this program may control it
+  // goes in the log, which is where the service says what it waits for.
+  const wait: HelloWait = { ...HELLO_WAIT, say: (line) => log.write(line) };
+  const service = new Service(socketFile(dataDir), log, true, (_where, stopped) => connectStream(socketFile(dataDir), caller, undefined, wait, stopped), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
   try {
     return await runUntilSignal(service, async (stopped) => {
       log.write(`ardia hooks run: watching ${path}`);
@@ -319,7 +322,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = routedCaller();
-  const service = new Service(socketFile(args.dataDir), new Log(), false, () => connectStream(socketFile(args.dataDir), caller));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFile(args.dataDir), caller, undefined, undefined, stopped));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

@@ -181,6 +181,41 @@ test("the hooks service unit pins the XDG_DATA_HOME the installing shell has, so
   assert.ok(!(await unit({ HOME: root, XDG_DATA_HOME: "" })).includes("XDG_DATA_HOME"));
 });
 
+function pinnedDataHome(unit: string): string {
+  const found = /"XDG_DATA_HOME=([^"]*)"/u.exec(unit);
+  assert.ok(found, "the unit pins XDG_DATA_HOME");
+  return found[1] as string;
+}
+
+linuxTest("the hooks service keeps a '..' behind a symlink in XDG_DATA_HOME for the kernel to resolve, as the shell's own ardia does", async () => {
+  const root = home();
+  const child = path.join(root, "real", "child");
+  fs.mkdirSync(child, { recursive: true });
+  fs.symlinkSync(child, path.join(root, "link"));
+  // link/.. is real/, not the folder above link: the data folder is real/data.
+  const given = `${root}/link/../data`;
+  const server = await serve(path.join(root, "real", "data", "ardia-gpui"), "behind-the-link");
+  try {
+    await withEnv({ HOME: root, XDG_DATA_HOME: given }, async () => {
+      assert.deepEqual(await windows(), ["behind-the-link"]);
+    });
+    const pinned = await withEnv({ HOME: root, XDG_DATA_HOME: given }, () => pinnedDataHome(serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin")));
+    // Opened by the kernel, which follows the link before the `..`: the pinned folder is the one that holds the socket.
+    assert.deepEqual(fs.readdirSync(pinned), ["ardia-gpui"]);
+    await withEnv({ HOME: root, XDG_DATA_HOME: pinned }, async () => {
+      assert.deepEqual(await windows(), ["behind-the-link"]);
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+linuxTest("the hooks service pins a relative XDG_DATA_HOME as the folder it means from the installing shell's directory", async () => {
+  const root = home();
+  const pinned = await withEnv({ HOME: root, XDG_DATA_HOME: "some/data" }, () => pinnedDataHome(serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin")));
+  assert.equal(pinned, path.join(process.cwd(), "some", "data"));
+});
+
 linuxTest("with no socket anywhere, the line names the folder of the Ardia that was installed", async () => {
   const modern = home();
   fs.mkdirSync(path.join(modern, ".local", "share", "ardia-gpui"), { recursive: true, mode: 0o700 });

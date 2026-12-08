@@ -64,7 +64,9 @@ export class LaunchSeen {
 }
 
 type Runner = HookRunner | CommandRunner;
-export type Connect = (path: string) => Promise<StreamConnection>;
+// `stopped` aborts when the service is stopped, so a connection that waits for Ardia's hello (it can wait out the
+// "allow this program" prompt) doesn't keep the process, and a restart of it, waiting.
+export type Connect = (path: string, stopped: AbortSignal) => Promise<StreamConnection>;
 
 export class Service {
   runners = new Map<string, Runner>();
@@ -82,6 +84,7 @@ export class Service {
   subscribedWaiters: (() => void)[] = [];
   subscribed = false;
   private stopping = false;
+  private readonly halted = new AbortController();
   private wakeStop: (() => void) | undefined;
 
   constructor(
@@ -197,9 +200,10 @@ export class Service {
     while (!this.stopping) {
       let connection: StreamConnection;
       try {
-        connection = await this.connect(this.socketPath);
+        connection = await this.connect(this.socketPath, this.halted.signal);
       } catch (error) {
         if (!(error instanceof Unreachable)) throw error;
+        if (this.stopping) return;
         if (reported !== error.message) {
           this.log.write(`${error.message}; retrying`);
           reported = error.message;
@@ -315,6 +319,7 @@ export class Service {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.halted.abort();
     this.wakeStop?.();
     this.connection?.close();
     await this.decider.stop();

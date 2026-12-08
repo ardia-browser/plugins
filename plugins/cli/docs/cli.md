@@ -2321,7 +2321,8 @@ Ardia).
    command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
    The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
    prompt away) before the person has had its 60 s, and after 5 s without one print `ardia: Ardia hasn't answered yet…`
-   on stderr, naming Ardia's window as the place to answer.
+   on stderr, naming Ardia's window as the place to answer. The hooks service (`hooks run`) waits the same 70 s for its
+  `hello` and puts that line in its log; stopping it ends the wait and closes the connection at once.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
@@ -3843,7 +3844,9 @@ The same CLI, with these differences:
   `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder, `PATH`
   from the installing shell, an empty `ARDIA_DATA_DIR`, `ARDIA_CONFIG_HOME` set to the folder the installing
   shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`) and `XDG_DATA_HOME` as the installing
-  shell has it (left out when it is unset or empty), so the service reads the same
+  shell has it (left out when it is unset or empty; a relative one is made absolute from the shell's folder, and a
+  `..` is left for the kernel to resolve, as the shell's own `ardia` does, since behind a symlink `link/..` isn't
+  the folder above `link`), so the service reads the same
   `hooks.json` and reaches the same Ardia (its socket is in `ardia-gpui` under that data home) as `ardia hooks list`
   even when the systemd user manager's environment differs, `Restart=on-failure` with `RestartSec=10` and
   `StartLimitIntervalSec=0` so it never gives up, output to null, `WantedBy=default.target`), then runs `systemctl

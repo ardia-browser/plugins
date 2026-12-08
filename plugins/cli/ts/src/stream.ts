@@ -1,5 +1,5 @@
 import { createConnection, type Socket } from "node:net";
-import { checkSocket, ControlFailure, NOT_REACHABLE } from "./control.ts";
+import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE } from "./control.ts";
 import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value } from "./json.ts";
 import { peerUid } from "./libc.ts";
 import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
@@ -306,7 +306,11 @@ function checked(path: string): void {
   }
 }
 
-export async function connectStream(path: string, caller: Value, timeout = CONNECT_TIMEOUT): Promise<StreamConnection> {
+// `timeout` is for the socket to accept; `wait` is for the answer to hello, which comes only once Ardia has admitted
+// the program, so it outlasts the "allow this program" prompt as a one-off command's does (control.ts HELLO_WAIT): a
+// service that left after 5 s would take the prompt away, and ask again at every retry. `stopped` ends the wait early,
+// which closes the connection.
+export async function connectStream(path: string, caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
   checked(path);
   const name = baseName(path);
   const socket = await connectSocket(path, timeout);
@@ -322,9 +326,13 @@ export async function connectStream(path: string, caller: Value, timeout = CONNE
     throw unreachable(`${name} ${peer === undefined ? "couldn't check who serves it" : "is served by another user"}`);
   }
   const connection = new StreamConnection(socket);
+  const leave = () => connection.close();
+  stopped?.addEventListener("abort", leave, { once: true });
+  const noticeTimer = setTimeout(() => wait.say(HELLO_NOTICE), wait.noticeAfter * 1000);
   let info: Value;
   try {
-    info = await connection.call("hello", object([["caller", caller], ["protocol", BigInt(PROTOCOL)]]), timeout);
+    if (stopped?.aborted) leave();
+    info = await connection.call("hello", object([["caller", caller], ["protocol", BigInt(PROTOCOL)]]), wait.limit);
     if (!(info instanceof Map) || !same(field(info, "app"), "Ardia")) throw unreachable(`something other than Ardia answers on ${name}`);
     const spokenValue = info.get("protocol");
     const spoken = typeof spokenValue === "bigint" ? spokenValue : 1n;
@@ -340,6 +348,9 @@ export async function connectStream(path: string, caller: Value, timeout = CONNE
     }
     if (error instanceof Unreachable) error.sent = false;
     throw error;
+  } finally {
+    clearTimeout(noticeTimer);
+    stopped?.removeEventListener("abort", leave);
   }
   connection.info = info;
   return connection;
