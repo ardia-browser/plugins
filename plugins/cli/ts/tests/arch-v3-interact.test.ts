@@ -423,3 +423,94 @@ describe("the CLI hands --profile on fill-otp, open, and tab to the daemon", () 
     expect(() => splitGlobals(["click", "--profile", "x"])).toThrow("launch options have no effect");
   });
 });
+
+describe("OTP_BOXES handles segmented split-box layouts without escaping scope", () => {
+  type FakeNode = {
+    id: string;
+    isInput: boolean;
+    parentElement: FakeNode | null;
+    children: FakeNode[];
+    disabled: boolean;
+    readOnly: boolean;
+    type: string;
+    maxLength: number;
+    getClientRects: () => { width: number; height: number }[];
+    getAttribute: () => null;
+    querySelectorAll: (selector: string) => FakeNode[];
+  };
+
+  function makeNode(parent: FakeNode | null, id: string, maxLength = -1): FakeNode {
+    const node: FakeNode = {
+      id,
+      isInput: maxLength === 1,
+      parentElement: parent,
+      children: [],
+      disabled: false,
+      readOnly: false,
+      type: "text",
+      maxLength,
+      getClientRects: () => [{ width: 20, height: 20 }],
+      getAttribute: () => null,
+      querySelectorAll: (selector: string) => {
+        const out: FakeNode[] = [];
+        const walk = (cur: FakeNode) => {
+          for (const child of cur.children) {
+            if (selector === "input" && child.isInput) out.push(child);
+            walk(child);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    parent?.children.push(node);
+    return node;
+  }
+
+  function runOtpBoxes(scope: FakeNode | null, doc: FakeNode, length: number): FakeNode[] {
+    const prevDocument = (globalThis as Record<string, unknown>)["document"];
+    const prevStyle = (globalThis as Record<string, unknown>)["getComputedStyle"];
+    (globalThis as Record<string, unknown>)["document"] = doc;
+    (globalThis as Record<string, unknown>)["getComputedStyle"] = () => ({ visibility: "visible", display: "inline-block" });
+    try {
+      const finder = new Function(`return (${OTP_BOXES});`)() as (root: FakeNode | null, count: number) => FakeNode[];
+      return finder(scope, length);
+    } finally {
+      if (prevDocument === undefined) delete (globalThis as Record<string, unknown>)["document"];
+      else (globalThis as Record<string, unknown>)["document"] = prevDocument;
+      if (prevStyle === undefined) delete (globalThis as Record<string, unknown>)["getComputedStyle"];
+      else (globalThis as Record<string, unknown>)["getComputedStyle"] = prevStyle;
+    }
+  }
+
+  test("finds 4+4 segmented 8-character boxes both unscoped and within a container", () => {
+    const doc = makeNode(null, "doc");
+    const device = makeNode(doc, "device");
+    const left = makeNode(device, "left");
+    const right = makeNode(device, "right");
+    for (let i = 0; i < 4; i += 1) makeNode(left, `L${i}`, 1);
+    for (let i = 0; i < 4; i += 1) makeNode(right, `R${i}`, 1);
+    const expected = ["L0", "L1", "L2", "L3", "R0", "R1", "R2", "R3"];
+    expect(runOtpBoxes(null, doc, 8).map((el) => el.id)).toEqual(expected);
+    expect(runOtpBoxes(device, doc, 8).map((el) => el.id)).toEqual(expected);
+  });
+
+  test("does not escape --within scope when the scoped half has fewer boxes than the code", () => {
+    const doc = makeNode(null, "doc");
+    const device = makeNode(doc, "device");
+    const left = makeNode(device, "left");
+    const right = makeNode(device, "right");
+    for (let i = 0; i < 4; i += 1) makeNode(left, `L${i}`, 1);
+    for (let i = 0; i < 4; i += 1) makeNode(right, `R${i}`, 1);
+    expect(runOtpBoxes(left, doc, 8)).toEqual([]);
+  });
+
+  test("preserves an 8-box group when a sibling nested 4-box widget exists in the same container", () => {
+    const doc = makeNode(null, "doc");
+    const scope = makeNode(doc, "scope");
+    for (let i = 0; i < 8; i += 1) makeNode(scope, `D${i}`, 1);
+    const nested = makeNode(scope, "nested");
+    for (let i = 0; i < 4; i += 1) makeNode(nested, `N${i}`, 1);
+    expect(runOtpBoxes(scope, doc, 8).map((el) => el.id)).toEqual(["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]);
+  });
+});
