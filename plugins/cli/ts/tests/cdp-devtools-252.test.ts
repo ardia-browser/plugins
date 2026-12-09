@@ -13,6 +13,7 @@ import { checkCdpArgs, parseCdp } from "../src/browse/commands/cdp.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { laneOf } from "../src/browse/daemon/lanes.ts";
+import { reactionWaits } from "../src/browse/changes/observe.ts";
 import { Daemon as BrowseDaemon } from "../src/browse/daemon/server.ts";
 import { dumps } from "../src/json.ts";
 import { renderPlain, type Result } from "../src/browse/daemon/render.ts";
@@ -416,6 +417,22 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     }
   });
 
+  test("listening calls leave pending page reactions alone and resolve tabs without refreshing targets", async () => {
+    for (const argv of [["events"], ["--target", "t1", "wait", "Page.*"], ["session"]]) expect(reactionWaits("cdp", argv), argv.join(" ")).toBe(false);
+    for (const argv of [["Page.reload"], ["reset"], ["--target", "events", "Page.reload"]]) expect(reactionWaits("cdp", argv), argv.join(" ")).toBe(true);
+    const { state, browser } = borrowedState();
+    await dispatch(ctxOf(state, "TARGET"), "cdp", ["Log.enable"]);
+    const before = browser.methods().filter((method) => method === "Target.getTargets").length;
+    await dispatch(ctxOf(state), "cdp", ["events", "--target", "t22"]);
+    await dispatch(ctxOf(state), "cdp", ["session", "--target", "browser"]);
+    await dispatch(ctxOf(state), "cdp", ["wait", "Log.*", "--target", "t22", "--since", "0", "--timeout", "2s"]);
+    expect(browser.methods().filter((method) => method === "Target.getTargets").length).toBe(before);
+    state.targetInfos.set("T7", { targetId: "T7", type: "page", url: "http://127.0.0.1/7.html" });
+    const missing = await failure(() => dispatch(ctxOf(state), "cdp", ["events", "--target", "t99"]));
+    expect(missing.code).toBe("tab_not_found");
+    expect(browser.methods().filter((method) => method === "Target.getTargets").length).toBe(before + 1);
+  });
+
   test("help covers every form", () => {
     const help = commandHelp("cdp");
     for (const form of ["cdp <Domain.method>", "--session <sessionId>", "cdp events", "cdp wait", "cdp session", "cdp reset", "Browser.close"]) expect(help).toContain(form);
@@ -442,6 +459,7 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
       out.reset = (await tab.cdpReset()).detached;
       try { await tab.cdpEvents({ bogus: 1 }); } catch (e) { out.bad = e.message; }
       try { await page.cdp(""); } catch (e) { out.noMethod = e.message; }
+      try { await page.cdp("events"); } catch (e) { out.subcommand = e.message; }
       return out;
     `;
     try {
@@ -460,6 +478,7 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
         reset: true,
         bad: "page.cdpEvents() doesn't take bogus; it takes match, sessionId, limit, since, clear, target",
         noMethod: 'cdp() takes a DevTools method name first, like "Page.getLayoutMetrics"',
+        subcommand: 'cdp() takes a DevTools method name first, like "Page.getLayoutMetrics"',
       });
       expect(browser.sent.find((entry) => entry.method === "Runtime.evaluate" && entry.params["expression"] === "1")?.params).toEqual({ expression: "1", returnByValue: true });
     } finally {
@@ -563,6 +582,43 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
 });
 
 describe("MCP: DevTools stay within two tools, fenced and reachable on a fresh session (#252)", () => {
+  test("later bare cdp calls on the tab MCP picked itself are retried with --target; a tab the agent picked is not", async () => {
+    for (const [agentPicked, expected] of [[false, ["cdp", "Runtime.evaluate", "--target", "t2"]], [true, null]] as const) {
+      const seen: string[][] = [];
+      let borrowed = false;
+      const daemon: Daemon = {
+        async run(request) {
+          seen.push(request.argv);
+          if (request.argv[0] === "tab" && request.argv[1] === "active") {
+            borrowed = true;
+            return { exit: 0, out: `${JSON.stringify({ success: true, data: { tabId: "t2", title: "Desk", url: "https://desk.test/" }, error: null })}\n`, err: "", code: null };
+          }
+          if (request.argv[0] === "tab") return { exit: 0, out: `${JSON.stringify({ success: true, data: { tabs: [] }, error: null })}\n`, err: "", code: null };
+          if (!borrowed) return { exit: 1, out: "", err: "✗ This session has no tab yet\n", code: "no_session_tab" };
+          if (request.argv.includes("--target")) return { exit: 0, out: "✓ ok\n", err: "", code: null };
+          return { exit: 1, out: "", err: "✗ This session is using your tab [t2] (picked with `tab active`), so it won't send raw DevTools calls to it\n", code: "borrowed_tab" };
+        },
+      };
+      const server = new McpServer({ daemon, version: "1" });
+      const act = async (command: string, args: string[]) => {
+        const reply = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "browser_act", arguments: { command, args } } });
+        return reply?.["result"] as { isError?: boolean };
+      };
+      if (agentPicked) await act("tab", ["active"]);
+      else expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
+      seen.length = 0;
+      const second = await act("cdp", ["Runtime.evaluate"]);
+      const calls = seen.filter((argv) => argv[0] === "cdp");
+      if (expected === null) {
+        expect(second.isError).toBe(true);
+        expect(calls).toEqual([["cdp", "Runtime.evaluate"]]);
+      } else {
+        expect(second.isError).toBeUndefined();
+        expect(calls).toEqual([["cdp", "Runtime.evaluate"], [...expected]]);
+      }
+    }
+  });
+
   test("tools/list advertises DevTools and raw CDP inside the budget", async () => {
     const server = new McpServer({ daemon: { run: async () => ({ exit: 0, out: "", err: "", code: null }) }, version: "1" });
     const reply = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });

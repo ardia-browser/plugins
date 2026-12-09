@@ -1660,8 +1660,8 @@ Events: the daemon's DevTools connection forwards every event it receives (`Brow
 no longer keeps to the `EVENTS` list); the session's own tab sessions still only act on `EVENTS`, and every event of a
 raw session, or of a child session it attached (`Target.attachedToTarget` on it, after `Target.setAutoAttach` with
 `flatten: true` or a `Target.attachToTarget`), goes to that raw session's buffer in `cdp/raw.ts`: the last 1,000 events,
-at most 8 MiB of params (one event's params over 1 MiB are kept as `{truncated, chars}`), and at most 32 MiB across
-every buffer (past that the largest buffers give up their oldest events), with a count of the ones dropped. Events
+at most 8 Mi characters of params as JSON text (one event's params over 1 Mi characters are kept as `{truncated, chars}`),
+and at most 32 Mi characters across every buffer (past that the largest buffers give up their oldest events), with a count of the ones dropped. Events
 are kept as their JSON text, so a buffer holds what arrived, not live objects. `--target browser` on an engine that refuses `attachToBrowserTarget` (`shared`) buffers the browser
 connection's own events. `cdp events [--target] [--session <id>] [--match <pattern>] [--limit 100] [--since <seq>]
 [--clear]` prints the newest `--limit` (100) matches oldest first, each with its `#seq` (`--json`: `{target, sessionId,
@@ -1673,7 +1673,7 @@ session or a child, also one that has since detached, and reads its owner's buff
 next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
 `interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session), `tab_gone`,
 `session_closing` (the session closed) or `connection_lost`; with no raw session on that target yet it fails at once with `no_data`. `cdp events`, `cdp wait`
-and `cdp session` only read the buffers, so with `--target` or `--session`, or on a tab the session has already
+and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--session`, or on a tab the session has already
 attached, they run on the daemon's read lane beside every other command (waits count against their own reply slots,
 so pending waits never hold up other reads), and inside a script they skip the script's per-tab gate: a
 `page.waitForCdpEvent(...)` started before the `page.cdp(...)` or action that causes the event resolves instead of
@@ -1693,7 +1693,9 @@ are page content too. Inside `script` and the REPL a page handle the script boun
 `page.cdpReset`, `page.console`, `page.errors`, `page.network`, `page.styles`, `page.issues`, `page.perf`,
 `page.a11y`, `page.vitals`, `page.cookies`, `page.storage`, `page.logpoint`, `page.trace`, `page.profiler` and
 `page.highlight` run the matching commands and return their `data`. Over MCP, `browser_act` with `cdp` on a session
-with no tab yet picks the active tab and retries with `--target <tab>`, so the retry isn't refused as `borrowed_tab`.
+with no tab yet picks the active tab and retries with `--target <tab>`, so the retry isn't refused as `borrowed_tab`;
+a later `cdp` call refused as `borrowed_tab` on that same auto-picked tab is retried with `--target <tab>` too, while a
+tab the agent picked itself still has to be named.
 Text mode prints the whole result, as `--json` does: it skips the output cap (`--max-output` doesn't cut it), because
 part of a JSON value is no use, and failing instead would come after a call that may have changed something, inviting
 a retry that repeats it. Ask for less with params when a result would be large. An answer over the daemon's 256 MiB

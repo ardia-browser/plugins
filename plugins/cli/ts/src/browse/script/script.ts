@@ -8,7 +8,7 @@ import { shlexQuote, shlexSplit } from "../../pylib/shlex.ts";
 import { PyException, pyLen } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { Ctx } from "../commands/ctx.ts";
-import { cdpSubcommand } from "../commands/cdp.ts";
+import { listensOnly } from "../commands/cdp-args.ts";
 import { canonical, dispatch, OWNERS, register, SKIPPED } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
@@ -48,7 +48,6 @@ export const FATAL = ["outcome_unknown", "connection_lost"];
 export const READ_BATCH = 100;
 export const STATE_PREVIEW_CHARS = 1500;
 export const CONCURRENT_CALLS: ReadonlySet<string> = new Set(["get", "is", "read"]);
-export const LISTENING_CDP: ReadonlySet<string> = new Set(["events", "wait", "session"]);
 export const MAX_PENDING = 1000;
 export const MAX_CALLS = 200_000;
 export const RESULT_LIMIT = 64 * 1024 * 1024;
@@ -836,7 +835,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
       run.steps.push({ call: index, command: commandName(given), line: request["line"], ok });
     }
   }
-  if (name === "cdp" && LISTENING_CDP.has(cdpSubcommand(words.slice(1)))) {
+  if (name === "cdp" && listensOnly(words.slice(1))) {
     let listened = false;
     try {
       const answer = await run.admitted(async () => {

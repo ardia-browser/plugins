@@ -674,7 +674,7 @@
   const NETWORK_FLAGS = { filter: "--filter", type: "--type", method: "--method", status: "--status", clear: "--clear", reload: "--reload", content: "--content", abort: "--abort", body: "--body" };
   const COOKIE_FLAGS = { url: "--url", domain: "--domain", path: "--path", httpOnly: "--httpOnly", secure: "--secure", sameSite: "--sameSite", expires: "--expires", curl: "--curl" };
   const cdpArgv = (method, params, options) => {
-    if (typeof method !== "string" || !method) throw new TypeError("cdp() takes a DevTools method name first, like \"Page.getLayoutMetrics\"");
+    if (typeof method !== "string" || !/^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/.test(method)) throw new TypeError("cdp() takes a DevTools method name first, like \"Page.getLayoutMetrics\"");
     if (params !== undefined && params !== null && !plainObject(params)) throw new TypeError("cdp() takes the method's params as an object");
     const opts = options === undefined || options === null ? {} : options;
     if (!plainObject(opts)) throw new TypeError("cdp() takes { sessionId, timeout, target, raw } as its options");

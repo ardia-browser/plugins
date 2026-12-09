@@ -1,4 +1,5 @@
 import { sessionOwner } from "../cdp/raw.ts";
+import { LISTENING_CDP } from "../commands/cdp-args.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
 import { parse } from "../commands/parse.ts";
@@ -12,7 +13,6 @@ export const EXCLUSIVE: ReadonlySet<string> = new Set([
   "network", "plugin", "diff", "addinitscript", "removeinitscript", "frame", "highlight", "react", "vitals", "a11y", "upload", "download",
 ]);
 const CLEAR_FLAGS = { "--clear": "bool" } as const;
-const LISTENING: ReadonlySet<string> = new Set(["events", "wait", "session"]);
 
 export type TabLane = { kind: "tab"; primary: boolean; keys: Keys; bound: () => string | null };
 export type Lane = { kind: "read" } | { kind: "exclusive" } | TabLane;
@@ -90,7 +90,7 @@ export function laneOf(name: string, words: readonly string[], state: State): La
     const target = parsedOrNull(() => cdpTarget(parsed.options));
     const session = typeof parsed.options["session"] === "string" ? parsed.options["session"] : null;
     const key = target ?? (session === null ? null : sessionOwner(state, session));
-    if (LISTENING.has(parsed.sub) && listenable(state, key)) return { kind: "read" };
+    if (LISTENING_CDP.has(parsed.sub) && listenable(state, key)) return { kind: "read" };
     if (key === null) return session === null ? primaryLane(state) : { kind: "exclusive" };
     if (key === BROWSER_TARGET) return { kind: "exclusive" };
     return explicitLane(state, key);

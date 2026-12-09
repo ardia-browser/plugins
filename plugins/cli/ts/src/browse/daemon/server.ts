@@ -22,7 +22,7 @@ import { wallSeconds } from "../tokens.ts";
 import { release as releaseClaims } from "./claims.ts";
 import { type DaemonConfig } from "./config.ts";
 import { type Grant, TabScheduler } from "./scheduler.ts";
-import { cdpSubcommand } from "../commands/cdp.ts";
+import { cdpSubcommand } from "../commands/cdp-args.ts";
 import { laneOf, SESSION_LANE } from "./lanes.ts";
 import { bindCommandLock } from "../capture/store.ts";
 import { closeCaptures } from "../capture/close.ts";

@@ -10,46 +10,15 @@ import type { State } from "../state/state.ts";
 import { borrowedTab } from "./borrowed.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
-import { type Flags, need, parse } from "./parse.ts";
+
+export { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand } from "./cdp-args.ts";
+import { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand } from "./cdp-args.ts";
+import { need, parse } from "./parse.ts";
 import { noteRawThrottle } from "../changes/throttle.ts";
 
-export const CDP_METHOD = /^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/u;
-export const CDP_USAGE =
-  "cdp <Domain.method> [--params <json>|-] [--param k=v | k:=json] [--target browser|<tab>] [--session <sessionId>] [--timeout 30s]";
-export const CDP_SUBCOMMANDS = ["events", "wait", "session", "reset"] as const;
-export type CdpSubcommand = "call" | (typeof CDP_SUBCOMMANDS)[number];
-export const CDP_SUBCOMMAND_USAGE: Readonly<Record<CdpSubcommand, string>> = {
-  call: CDP_USAGE,
-  events: "cdp events [--target browser|<tab>] [--session <sessionId>] [--match <pattern>] [--limit 100] [--since <seq>] [--clear]",
-  wait: "cdp wait <Domain.event|Domain.*> [--target browser|<tab>] [--session <sessionId>] [--since <seq>] [--timeout 10s]",
-  session: "cdp session [--target browser|<tab>]",
-  reset: "cdp reset [--target browser|<tab>]",
-};
-export const CDP_SUBCOMMAND_FLAGS: Readonly<Record<CdpSubcommand, Flags>> = {
-  call: { "--params": "value", "--param": "multi", "--target": "value", "--session": "value", "--timeout": "value" },
-  events: { "--target": "value", "--session": "value", "--match": "value", "--limit": "value", "--since": "value", "--clear": "bool" },
-  wait: { "--target": "value", "--session": "value", "--since": "value", "--timeout": "value" },
-  session: { "--target": "value" },
-  reset: { "--target": "value" },
-};
-export const CDP_FLAGS: Flags = Object.assign({}, ...Object.values(CDP_SUBCOMMAND_FLAGS)) as Flags;
 const WAIT_TIMEOUT = 10;
 
 export type CdpParsed = { sub: CdpSubcommand; options: Record<string, unknown>; args: string[] };
-
-export function cdpSubcommand(argv: readonly string[]): CdpSubcommand {
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index] as string;
-    if (token === "--") return "call";
-    if (token.startsWith("-")) {
-      const name = token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
-      if (CDP_FLAGS[name] !== undefined && CDP_FLAGS[name] !== "bool" && !token.includes("=")) index += 1;
-      continue;
-    }
-    return (CDP_SUBCOMMANDS as readonly string[]).includes(token) ? (token as CdpSubcommand) : "call";
-  }
-  return "call";
-}
 
 export function parseCdp(argv: readonly string[]): CdpParsed {
   const sub = cdpSubcommand(argv);
@@ -172,16 +141,32 @@ async function explicitTarget(ctx: Ctx, target: string | null): Promise<Where | 
   return null;
 }
 
-async function listeningTarget(ctx: Ctx, target: string | null, sessionId: string | null = null): Promise<Where> {
-  const named = await explicitTarget(ctx, target);
-  if (named !== null) return named;
-  if (sessionId !== null) {
-    const owner = raw.sessionOwner(ctx.state, sessionId);
-    if (owner === null) throw raw.unknownSession(sessionId);
-    return { key: owner, label: labelOf(ctx.state, owner) };
+async function knownTab(state: State, target: string): Promise<string> {
+  try {
+    return await state.findTab(target);
+  } catch (error) {
+    if (!(error instanceof BrowseError) || error.code !== "tab_not_found") throw error;
   }
-  const page = await ctx.state.page();
-  return { key: page.targetId, label: ctx.state.tabId(page.targetId) };
+  await state.connect();
+  await state.refreshTargets();
+  return state.findTab(target);
+}
+
+async function listeningTarget(ctx: Ctx, target: string | null, sessionId: string | null = null): Promise<Where> {
+  const state = ctx.state;
+  if (target === raw.BROWSER) return { key: raw.BROWSER, label: raw.BROWSER };
+  if (target !== null) {
+    const targetId = await knownTab(state, target);
+    return { key: targetId, label: state.tabId(targetId) };
+  }
+  if (sessionId !== null) {
+    const owner = raw.sessionOwner(state, sessionId);
+    if (owner === null) throw raw.unknownSession(sessionId);
+    return { key: owner, label: labelOf(state, owner) };
+  }
+  if (ctx.boundTarget !== null) return { key: ctx.boundTarget, label: state.tabId(ctx.boundTarget) };
+  const page = await state.page();
+  return { key: page.targetId, label: state.tabId(page.targetId) };
 }
 
 function labelOf(state: State, key: string): string {
@@ -256,7 +241,7 @@ async function events(ctx: Ctx, options: Record<string, unknown>): Promise<Resul
   const dropped = Number(data["dropped"]);
   const more = Number(data["more"]);
   if (more > 0) lines.push(`(${more} more matching; ${options["since"] === undefined ? "--limit shows more" : `next: --since ${String(data["next"])}`})`);
-  if (dropped > 0) lines.push(`(${dropped} older events dropped; the buffer keeps the last ${raw.EVENT_LIMIT})`);
+  if (dropped > 0) lines.push(`(${dropped} older events dropped to keep the buffer under its limits)`);
   const attached = raw.sessionInfo(ctx.state, where.key)["attached"] === true;
   const empty = attached ? "(no events)" : `(no events: no cdp session on ${where.label} yet; turn a domain on with \`cdp Domain.enable\`)`;
   return new Result(data, lines.length > 0 ? lines.join("\n") : empty, true);

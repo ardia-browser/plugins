@@ -71,13 +71,13 @@ export type ServerOptions = { daemon: Daemon; version: string; log?: (line: stri
 
 type TabProbe = { active: TabInfo | null; tabs: TabInfo[] } | null;
 
-function retargeted(request: DaemonRequest, command: string, picked: DaemonAnswer): DaemonRequest {
-  if (command !== "cdp") return request;
+const BORROWED_TAB = /your tab \[([\w.-]{1,40})\]/u;
+
+function retargeted(request: DaemonRequest, command: string, tabId: string | null): DaemonRequest {
+  if (command !== "cdp" || tabId === null || !/^[\w.-]{1,40}$/u.test(tabId)) return request;
   const args = request.argv.slice(1);
   if (args.includes("--") || args.some((arg) => arg === "--target" || arg.startsWith("--target="))) return request;
-  const tab = parseActiveTab(picked);
-  if (tab === null || !/^[\w.-]{1,40}$/u.test(tab.id)) return request;
-  return { ...request, argv: [...request.argv, "--target", tab.id] };
+  return { ...request, argv: [...request.argv, "--target", tabId] };
 }
 
 export class McpServer {
@@ -88,6 +88,7 @@ export class McpServer {
   replSupported = true;
   private replConfirmed = false;
   private seenTab: string | undefined;
+  private autoPicked: string | null = null;
   private readonly inFlight = new Map<string, AbortController>();
   private readonly log: (line: string) => void;
 
@@ -195,7 +196,14 @@ export class McpServer {
         answer = await this.daemon.run(request, signal);
         if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
           const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
-          if (picked.exit === 0) answer = await this.daemon.run(retargeted(request, call.command, picked), signal);
+          if (picked.exit === 0) {
+            const tabId = parseActiveTab(picked)?.id || null;
+            if (call.command === "cdp") this.autoPicked = tabId;
+            answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
+          }
+        } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {
+          const again = retargeted(request, call.command, BORROWED_TAB.exec(answer.err)?.[1] === this.autoPicked ? this.autoPicked : null);
+          if (again !== request) answer = await this.daemon.run(again, signal);
         }
       } else throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     } catch (error) {
