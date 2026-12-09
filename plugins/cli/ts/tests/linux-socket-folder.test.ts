@@ -5,6 +5,8 @@ import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
+import { fromControl } from "../src/browse/endpoint.ts";
+import { NotConnected } from "../src/browse/state/apptabs.ts";
 import { call, ControlFailure, type Failure } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { LINUX } from "../src/paths.ts";
@@ -304,4 +306,23 @@ linuxTest("a socket a crashed app left in ardia-gpui doesn't hide an Ardia answe
   } finally {
     await old.stop();
   }
+});
+
+linuxTest("browse asks the next socket for its DevTools endpoint when the app's own one is a crashed app's leftover", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const app = staleSocket(path.join(root, ".local", "share", "ardia-gpui"));
+  const beside = staleSocket(old);
+  const file = path.join(old, "ArdiaControl.json");
+  fs.writeFileSync(file, JSON.stringify({ port: 9222, browser: "/devtools/browser/abc", pid: process.pid, generation: 3 }), { mode: 0o600 });
+  const asked: string[] = [];
+  const endpoint = await withEnv({ HOME: root }, () =>
+    fromControl(file, null, async (socket) => {
+      asked.push(socket);
+      if (socket === app) throw new NotConnected("nothing accepts");
+      return { port: 9222, token: "s".repeat(43), generation: 3 };
+    }),
+  );
+  assert.deepEqual(asked, [app, beside]);
+  assert.ok(endpoint.ws?.startsWith("ws://127.0.0.1:9222/devtools/browser/abc"));
 });

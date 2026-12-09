@@ -7,7 +7,7 @@ import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { parseQsl, quote, urlsplit } from "../pylib/urllib.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
-import { announcePath } from "./daemon/announce.ts";
+import { announcePath, announcePaths } from "./daemon/announce.ts";
 import { ControlRefused, controlGrant, MethodUnknown, NotConnected, releaseControlGrant } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
@@ -15,6 +15,7 @@ import { isSpace, strip } from "../py.ts";
 import { codePoints } from "../pystr.ts";
 import { reprText } from "../pylib/str.ts";
 import { decimalValue } from "../pylib/unicode.ts";
+import { firstAccepting } from "../socket-folder.ts";
 
 export const CONTROL_FILE = "ArdiaControl.json";
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
@@ -314,9 +315,18 @@ function grantedEndpoint(answer: unknown): { port: bigint; token: string; genera
 
 export async function fromControl(file: string, signal: AbortSignal | null = currentSignal(), call: EndpointCall = askSocket, pids?: (pid: number, sig: 0) => unknown): Promise<Endpoint> {
   let record = readControlFile(file, pids);
+  let socketFile = announcePath(file);
   let answer: unknown;
   try {
-    answer = await call(announcePath(file), signal);
+    answer = await firstAccepting(
+      announcePaths(file),
+      async (candidate) => {
+        const granted = await call(candidate, signal);
+        socketFile = candidate;
+        return granted;
+      },
+      (error) => error instanceof NotConnected,
+    );
   } catch (error) {
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
@@ -336,7 +346,7 @@ export async function fromControl(file: string, signal: AbortSignal | null = cur
     }
     return endpointOf(record, granted.port, granted.token);
   } catch (error) {
-    releaseControlGrant(announcePath(file), null, DEVTOOLS_ENDPOINT_METHOD);
+    releaseControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD);
     throw error;
   }
 }

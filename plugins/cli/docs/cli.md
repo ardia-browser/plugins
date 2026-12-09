@@ -109,8 +109,8 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
 - `ardia theme new|use|list|check|get|set|unset` makes, picks, edits and checks themes: colours, type, metrics,
   layout and icons. `ardia theme set KEY VALUE` changes one key of the active theme (`dark.accent`,
   `metrics.radius.row`, `icons.chevron.down`) and a running Ardia restyles at once (see `docs/config.md`, Themes).
-- `ardia run COMMAND [ARG]` runs one of Ardia's commands over `<data dir>/ArdiaControl.sock` (see
-  `docs/automation.md`).
+- `ardia run COMMAND [ARG]` runs one of Ardia's commands over the control socket, `<data dir>/ArdiaControl.sock` (on
+  Linux without `--data-dir`, found as How it finds Ardia says; see `docs/automation.md`).
 - `ardia commands` lists the commands `run` takes (see `docs/automation.md`).
 - `ardia windows` lists the windows and their tabs (see `docs/automation.md`). With `--json` each tab also has
   `targetId`, the DevTools page target `ardia browse` attaches to (null when the tab's page isn't loaded), and
@@ -135,7 +135,8 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
   output shows control characters in page text, titles and names as `\u00NN` (`ts/src/printable.ts`), so a page
   title can't drive the terminal (an OSC 52 clipboard write, say): see Terminal output.
 - `ardia call METHOD [--params JSON|-] [-p key=value]… [-p key:=json]… [--timeout S] [--json] [--data-dir DIR]` sends
-  any method to `<data dir>/ArdiaControl.sock` (`hello` first, as every control command does) and prints the result:
+  any method to the control socket (`<data dir>/ArdiaControl.sock`, found on Linux as How it finds Ardia says; `hello`
+  first, as every control command does) and prints the result:
   JSON with `--json`, otherwise a readable `key: value` / `- item` outline with control characters escaped, or
   `✓ METHOD` for a null result. `--params` is a JSON object (`-` reads it from stdin, up to 1 MB in bytes); `-p key=value`
   sets a string and `-p key:=json` any JSON value, and `-p` wins over `--params` for the same key. Params are checked
@@ -2333,8 +2334,9 @@ The app writes `ArdiaControl.json` when the setting is on:
 `{"port":P,"browser":"/devtools/browser/<guid>","token":"…","pid":…,"generation":N}` (`token` may be absent). The CLI opens it without
 following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. A `pid`
 that `kill(pid, 0)` answers with EPERM counts as alive, since an agent sandbox (Codex, Seatbelt) can forbid signals to
-Ardia: the CLI then checks `ArdiaControl.sock` (beside the control file on Linux, one folder up on macOS, the same
-place the app announces callers on) without following links, and goes ahead only when it is a socket the user owns
+Ardia: the CLI then checks `ArdiaControl.sock` (one folder up on macOS; beside the control file on Linux, except that
+for the installed `~/.config/ardia` it tries `ardia-gpui` first, as How it finds Ardia says; the same place the app
+announces callers on) without following links, and goes ahead only when it is a socket the user owns
 and the process answering it runs as the user (peer credentials); otherwise it stops there, so a stale file with a
 recycled pid never sends its token anywhere, and the line says why: no socket, nothing accepting, a socket someone
 else owns or serves, or a refusal a sandbox or the folder's permissions may cause.

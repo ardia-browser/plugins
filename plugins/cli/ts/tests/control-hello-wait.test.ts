@@ -14,7 +14,7 @@ const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "hw-")));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
 
-type Held = { dir: string; connections: () => number; stop(): Promise<void> };
+type Held = { dir: string; connections: () => number; open: () => number; stop(): Promise<void> };
 
 function holding(holdMs: number | undefined): Promise<Held> {
   counter += 1;
@@ -42,6 +42,7 @@ function holding(holdMs: number | undefined): Promise<Held> {
       resolve({
         dir,
         connections: () => connections,
+        open: () => sockets.size,
         stop: () => {
           for (const socket of sockets) socket.destroy();
           return new Promise((done) => server.close(() => done()));
@@ -155,6 +156,7 @@ test("stopping the hooks service while its hello waits at the prompt leaves at o
     await service.stop();
     const left = await Promise.race([running.then(() => "left"), new Promise((resolve) => setTimeout(() => resolve("still waiting"), 1500))]);
     assert.equal(left, "left");
+    await until(() => ardia.open() === 0);
     assert.deepEqual(lines, []);
   } finally {
     await service.stop();

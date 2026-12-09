@@ -3,7 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
-import { appSocket, chooseSocket } from "../../socket-folder.ts";
+import { appSocket, socketOrder } from "../../socket-folder.ts";
 
 export const ANNOUNCE_TIMEOUT = 1.0;
 export const SOCKET_FILE = "ArdiaControl.sock";
@@ -58,12 +58,16 @@ export function wire(caller: Caller): Record<string, string> {
   return caller.app ? { name: caller.name, app: caller.app } : { name: caller.name };
 }
 
-export function announcePath(controlFile: string, linux: boolean = LINUX): string {
+export function announcePaths(controlFile: string, linux: boolean = LINUX): readonly [string, ...string[]] {
   const folder = path.dirname(controlFile);
   const root = linux ? folder : path.dirname(folder);
   const beside = path.join(root, SOCKET_FILE);
   const app = appSocket(root, linux);
-  return app === undefined ? beside : chooseSocket([app, beside]);
+  return app === undefined ? [beside] : socketOrder([app, beside]);
+}
+
+export function announcePath(controlFile: string, linux: boolean = LINUX): string {
+  return announcePaths(controlFile, linux)[0];
 }
 
 function usableSocket(file: string): boolean {
