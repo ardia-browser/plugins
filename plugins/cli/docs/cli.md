@@ -1600,10 +1600,25 @@ for cookies, `set viewport` for `set device`, …; `NOT_YET` and `FULL_CONTROL_A
 `ts/src/browse/daemon-errors.ts`). The refusal itself is the capability test: the command always tries the method, and only an
 engine that refuses it gets the message, so nothing depends on the version string. A refusal of anything else, a
 method no command here is known to need, says this Ardia doesn't allow it and that 0.2.49 or later allows every
-method. A refusal with a reason (a tab the command didn't open, a URL, a target) also comes only from an older engine,
-and says 0.2.49 or later has no such limit. Nothing in the command
+method. A refusal with a reason an older engine gave (a tab the command didn't open, a URL, an option:
+`OLDER_ENGINE_REASONS`) says 0.2.49 or later has no such limit. A reason the current engine still gives
+(`on that target`, `while a private window is open`) or one this command doesn't know yet says what Ardia refused and
+nothing about updating, since the code can't tell an update would help. Nothing in the command
 changes. `set viewport` isn't one of them: the policy allows `Emulation.setDeviceMetricsOverride` with a width,
 height, scale and mobile on a tab the session opened and took off-screen.
+
+`download`, `wait --download`, `set permission` and `clipboard read|write` are the exception, and an update doesn't help
+them. They send `Browser.setDownloadBehavior` or `Browser.setPermission` on the browser target, and since
+ardia-browser/ardia #5922 (first in v0.2.50-nightly.3) the engine's token policy refuses those there on purpose
+(`ac_cli_token_policy.cc`; `spec/control-socket.md`, "Private stays private on the token connection too"): they would
+change downloads or permissions for every profile, private ones included. They fail with exit 1,
+`code: "policy_refused"` and `data.reason` `on the browser target`, and the message says Ardia blocks the method on
+purpose, that updating Ardia won't allow it, and `Instead:` what to do (`NOT_YET` in `ts/src/browse/daemon-errors.ts`:
+for `download`, `read --links … --list` and `read --http --raw` for a public file, otherwise ask the user to download
+it; for `wait --download`, ask the user to download the file; for `set permission`, ask the user to allow it when the
+site asks). The reasons `with browserContextId` and `on a token connection` read the same way
+(`ON_PURPOSE_REASONS`). An Ardia from 0.2.49 until #5922 allows these commands, and one older than 0.2.49 refuses
+them with no reason and the update message above.
 
 | Command | Needs |
 | --- | --- |
@@ -1613,11 +1628,11 @@ height, scale and mobile on a tab the session opened and took off-screen.
 | `set offline`, `set headers` | `Network.emulateNetworkConditions`, `Network.setExtraHTTPHeaders` |
 | `set credentials`, `network route` | `Fetch.enable` (and `Fetch.fulfillRequest`, `failRequest`, `continueRequest`) |
 | `upload` | `DOM.setFileInputFiles` (the paths are resolved against the current directory and must be files) |
-| `download <sel> <path>`, `wait --download [path]` | `Browser.setDownloadBehavior` with `allowAndName` into the destination's folder and `eventsEnabled`, then `default` again (`wait --download` waits for the next download that starts after it; `download` clicks and saves) |
+| `download <sel> <path>`, `wait --download [path]` | `Browser.setDownloadBehavior` with `allowAndName` into the destination's folder and `eventsEnabled`, then `default` again (`wait --download` waits for the next download that starts after it; `download` clicks and saves). Blocked on purpose by the current engine, see above |
 | `highlight` | `Overlay.enable`, `Overlay.highlightNode` |
 | `clipboard copy\|paste` | `Input.dispatchKeyEvent` with the `copy`/`paste` editing commands |
-| `clipboard read\|write` | `Browser.setPermission` |
-| `set permission` | `Browser.setPermission` |
+| `clipboard read\|write` | `Browser.setPermission`. Blocked on purpose by the current engine, see above |
+| `set permission` | `Browser.setPermission`. Blocked on purpose by the current engine, see above |
 | `trace start`, `profiler start` | `Tracing.start` (`Tracing.end` only ends a recording that started) |
 | `record start\|restart` | `Page.startScreencast` (and ffmpeg on PATH for the WebM) |
 | `stream enable` | `Page.startScreencast` |
@@ -1708,7 +1723,7 @@ a retry that repeats it. Ask for less with params when a result would be large. 
 (`MAX_RESPONSE`, measured once the result is JSON-escaped and wrapped in the answer) fails with exit 1 and
 `code: "result_too_large"`, saying the call did run and how to ask for less; a single DevTools message over 256 MiB
 still ends the connection (`connection_lost`), as for every command. Telemetry: the browse command event's `subcommand` `cdp`, with `error_code`
-`policy_refused` from an older engine.
+`policy_refused` from an older engine, or for a method the current engine blocks on purpose (see above).
 
 WebUI pages are tabs too: `tab list`, `tab <id>` and `open` take `chrome://`, `chrome-extension://`,
 `chrome-untrusted://` and `devtools://` pages (`PAGE_SCHEMES` in `ts/src/browse/state/state.ts`), which an older engine refuses to attach
