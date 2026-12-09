@@ -20,7 +20,7 @@ export function appSocket(root: string, linux: boolean = LINUX): string | undefi
 }
 
 export function servesGpuiFolder(socket: string, linux: boolean = LINUX): boolean {
-  return linux && dirname(socket) === gpuiDataDir();
+  return linux && dirname(socket) === gpuiDataDir() && present(dirname(socket));
 }
 
 export function gpuiConfigDir(): string {

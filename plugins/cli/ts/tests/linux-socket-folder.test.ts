@@ -580,6 +580,9 @@ linuxTest("the hooks runner serves the hooks.json of the app it reaches: ~/.conf
   writeHooks(gpuiHooks, "gpui-served");
   writeHooks(oldHooks, "old-served");
   const appFolder = path.join(root, ".local", "share", "ardia-gpui");
+  await withEnv({ HOME: root }, () => {
+    assert.equal(hooksFile(undefined), oldHooks);
+  });
   const gpui = await serve(appFolder, "gpui");
   try {
     await withEnv({ HOME: root }, () => {
