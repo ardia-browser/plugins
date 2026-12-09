@@ -130,7 +130,7 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect(raw.sessionInfo(state, "TARGET")["children"]).toEqual([]);
   });
 
-  test("--session sends to a child through the guard: forbidden methods never leave, unknown sessions are refused", async () => {
+  test("--cdp-session sends to a child through the guard: forbidden methods never leave, unknown sessions are refused", async () => {
     const { state, peer, conn } = await wired();
     await raw.send(state, "TARGET", "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, 5);
     conn().send({ method: "Target.attachedToTarget", params: { sessionId: "FRAME", targetInfo: { targetId: "F2", type: "iframe", url: "https://ads.test/" } }, sessionId: RAW_TAB });
