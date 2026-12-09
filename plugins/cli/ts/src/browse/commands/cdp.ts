@@ -142,7 +142,7 @@ function refuseRawOnBorrowed(ctx: Ctx, page: Page, method: string): void {
     throw new BrowseError(
       `This session is using your tab [${tab}] (picked with \`tab active\`), so it won't send raw DevTools calls to it ` +
         `unless you name it. To send this one there anyway: \`ardia browse cdp ${method} --target ${tab}\`; to browse on ` +
-        "your own, use `ardia browse open <url>`",
+        `your own, use \`ardia browse open <url>\`${ctx.state.scriptsRunning > 0 ? `; in a script: page.cdp(method, params, { target: "${tab}" }), or a handle from attachActiveTab()` : ""}`,
       { tabId: tab },
       "borrowed_tab",
     );

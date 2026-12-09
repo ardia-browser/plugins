@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import "./libc-loaded.ts";
 import "../src/browse/commands/all.ts";
 import { splitGlobals } from "../src/browse/args.ts";
@@ -9,7 +11,10 @@ import * as raw from "../src/browse/cdp/raw.ts";
 import { dispatch, hooks } from "../src/browse/commands/all.ts";
 import { checkCdpArgs, parseCdp } from "../src/browse/commands/cdp.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
+import { parseConfig } from "../src/browse/daemon/config.ts";
 import { laneOf } from "../src/browse/daemon/lanes.ts";
+import { Daemon as BrowseDaemon } from "../src/browse/daemon/server.ts";
+import { dumps } from "../src/json.ts";
 import { renderPlain, type Result } from "../src/browse/daemon/render.ts";
 import { BrowseError, ConnectionLost, Usage } from "../src/browse/daemon-errors.ts";
 import { commandHelp } from "../src/browse/help.ts";
@@ -129,6 +134,8 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     await until(() => raw.ownerOf(state, "FRAME") === "TARGET");
     conn().send({ method: "Target.attachedToTarget", params: { sessionId: "GRANDCHILD", targetInfo: { targetId: "W2", type: "worker" } }, sessionId: "FRAME" });
     await until(() => raw.ownerOf(state, "GRANDCHILD") === "TARGET");
+    conn().send({ method: "Target.attachedToTarget", params: { sessionId: "GREAT", targetInfo: { targetId: "W3", type: "worker" } }, sessionId: "GRANDCHILD" });
+    await until(() => raw.ownerOf(state, "GREAT") === "TARGET");
     expect(await raw.sendToSession(state, "FRAME", "Runtime.evaluate", { expression: "1" }, 5)).toEqual({ echo: { expression: "1" } });
     expect(peer.methods("Runtime.evaluate").map((message) => message["sessionId"])).toEqual(["FRAME"]);
     for (const method of ["Page.crash", "Browser.close", "Browser.crashGpuProcess", "Network.crashSomething"]) {
@@ -139,7 +146,8 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect([unknown.constructor, unknown.code]).toEqual([BrowseError, "not_found"]);
     conn().send({ method: "Target.detachedFromTarget", params: { sessionId: "FRAME" }, sessionId: RAW_TAB });
     await until(() => raw.ownerOf(state, "FRAME") === null);
-    expect(raw.ownerOf(state, "GRANDCHILD")).toBeNull();
+    expect([raw.ownerOf(state, "GRANDCHILD"), raw.ownerOf(state, "GREAT")]).toEqual([null, null]);
+    expect(raw.sessionInfo(state, "TARGET")["children"]).toEqual([]);
   });
 
   test("wait wakes on the next match, takes buffered ones only with since, and fails cleanly on timeout, abort, reset, detach and loss", async () => {
@@ -162,7 +170,7 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect(raw.sessionInfo(state, "TARGET")["waiting"]).toBe(1);
     const reset = await raw.resetSession(state, "TARGET");
     expect(reset).toEqual({ target: "TARGET", detached: true, sessionId: RAW_TAB, cleared: 2 });
-    expect(((await resetting) as BrowseError).code).toBe("reset");
+    expect(((await resetting) as BrowseError).code).toBe("cdp_reset");
     expect(peer.methods("Target.detachFromTarget").map((message) => message["params"])).toEqual([{ sessionId: RAW_TAB }]);
     expect(raw.sessionInfo(state, "TARGET")).toMatchObject({ attached: false, buffered: 0, waiting: 0 });
     conn().send({ method: "Target.detachedFromTarget", params: { sessionId: RAW_TAB } });
@@ -170,11 +178,20 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect(again).toBe("attached");
     const detaching = raw.waitForEvent(state, "TARGET", "Page.*", { timeout: 5 });
     conn().send({ method: "Target.detachedFromTarget", params: { sessionId: RAW_TAB } });
-    expect(((await caught(detaching)) as BrowseError).code).toBe("tab_detached");
+    expect(((await caught(detaching)) as BrowseError).code).toBe("cdp_detached");
     await raw.send(state, "TARGET", "Page.enable", {}, 5);
     const losing = raw.waitForEvent(state, "TARGET", "Page.*", { timeout: 5 });
     conn().socket.destroy();
     expect(await caught(losing)).toBeInstanceOf(ConnectionLost);
+  });
+
+  test("closing the session ends a pending wait as session_closing, not as a lost connection", async () => {
+    const { state } = await wired();
+    await raw.send(state, "TARGET", "Page.enable", {}, 5);
+    const closing = caught(raw.waitForEvent(state, "TARGET", "Page.*", { timeout: 5 }));
+    await state.disconnect();
+    const error = (await closing) as BrowseError;
+    expect([error.constructor, error.code]).toEqual([BrowseError, "session_closing"]);
   });
 
   test("the buffer keeps the last 1,000 events, pages without losing any, clears only what it showed and caps memory", async () => {
@@ -352,17 +369,21 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     expect(splitGlobals(["open", "x.test", "--session", "work"]).found.value("session")).toBe("work");
   });
 
-  test("lanes: listening runs beside everything on an attached tab, a --session call on its own tab's lane", async () => {
+  test("lanes: listening runs beside everything, a --session call on its own tab's lane, waits in their own producer bucket", async () => {
     const { state } = borrowedState();
     state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "http://127.0.0.1/2.html" });
     state.tabIds.set("T2", "t2");
-    const unattached = laneOf("cdp", ["events", "--target", "t2"], state);
-    expect(unattached.kind === "tab" && !unattached.primary).toBe(true);
+    expect(laneOf("cdp", ["events", "--target", "t2"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["wait", "Page.*", "--target", "t2"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["wait", "Page.*", "--target", "t9"], state).kind).toBe("tab");
+    const unattachedCurrent = laneOf("cdp", ["wait", "Page.*"], state);
+    expect(unattachedCurrent.kind === "tab" && unattachedCurrent.primary).toBe(true);
     await state.page("TARGET");
-    expect(laneOf("cdp", ["events", "--target", "t22"], state).kind).toBe("read");
     expect(laneOf("cdp", ["wait", "Page.*"], state).kind).toBe("read");
     expect(laneOf("cdp", ["session", "--target", "browser"], state).kind).toBe("read");
     expect(laneOf("cdp", ["reset", "--target", "browser"], state).kind).toBe("exclusive");
+    const named = laneOf("cdp", ["Page.reload", "--target", "t2"], state);
+    expect(named.kind === "tab" && !named.primary).toBe(true);
     const primary = laneOf("cdp", ["Page.enable"], state);
     expect(primary.kind === "tab" && primary.primary).toBe(true);
     expect(laneOf("cdp", ["Runtime.evaluate", "--session", "S"], state).kind).toBe("exclusive");
@@ -372,10 +393,27 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "http://127.0.0.1/2.html" });
     const onOwner = laneOf("cdp", ["Runtime.evaluate", "--session", owned], state);
     expect(onOwner.kind === "tab" && !onOwner.primary && onOwner.keys()).toEqual(["T2"]);
+    expect(laneOf("cdp", ["wait", "Runtime.*", "--session", owned], state).kind).toBe("read");
     state.onEvent("Log.entryAdded", { entry: { text: "on t2" } }, owned);
     const fromOwner = await dispatch(ctxOf(state), "cdp", ["events", "--session", owned]);
     expect(fromOwner.data).toMatchObject({ target: "t2", events: [{ method: "Log.entryAdded", sessionId: owned }] });
     expect((await failure(() => dispatch(ctxOf(state), "cdp", ["events", "--session", "NOT-OURS"]))).code).toBe("not_found");
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "ardia-252-")));
+    fs.mkdirSync(path.join(tmp, "Browse"), { recursive: true, mode: 0o700 });
+    fs.chmodSync(tmp, 0o700);
+    const key = "0123456789abcdef01234567";
+    const config = new Map<string, unknown>([["session", "w252"], ["namespace", "default"], ["key", key], ["data_root", tmp], ["ws", null], ["port", null], ["data_dir", null], ["endpoint_label", "test"], ["idle_timeout_ms", 60000n], ["debug", false], ["no_auto_dialog", false], ["pin_tab", null], ["for_plugin", false], ["owner", key]]);
+    const daemon = new BrowseDaemon(parseConfig(dumps(config as never, "spaced")));
+    try {
+      daemon.state.browser = new FakeBrowser() as never;
+      const lane = (argv: string[]) => (daemon as unknown as { producerLane(request: Record<string, unknown>): string }).producerLane({ argv });
+      expect([lane(["cdp", "wait", "Page.*", "--target", "browser"]), lane(["cdp", "events", "--target", "browser"]), lane(["cdp", "Page.enable"]), lane(["close"])]).toEqual(["wait", "read", "other", "other"]);
+      expect(daemon.producing).toEqual({ read: 0, other: 0, wait: 0 });
+    } finally {
+      if (daemon.lockFd !== null) fs.closeSync(daemon.lockFd);
+      fs.closeSync(daemon.dirFd);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test("help covers every form", () => {
@@ -390,7 +428,7 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
     const { state, browser } = borrowedState();
     const code = `
       const out = {};
-      try { await page.cdp("Page.getLayoutMetrics"); } catch (e) { out.bare = e.code; }
+      try { await page.cdp("Page.getLayoutMetrics"); } catch (e) { out.bare = e.code; out.hint = e.message.includes('page.cdp(method, params, { target: "t22" })'); }
       const tab = await getTabByTargetId("TARGET");
       out.bound = await tab.cdp("Page.getLayoutMetrics");
       out.raw = (await tab.cdp("Runtime.evaluate", { expression: "1", returnByValue: true }, { raw: true })).session;
@@ -411,6 +449,7 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
       expect(result.pageContent).toBe(true);
       expect((result.data as { value: unknown }).value).toEqual({
         bare: "borrowed_tab",
+        hint: true,
         bound: { cssVisualViewport: { clientWidth: 1000, clientHeight: 700 } },
         raw: "kept",
         browser: { product: "Ardia/1" },

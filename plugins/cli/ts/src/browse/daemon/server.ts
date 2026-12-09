@@ -22,6 +22,7 @@ import { wallSeconds } from "../tokens.ts";
 import { release as releaseClaims } from "./claims.ts";
 import { type DaemonConfig } from "./config.ts";
 import { type Grant, TabScheduler } from "./scheduler.ts";
+import { cdpSubcommand } from "../commands/cdp.ts";
 import { laneOf, SESSION_LANE } from "./lanes.ts";
 import { bindCommandLock } from "../capture/store.ts";
 import { closeCaptures } from "../capture/close.ts";
@@ -138,7 +139,7 @@ export class Daemon {
   private server: net.Server | null = null;
   private readonly persistentSockets = new Set<{ stopAccepting: () => void; drain: () => Promise<void>; destroy: () => void }>();
   private readonly callerCache = new Map<string, Caller | null>();
-  readonly producing = { read: 0, other: 0 };
+  readonly producing: Record<ProducerLane, number> = { read: 0, other: 0, wait: 0 };
   private readonly recordedThinIds = new Map<string, number>();
   private readonly outstandingThinIds = new Set<string>();
   private readonly cancelledThinIds = new Set<string>();
@@ -608,24 +609,24 @@ export class Daemon {
     }
   }
 
-  private enterDaemonProducer(readLane: boolean): boolean {
-    if ((readLane ? this.producing.read : this.producing.other) >= DAEMON_PRODUCERS_PER_LANE) return false;
-    if (readLane) this.producing.read += 1;
-    else this.producing.other += 1;
+  private enterDaemonProducer(lane: ProducerLane): boolean {
+    if (this.producing[lane] >= DAEMON_PRODUCERS_PER_LANE) return false;
+    this.producing[lane] += 1;
     return true;
   }
 
-  private leaveDaemonProducer(readLane: boolean): void {
-    if (readLane) this.producing.read -= 1;
-    else this.producing.other -= 1;
+  private leaveDaemonProducer(lane: ProducerLane): void {
+    this.producing[lane] -= 1;
     this.responses.wake();
   }
 
-  private isReadLane(request: Request): boolean {
+  private producerLane(request: Request): ProducerLane {
     const argv = Array.isArray(request["argv"]) ? (request["argv"] as unknown[]) : [];
     const name = argv.length > 0 ? canonical(String(argv[0])) : "";
-    if (name === "" || name === "close") return false;
-    return laneOf(name, argv.slice(1).map(String), this.state).kind === "read";
+    if (name === "" || name === "close") return "other";
+    const words = argv.slice(1).map(String);
+    if (laneOf(name, words, this.state).kind !== "read") return "other";
+    return name === "cdp" && cdpSubcommand(words) === "wait" ? "wait" : "read";
   }
 
   private async encodeRequest(
@@ -809,12 +810,11 @@ export class Daemon {
       pendingWrites.track(writing);
       return writing;
     };
-    const producers = { read: 0, other: 0 };
-    const enterProducer = (readLane: boolean): boolean => {
-      if (outbound.pressured || (readLane ? producers.read : producers.other) >= PRODUCERS_PER_LANE) return false;
-      if (!this.enterDaemonProducer(readLane)) return false;
-      if (readLane) producers.read += 1;
-      else producers.other += 1;
+    const producers: Record<ProducerLane, number> = { read: 0, other: 0, wait: 0 };
+    const enterProducer = (lane: ProducerLane): boolean => {
+      if (outbound.pressured || producers[lane] >= PRODUCERS_PER_LANE) return false;
+      if (!this.enterDaemonProducer(lane)) return false;
+      producers[lane] += 1;
       return true;
     };
     const errorReply = (reqId: number | null, text: string, code: string): Buffer => {
@@ -863,8 +863,8 @@ export class Daemon {
         try {
           let encoded: Buffer;
           try {
-            const readLane = this.isReadLane(req);
-            await this.responses.until(() => enterProducer(readLane), stop.signal, outbound);
+            const lane = this.producerLane(req);
+            await this.responses.until(() => enterProducer(lane), stop.signal, outbound);
             try {
               if (stop.signal.aborted) throw new Cancelled();
               encoded = await this.encodeRequest(req, stop, reqId, () => closed, async (bytes) => {
@@ -872,9 +872,8 @@ export class Daemon {
                 reservation.bytes = bytes;
               });
             } finally {
-              if (readLane) producers.read -= 1;
-              else producers.other -= 1;
-              this.leaveDaemonProducer(readLane);
+              producers[lane] -= 1;
+              this.leaveDaemonProducer(lane);
             }
           } catch (error) {
             if (error instanceof Gone) return;
@@ -1040,8 +1039,8 @@ export class Daemon {
       const reservation: Admitted = { bytes: 0, release: () => {} };
       try {
         const execute = (async () => {
-          const readLane = this.isReadLane(request);
-          await this.responses.until(() => this.enterDaemonProducer(readLane), stop.signal, outbound);
+          const lane = this.producerLane(request);
+          await this.responses.until(() => this.enterDaemonProducer(lane), stop.signal, outbound);
           try {
             if (stop.signal.aborted) throw new Cancelled();
             return await this.encodeRequest(request, stop, null, () => socket.destroyed || socket.writableEnded, async (bytes) => {
@@ -1049,7 +1048,7 @@ export class Daemon {
               reservation.bytes = bytes;
             });
           } finally {
-            this.leaveDaemonProducer(readLane);
+            this.leaveDaemonProducer(lane);
           }
         })();
         const task = { done: execute.catch(() => undefined), stop, startedAt: monotonic() };
@@ -1488,6 +1487,7 @@ export function readRequest(socket: net.Socket): { line: Promise<Buffer>; gone: 
 }
 
 export const CONNECTION_RESPONSE_BUDGET = MAX_RESPONSE + 4 * 1024 * 1024;
+export type ProducerLane = "read" | "other" | "wait";
 export const PRODUCERS_PER_LANE = 4;
 export const DAEMON_PRODUCERS_PER_LANE = 2 * PRODUCERS_PER_LANE;
 export const DAEMON_RESPONSE_BUDGET = 2 * MAX_RESPONSE;

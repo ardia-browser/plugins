@@ -9,6 +9,8 @@ export const ERROR_CODES: Readonly<Record<string, CodeHelp>> = {
   ambiguous: { means: "several elements match; the message lists them with refs", remedy: "ardia browse snapshot -i" },
   ardia_too_old: { means: "this Ardia's engine lacks a DevTools method the command needs; update Ardia", remedy: "ardia methods" },
   borrowed_tab: { means: "the session works in your tab (`tab active`) and won't do this there without naming it", remedy: "ardia browse tab list" },
+  cdp_detached: { means: "Ardia detached the raw DevTools session `cdp wait` listened on; turn its domain on again", remedy: "ardia browse cdp session" },
+  cdp_reset: { means: "`cdp reset` ended the `cdp wait`", remedy: "ardia browse cdp session" },
   covered: { means: "another element sits on top of the target", remedy: "ardia browse screenshot --annotate" },
   daemon_timeout: { means: "the session's daemon didn't answer in time", remedy: "ardia browse session list" },
   daemon_unreachable: { means: "Ardia or the session's daemon can't be reached (exit 2)", remedy: "ardia browse session list" },

@@ -154,11 +154,18 @@ function dropChild(raw: RawSessions, key: string, child: string | null): void {
   if (child === null) return;
   const held = raw.children.get(key);
   if (held === undefined || !held.has(child)) return;
-  for (const [sessionId, info] of [...held]) {
-    if (sessionId !== child && info.parent !== child) continue;
+  const gone = new Set([child]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [sessionId, info] of held) {
+      if (gone.has(sessionId) || info.parent === null || !gone.has(info.parent)) continue;
+      gone.add(sessionId);
+      grew = true;
+    }
+  }
+  for (const sessionId of gone) {
     held.delete(sessionId);
     raw.owners.delete(sessionId);
-    if (sessionId !== child) dropChild(raw, key, sessionId);
   }
 }
 
@@ -177,7 +184,7 @@ function failWaiters(raw: RawSessions, key: string, error: Error): void {
 
 function detachedError(key: string): BrowseError {
   const where = key === BROWSER ? "the browser" : "that tab";
-  return new BrowseError(`The raw DevTools session on ${where} was detached while cdp wait was waiting; run the cdp call that turns its domain on again`, null, "tab_detached");
+  return new BrowseError(`The raw DevTools session on ${where} was detached while cdp wait was waiting; run the cdp call that turns its domain on again`, null, "cdp_detached");
 }
 
 export function rawSessionOf(state: State, key: string): string | null {
@@ -443,12 +450,16 @@ export function waitForEvent(state: State, key: string, pattern: string, options
 }
 
 function watchLoss(state: State, raw: RawSessions): void {
-  const link = state.browser?.link ?? null;
-  if (link === null || raw.watchedLink === link) return;
+  const browser = state.browser;
+  const link = browser?.link ?? null;
+  if (browser === null || link === null || raw.watchedLink === link) return;
   raw.watchedLink = link;
   void link.whenLost().then(() => {
     if (raw.watchedLink === link) raw.watchedLink = null;
-    for (const key of raw.logs.keys()) failWaiters(raw, key, new ConnectionLost());
+    const closing = browser.closedByUs;
+    for (const key of raw.logs.keys()) {
+      failWaiters(raw, key, closing ? new BrowseError("The session closed while cdp wait was waiting", null, "session_closing") : new ConnectionLost());
+    }
   });
 }
 
@@ -480,7 +491,7 @@ export async function resetSession(state: State, key: string): Promise<Record<st
   raw.sessions.delete(key);
   raw.reset.delete(key);
   dropOwned(raw, key);
-  failWaiters(raw, key, new BrowseError("cdp reset ended this cdp wait", null, "reset"));
+  failWaiters(raw, key, new BrowseError("cdp reset ended this cdp wait", null, "cdp_reset"));
   const log = raw.logs.get(key);
   const cleared = log?.events.length ?? 0;
   if (log !== undefined) {

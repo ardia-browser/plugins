@@ -64,7 +64,11 @@ function parsedOrNull<T>(read: () => T): T | null {
 function listenable(state: State, key: string | null): boolean {
   if (state.lost || !state.connected) return false;
   if (key === BROWSER_TARGET) return true;
-  const resolved = key === null ? state.current : tabNamed(state, key);
+  if (key !== null) {
+    const named = tabNamed(state, key);
+    return named !== null && state.targetInfos.has(named);
+  }
+  const resolved = state.current;
   if (resolved === null || !state.targetInfos.has(resolved)) return false;
   const page = state.pages.get(resolved);
   return page !== undefined && state.attachedFully(page);

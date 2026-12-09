@@ -138,6 +138,8 @@ next line is `remedy: <command>` (`--json`: `remedy`): run it. Other codes are t
 | `ambiguous` | several elements match; the message lists them with refs | `ardia browse snapshot -i` |
 | `ardia_too_old` | this Ardia's engine lacks a DevTools method the command needs; update Ardia | `ardia methods` |
 | `borrowed_tab` | the session works in your tab (`tab active`) and won't do this there without naming it | `ardia browse tab list` |
+| `cdp_detached` | Ardia detached the raw DevTools session `cdp wait` listened on; turn its domain on again | `ardia browse cdp session` |
+| `cdp_reset` | `cdp reset` ended the `cdp wait` | `ardia browse cdp session` |
 | `covered` | another element sits on top of the target | `ardia browse screenshot --annotate` |
 | `daemon_timeout` | the session's daemon didn't answer in time | `ardia browse session list` |
 | `daemon_unreachable` | Ardia or the session's daemon can't be reached (exit 2) | `ardia browse session list` |
