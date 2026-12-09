@@ -417,7 +417,7 @@ export async function controlGrant(
   if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
-  if (stat === "unsafe") throw new ControlRefused("unsafe", "the control socket isn't a socket the user owns");
+  if (stat === "unsafe") throw new UnsafeSocket();
   const key = grantKey(file, caller, method);
   const conn: ControlConn = new ControlConn(key, file, stat.dev, stat.ino, caller, () => {
     if (heldGrants.get(key) === conn) heldGrants.delete(key);
@@ -489,6 +489,12 @@ export class NotConnected extends ControlRefused {
   }
 }
 
+export class UnsafeSocket extends ControlRefused {
+  constructor() {
+    super("unsafe", "the control socket isn't a socket the user owns");
+  }
+}
+
 export class MethodUnknown extends ControlRefused {
   constructor(message: string) {
     super("unknown_method", message);
@@ -521,7 +527,7 @@ export async function controlCall(
   if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
-  if (stat === "unsafe") throw new ControlRefused("unsafe", "the control socket isn't a socket the user owns");
+  if (stat === "unsafe") throw new UnsafeSocket();
   const key = controlKey(file, caller);
   const poolable = POOLABLE_CONTROL.has(method) && !(method === "tabs.diagnostics" && params?.["clear"]);
   const pooled = poolKey(file, caller, method);

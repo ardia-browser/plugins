@@ -5,8 +5,8 @@ import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
-import { fromControl } from "../src/browse/endpoint.ts";
-import { NotConnected } from "../src/browse/state/apptabs.ts";
+import { DEVTOOLS_ENDPOINT_METHOD, fromControl } from "../src/browse/endpoint.ts";
+import { NotConnected, releaseControlGrant } from "../src/browse/state/apptabs.ts";
 import { call, ControlFailure, type Failure } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { LINUX } from "../src/paths.ts";
@@ -334,4 +334,28 @@ linuxTest("browse asks the next socket for its DevTools endpoint when the app's 
   assert.deepEqual(asked, [app, beside]);
   assert.ok(endpoint.ws.startsWith("ws://127.0.0.1:9222/devtools/browser/abc"));
   assert.equal(endpoint.control, beside);
+});
+
+linuxTest("browse passes over an app socket the user may not connect to, as the control commands do, for the next one that answers", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const appFolder = path.join(root, ".local", "share", "ardia-gpui");
+  fs.mkdirSync(appFolder, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(appFolder, "ArdiaControl.sock"), "not a socket the user's Ardia made");
+  const server = await serve(old, "webui");
+  server.replies.set("control.devtoolsEndpoint", () => ({ port: 9222, token: "s".repeat(43), generation: 3 }));
+  const file = path.join(old, "ArdiaControl.json");
+  fs.writeFileSync(file, JSON.stringify({ port: 9222, browser: "/devtools/browser/abc", pid: process.pid, generation: 3 }), { mode: 0o600 });
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(), ["webui"]);
+      const endpoint = await fromControl(file, null);
+      assert.equal(endpoint.control, path.join(old, "ArdiaControl.sock"));
+      assert.ok(endpoint.ws.endsWith(`token=${"s".repeat(43)}`));
+    });
+    assert.equal(server.of("control.devtoolsEndpoint").length, 1);
+  } finally {
+    releaseControlGrant(path.join(old, "ArdiaControl.sock"), null, DEVTOOLS_ENDPOINT_METHOD);
+    await server.stop();
+  }
 });

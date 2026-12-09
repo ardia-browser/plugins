@@ -8,7 +8,7 @@ import { addSecret, redact } from "../redact.ts";
 import { parseQsl, quote, urlsplit } from "../pylib/urllib.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, releaseControlGrant } from "./state/apptabs.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, releaseControlGrant, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
 import { isSpace, strip } from "../py.ts";
@@ -325,6 +325,10 @@ function grantedEndpoint(answer: unknown): { port: bigint; token: string; genera
   return { port, token, generation };
 }
 
+function passedOver(error: unknown): boolean {
+  return error instanceof NotConnected || error instanceof UnsafeSocket;
+}
+
 export async function fromControl(file: string, signal: AbortSignal | null = currentSignal(), call: EndpointCall = askSocket, pids?: (pid: number, sig: 0) => unknown): Promise<Endpoint> {
   let record = readControlFile(file, pids);
   const candidates = announcePaths(file);
@@ -339,11 +343,11 @@ export async function fromControl(file: string, signal: AbortSignal | null = cur
           socketFile = candidate;
           return granted;
         } catch (error) {
-          if (!(error instanceof NotConnected)) socketFile = candidate;
+          if (!passedOver(error)) socketFile = candidate;
           throw error;
         }
       },
-      (error) => error instanceof NotConnected,
+      passedOver,
     );
   } catch (error) {
     if (error instanceof Cancelled) throw error;
