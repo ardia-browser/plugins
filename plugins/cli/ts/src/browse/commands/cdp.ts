@@ -283,7 +283,7 @@ async function reset(ctx: Ctx, options: Record<string, unknown>): Promise<Result
   const data = await raw.resetSession(ctx.state, where.key);
   data["target"] = where.label;
   const text = data["sessionId"] === null ? `✓ No cdp session on ${where.label}; cleared ${String(data["cleared"])} events` : `✓ Detached the cdp session on ${where.label} and cleared ${String(data["cleared"])} events`;
-  return new Result(data, text);
+  return new Result(data, text, true);
 }
 
 export async function cmdCdp(ctx: Ctx, argv: string[]): Promise<Result> {

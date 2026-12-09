@@ -840,7 +840,13 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
     try {
       const answer = await run.admitted(async () => {
         run.started.add(request.id);
-        return answerCall(run.ctx, words, index, false, false, target, run.heals);
+        const out = await answerCall(run.ctx, words, index, false, false, target, run.heals);
+        if (out.ok || out.code !== "no_session_tab" || target !== null) return out;
+        try {
+          return (await run.adoptActiveTab()) ? await answerCall(run.ctx, words, index, false, false, null, run.heals) : out;
+        } catch (error) {
+          return pageFailure(error, index);
+        }
       });
       listened = answer.ok;
       return answer.ok ? answer : { ...answer, call: index };

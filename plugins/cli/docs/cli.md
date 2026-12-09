@@ -1671,8 +1671,8 @@ nothing still buffered. A pattern is `Domain.event`, `Domain.*`, `Domain`, a `*`
 most 256 characters), or several with commas; `--clear` removes the events it printed. `--session` names a raw
 session or a child, also one that has since detached, and reads its owner's buffer; any other id is `not_found`. `cdp wait <pattern> [--target] [--session <id>] [--since <seq>] [--timeout 10s]` returns the
 next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
-`interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session), `tab_gone`,
-`session_closing` (the session closed) or `connection_lost`; with no raw session on that target yet it fails at once with `no_data`. `cdp events`, `cdp wait`
+`interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session, or the child session `--session` named), `tab_gone`,
+`session_closing` (the session closed) or `connection_lost`; with no raw session on that target it fails at once with `no_data`, after `--since` has looked in the buffer. `cdp events`, `cdp wait`
 and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--session`, or on a tab the session has already
 attached, they run on the daemon's read lane beside every other command (waits count against their own reply slots,
 so pending waits never hold up other reads), and inside a script they skip the script's per-tab gate: a

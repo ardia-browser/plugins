@@ -1,3 +1,4 @@
+import { ALIASES } from "../browse/tables.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -71,6 +72,7 @@ export type ServerOptions = { daemon: Daemon; version: string; log?: (line: stri
 
 type TabProbe = { active: TabInfo | null; tabs: TabInfo[] } | null;
 
+const PICKS_TAB: ReadonlySet<string> = new Set(["tab", "open", "close", "here", "window"]);
 const BORROWED_TAB = /your tab \[([\w.-]{1,40})\]/u;
 
 function retargeted(request: DaemonRequest, command: string, tabId: string | null): DaemonRequest {
@@ -188,9 +190,12 @@ export class McpServer {
     let answer: DaemonAnswer;
     let screenshot = false;
     try {
-      if (name === REPL_TOOL) answer = await this.runRepl(args, signal);
-      else if (name === ACT_TOOL) {
+      if (name === REPL_TOOL) {
+        this.autoPicked = null;
+        answer = await this.runRepl(args, signal);
+      } else if (name === ACT_TOOL) {
         const call = actCall(args);
+        if (PICKS_TAB.has(ALIASES[call.command] ?? call.command)) this.autoPicked = null;
         screenshot = SCREENSHOT_COMMANDS.has(call.command);
         const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
         answer = await this.daemon.run(request, signal);
@@ -198,7 +203,7 @@ export class McpServer {
           const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
           if (picked.exit === 0) {
             const tabId = parseActiveTab(picked)?.id || null;
-            if (call.command === "cdp") this.autoPicked = tabId;
+            this.autoPicked = tabId;
             answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
           }
         } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {

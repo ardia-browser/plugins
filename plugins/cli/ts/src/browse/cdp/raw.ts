@@ -33,7 +33,7 @@ export type ChildSession = { sessionId: string; parent: string | null; targetId:
 export type EventQuery = { sessionId?: string | null; match?: string | null; limit?: number | null; clear?: boolean; since?: number | null };
 export type WaitOptions = { sessionId?: string | null; timeout?: number | null; since?: number | null; signal?: AbortSignal | null };
 
-type Waiter = { matches: (event: RawEvent) => boolean; resolve: (event: RawEvent) => void; reject: (error: Error) => void };
+type Waiter = { sessionId: string | null; matches: (event: RawEvent) => boolean; resolve: (event: RawEvent) => void; reject: (error: Error) => void };
 
 class EventLog {
   events: RawEvent[] = [];
@@ -167,6 +167,16 @@ function dropChild(raw: RawSessions, key: string, child: string | null): void {
     held.delete(sessionId);
     raw.owners.delete(sessionId);
   }
+  const log = raw.logs.get(key);
+  for (const waiter of [...(log?.waiters ?? [])]) {
+    if (waiter.sessionId === null || !gone.has(waiter.sessionId)) continue;
+    log?.waiters.delete(waiter);
+    waiter.reject(childDetached(waiter.sessionId));
+  }
+}
+
+function childDetached(sessionId: string): BrowseError {
+  return new BrowseError(`The child DevTools session ${sessionId} cdp wait was listening on was detached`, null, "cdp_detached");
 }
 
 function dropOwned(raw: RawSessions, key: string): void {
@@ -404,20 +414,22 @@ export function waitForEvent(state: State, key: string, pattern: string, options
   const sessionId = options.sessionId ?? null;
   const since = options.since ?? null;
   const signal = options.signal === undefined ? currentSignal() : options.signal;
+  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && matches(event.method);
+  const buffered = raw.logs.get(key);
+  if (sessionId !== null && !knownSession(raw, key, buffered, sessionId)) return Promise.reject(unknownSession(sessionId));
+  if (since !== null) {
+    const early = buffered?.events.find((event) => event.seq > since && wanted(event));
+    if (early !== undefined) return Promise.resolve(plain(early));
+  }
   const held = raw.browser === state.browser && raw.sessions.has(key);
   if (!held) {
     const where = key === BROWSER ? "--target browser" : "that tab";
     return Promise.reject(
-      new BrowseError(`cdp wait has no DevTools session on ${where} to listen on yet: turn the domain on first, like \`ardia browse cdp Page.enable\``, null, "no_data"),
+      new BrowseError(`cdp wait has no DevTools session on ${where} to listen on: turn the domain on first, like \`ardia browse cdp Page.enable\``, null, "no_data"),
     );
   }
+  if (sessionId !== null && raw.sessions.get(key) !== sessionId && raw.owners.get(sessionId) !== key) return Promise.reject(childDetached(sessionId));
   const log = logOf(raw, key);
-  if (sessionId !== null && !knownSession(raw, key, log, sessionId)) return Promise.reject(unknownSession(sessionId));
-  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && matches(event.method);
-  if (since !== null) {
-    const early = log.events.find((event) => event.seq > since && wanted(event));
-    if (early !== undefined) return Promise.resolve(plain(early));
-  }
   const timeout = options.timeout ?? 10;
   watchLoss(state, raw);
   return new Promise((resolve, reject) => {
@@ -433,7 +445,7 @@ export function waitForEvent(state: State, key: string, pattern: string, options
       if (error !== null) reject(error);
       else resolve(plain(event as RawEvent));
     };
-    const waiter: Waiter = { matches: wanted, resolve: (event) => finish(null, event), reject: (error) => finish(error, null) };
+    const waiter: Waiter = { sessionId, matches: wanted, resolve: (event) => finish(null, event), reject: (error) => finish(error, null) };
     log.waiters.add(waiter);
     const ms = timerMs(timeout);
     if (ms !== null) stopTimer = later(ms, () => finish(new BrowseError(`No ${pattern} event came in ${timeout}s`, null, "timeout"), null));

@@ -145,8 +145,12 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     }
     const unknown = (await caught(raw.sendToSession(state, "DAEMON-OWN", "Runtime.evaluate", {}, 5))) as BrowseError;
     expect([unknown.constructor, unknown.code]).toEqual([BrowseError, "not_found"]);
+    const childWait = caught(raw.waitForEvent(state, "TARGET", "Runtime.*", { sessionId: "GREAT", timeout: 5 }));
+    expect(raw.sessionInfo(state, "TARGET")["waiting"]).toBe(1);
     conn().send({ method: "Target.detachedFromTarget", params: { sessionId: "FRAME" }, sessionId: RAW_TAB });
     await until(() => raw.ownerOf(state, "FRAME") === null);
+    const ended = (await childWait) as BrowseError;
+    expect([ended.code, raw.sessionInfo(state, "TARGET")["waiting"]]).toEqual(["cdp_detached", 0]);
     expect([raw.ownerOf(state, "GRANDCHILD"), raw.ownerOf(state, "GREAT")]).toEqual([null, null]);
     expect(raw.sessionInfo(state, "TARGET")["children"]).toEqual([]);
   });
@@ -184,6 +188,17 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     const losing = raw.waitForEvent(state, "TARGET", "Page.*", { timeout: 5 });
     conn().socket.destroy();
     expect(await caught(losing)).toBeInstanceOf(ConnectionLost);
+  });
+
+  test("wait --since still finds a buffered event after Ardia detached the raw session", async () => {
+    const { state, conn } = await wired();
+    await raw.send(state, "TARGET", "Page.enable", {}, 5);
+    conn().send({ method: "Page.loadEventFired", params: { timestamp: 1 }, sessionId: RAW_TAB });
+    await until(() => methods(state, "TARGET").length === 1);
+    conn().send({ method: "Target.detachedFromTarget", params: { sessionId: RAW_TAB } });
+    await until(() => raw.sessionInfo(state, "TARGET")["attached"] === false);
+    expect(await raw.waitForEvent(state, "TARGET", "Page.loadEventFired", { since: 0, timeout: 1 })).toMatchObject({ seq: 1, method: "Page.loadEventFired" });
+    expect(((await caught(raw.waitForEvent(state, "TARGET", "Page.loadEventFired", { timeout: 1 }))) as BrowseError).code).toBe("no_data");
   });
 
   test("closing the session ends a pending wait as session_closing, not as a lost connection", async () => {
@@ -323,6 +338,7 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     expect(info.data).toMatchObject({ target: "t22", attached: true, buffered: 1 });
     const cleared = await dispatch(ctxOf(state, "TARGET"), "cdp", ["reset"]);
     expect(cleared.data).toMatchObject({ target: "t22", detached: true, cleared: 1 });
+    expect([info.pageContent, cleared.pageContent]).toEqual([true, true]);
     expect(browser.methods()).toContain("Target.detachFromTarget");
     expect((await dispatch(ctxOf(state, "TARGET"), "cdp", ["session"])).data).toMatchObject({ attached: false, buffered: 0 });
     const help = await dispatch(ctxOf(state), "cdp", ["events", "--help"]);
@@ -505,6 +521,24 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
     }
   });
 
+  test("in a fresh REPL a listening call adopts the user's active tab like every other call", async () => {
+    const { state } = borrowedState();
+    state.current = null;
+    state.attached = null;
+    state.takeActive = async () => {
+      state.current = "TARGET";
+      state.attached = "TARGET";
+      return "TARGET";
+    };
+    try {
+      const result = await cmdScript(new Ctx(state, {}, process.cwd(), {}, "const info = await page.cdpSession(); [info.target, info.attached]", "script"), ["--repl"]);
+      expect((result.data as { value: unknown }).value).toEqual(["t22", false]);
+      expect(state.current as string | null).toBe("TARGET");
+    } finally {
+      dropRepl(state);
+    }
+  });
+
   test("the DevTools helpers run the matching browse commands with their flags", async () => {
     const { state } = borrowedState();
     const seen: string[][] = [];
@@ -583,7 +617,12 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
 
 describe("MCP: DevTools stay within two tools, fenced and reachable on a fresh session (#252)", () => {
   test("later bare cdp calls on the tab MCP picked itself are retried with --target; a tab the agent picked is not", async () => {
-    for (const [agentPicked, expected] of [[false, ["cdp", "Runtime.evaluate", "--target", "t2"]], [true, null]] as const) {
+    for (const [first, expected] of [
+      ["cdp", ["cdp", "Runtime.evaluate", "--target", "t2"]],
+      ["snapshot", ["cdp", "Runtime.evaluate", "--target", "t2"]],
+      ["agent", null],
+      ["cdp-then-agent", null],
+    ] as const) {
       const seen: string[][] = [];
       let borrowed = false;
       const daemon: Daemon = {
@@ -604,8 +643,12 @@ describe("MCP: DevTools stay within two tools, fenced and reachable on a fresh s
         const reply = await server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "browser_act", arguments: { command, args } } });
         return reply?.["result"] as { isError?: boolean };
       };
-      if (agentPicked) await act("tab", ["active"]);
-      else expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
+      if (first === "agent") await act("tab", ["active"]);
+      else if (first === "snapshot") await act("snapshot", ["-i"]);
+      else {
+        expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
+        if (first === "cdp-then-agent") await act("tab", ["active"]);
+      }
       seen.length = 0;
       const second = await act("cdp", ["Runtime.evaluate"]);
       const calls = seen.filter((argv) => argv[0] === "cdp");
