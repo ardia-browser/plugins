@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { closeCaptures } from "../../src/browse/capture/close.ts";
@@ -155,6 +155,33 @@ describe("stream server", () => {
     expect(fs.readdirSync(ctx.cwd).sort()).toEqual(["existing.url", "link.url"]);
     expect(browser.methods().filter((method) => method === "Page.stopScreencast")).toHaveLength(2);
     await expect(cmdStream(ctx, ["status", "--url-file", "unused.url"])).rejects.toThrow("--url-file is only for stream enable");
+  });
+
+  test("moving the staging directory leaves the replacement's contents alone", async () => {
+    const { ctx, state } = rig(visibleScript);
+    const replacement = path.join(ctx.cwd, "replacement");
+    const moved = path.join(ctx.cwd, "moved");
+    fs.mkdirSync(replacement);
+    fs.writeFileSync(path.join(replacement, "url"), "keep me");
+    const write = fs.writeFileSync;
+    let staging = "";
+    const swap = spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+      write(file, data, options);
+      const entry = fs.readdirSync(ctx.cwd).find((name) => name.startsWith(".ardia-stream-"));
+      if (entry === undefined) throw new Error("missing stream staging directory");
+      staging = path.join(ctx.cwd, entry);
+      fs.renameSync(staging, moved);
+      fs.renameSync(replacement, staging);
+    });
+    try {
+      await cmdStream(ctx, ["enable", "--url-file", "stream.url"]);
+      expect(fs.readFileSync(path.join(ctx.cwd, "stream.url"), "utf8")).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]{32}\n$/u);
+      expect(fs.readFileSync(path.join(staging, "url"), "utf8")).toBe("keep me");
+      expect(fs.readdirSync(moved)).toEqual([]);
+    } finally {
+      swap.mockRestore();
+      await closeCaptures(state);
+    }
   });
 
   test("input waits for the command lock, is tracked, and a failed send releases what is held", async () => {

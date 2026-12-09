@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { dumps, type Value } from "../../json.ts";
+import { mkdirAt, removeDirAt, renameExclusiveAt, statAt } from "../../libc.ts";
 import { expandUser } from "../../paths.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
@@ -12,6 +13,7 @@ import { osError } from "../commands/pyfile.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { log } from "../daemon/log.ts";
 import { pyValue, Result } from "../daemon/render.ts";
+import { closeFd, openPrivateDirAt, openPrivateFile, unlinkQuietly } from "../paths.ts";
 import { pyError, pyIntArg } from "../pyerror.ts";
 import type { Page } from "../state/page.ts";
 import { type Json } from "../state/records.ts";
@@ -233,20 +235,40 @@ export function startStreamServer(ctx: Ctx, stream: Stream, port: number): Serve
 }
 
 function writeStreamUrl(file: string, url: string): void {
+  let parent: number | undefined;
+  let staging: number | undefined;
+  let stagedFile = false;
+  const folder = `.ardia-stream-${tokenUrlsafe(12)}`;
   try {
-    const staging = fs.mkdtempSync(path.join(path.dirname(file), ".ardia-stream-"));
+    parent = fs.openSync(path.dirname(file), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    mkdirAt(parent, folder, 0o700);
+    staging = openPrivateDirAt(parent, folder, false);
+    const { O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
+    const fd = openPrivateFile("url", staging, O_WRONLY | O_CREAT | O_EXCL);
+    stagedFile = true;
     try {
-      const temporary = path.join(staging, "url");
-      fs.writeFileSync(temporary, `${url}\n`, { flag: "wx", mode: 0o600 });
-      // Publish the complete file without following or replacing an existing path.
-      fs.linkSync(temporary, file);
+      fs.writeFileSync(fd, `${url}\n`);
     } finally {
-      try {
-        fs.rmSync(staging, { recursive: true, force: true });
-      } catch {}
+      fs.closeSync(fd);
     }
+    renameExclusiveAt(staging, "url", parent, path.basename(file));
+    stagedFile = false;
   } catch (error) {
     throw osError(error, file);
+  } finally {
+    if (staging !== undefined && parent !== undefined) {
+      // The parent can be shared. Clean up through the held directory and remove only an empty entry.
+      try {
+        if (stagedFile) unlinkQuietly("url", staging);
+      } catch {}
+      try {
+        const held = fs.fstatSync(staging, { bigint: true });
+        const entry = statAt(parent, folder);
+        if (entry.dev === held.dev && entry.ino === held.ino) removeDirAt(parent, folder);
+      } catch {}
+      closeFd(staging);
+    }
+    closeFd(parent);
   }
 }
 
