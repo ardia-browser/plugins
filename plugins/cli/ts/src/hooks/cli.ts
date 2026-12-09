@@ -6,6 +6,8 @@ import type { CommandIo } from "../cmdio.ts";
 import type { CommandRoute } from "../serve-commands.ts";
 import type { Call } from "../telemetry.ts";
 import { configFolder } from "../configfiles.ts";
+import { socketFile } from "../control.ts";
+import { gpuiConfigDir, servesGpuiFolder } from "../socket-folder.ts";
 import { HOOKS_FILE } from "./model.ts";
 import { arrange, type Verb } from "./route.ts";
 
@@ -85,8 +87,8 @@ export async function serveHooks(route: CommandRoute, argv: string[], call: Call
   });
 }
 
-export function hooksFile(dataDir: string | undefined): string {
-  return join(configFolder(dataDir), HOOKS_FILE);
+export function hooksFile(dataDir: string | undefined, socket: string = socketFile(dataDir)): string {
+  return join(servesGpuiFolder(socket) ? gpuiConfigDir() : configFolder(dataDir), HOOKS_FILE);
 }
 
 export { NeedsPython };

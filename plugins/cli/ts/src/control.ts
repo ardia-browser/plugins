@@ -6,7 +6,9 @@ import { dumps, field, object, same, type Value } from "./json.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { strOf, truthy, Unsupported } from "./py.ts";
+import { toStderr } from "./printable.ts";
 import { routedCaller } from "./routed.ts";
+import { firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'
@@ -14,6 +16,13 @@ export const NOT_REACHABLE = LINUX
 const SUN_PATH_MAX = 103;
 const LINUX_SUN_PATH_MAX = 107;
 const CONNECT_TIMEOUT = 5;
+export type HelloWait = { noticeAfter: number; limit: number; say: (line: string) => void };
+export const HELLO_WAIT: HelloWait = {
+  noticeAfter: CONNECT_TIMEOUT,
+  limit: 70,
+  say: (line) => void toStderr(line),
+};
+export const HELLO_NOTICE = "ardia: Ardia hasn't answered yet. If it is asking whether the ardia command may control it, answer in Ardia's window (it asks for up to 60 s).\n";
 export const CALL_TIMEOUT = 30;
 const ENOENT = 2;
 const ENOTDIR = 20;
@@ -63,15 +72,27 @@ function marked(error: unknown, sent: boolean): unknown {
 
 export function installedDataDir(linux: boolean = LINUX): string {
   if (!linux) return join(home(), "Library", "Application Support", "com.ardia.browser");
-  const configHome = envSet("ARDIA_CONFIG_HOME");
-  if (configHome !== undefined) return join(purePath(configHome), "ardia");
-  const xdg = envSet("XDG_CONFIG_HOME");
-  return join(xdg !== undefined ? purePath(xdg) : join(home(), ".config"), "ardia");
+  return webuiDataDir();
+}
+
+export function namedDataRoot(dataDir: string | undefined): string | undefined {
+  const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
+  return root === undefined ? undefined : purePath(expandUser(root));
 }
 
 export function dataRoot(dataDir: string | undefined): string {
-  const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
-  return root === undefined ? installedDataDir() : purePath(expandUser(root));
+  return namedDataRoot(dataDir) ?? installedDataDir();
+}
+
+export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
+  const named = namedDataRoot(dataDir);
+  if (named !== undefined) return [join(named, SOCKET_FILE)];
+  const beside = join(installedDataDir(), SOCKET_FILE);
+  return LINUX ? socketOrder([join(gpuiDataDir(), SOCKET_FILE), beside]) : [beside];
+}
+
+export function socketFile(dataDir: string | undefined): string {
+  return socketFiles(dataDir)[0];
 }
 
 export function missingSocketDetail(path: string): string {
@@ -192,6 +213,7 @@ async function callOn(connection: Connection, method: string, params: Value | un
     if (!(error instanceof Stop)) throw error;
     if (error.kind === "interrupted") throw new ControlFailure({ kind: "interrupted" });
     if (error.kind === "too_long") throw new ControlFailure({ kind: "method", code: "bad_request", message: error.reason });
+    if (error.kind === "turned_away") throw new ControlFailure({ kind: "unreachable", message: turnedAwayText(error.code, error.reason), sent: false });
     throw new ControlFailure({ kind: "unreachable", message: `${NOT_REACHABLE} (${error.reason})`, sent: error.kind !== "closed" });
   }
   const error = field(reply, "error");
@@ -201,6 +223,10 @@ async function callOn(connection: Connection, method: string, params: Value | un
     throw new ControlFailure({ kind: "invalid", message: `Ardia's answer to ${method} had neither a result nor an error` });
   }
   return result ?? null;
+}
+
+export function turnedAwayText(code: string, message: string): string {
+  return code === "refused" ? `Ardia didn't let this program control it (${message})` : `${NOT_REACHABLE} (${message})`;
 }
 
 function methodFailure(error: Value): Failure {
@@ -220,16 +246,19 @@ function spokenProtocol(info: Value): string {
   return typeof spoken === "bigint" ? spoken.toString() : "1";
 }
 
-async function hello(connection: Connection, name: string, callerWire: Value): Promise<void> {
+async function hello(connection: Connection, name: string, callerWire: Value, wait: HelloWait): Promise<void> {
   let info: Value;
+  const noticeTimer = setTimeout(() => wait.say(HELLO_NOTICE), wait.noticeAfter * 1000);
   try {
-    info = await callOn(connection, "hello", object([["caller", callerWire], ["protocol", BigInt(PROTOCOL)]]), CONNECT_TIMEOUT);
+    info = await callOn(connection, "hello", object([["caller", callerWire], ["protocol", BigInt(PROTOCOL)]]), wait.limit);
   } catch (error) {
     if (!(error instanceof ControlFailure)) throw error;
     const failure = error.failure;
     if (failure.kind === "method" && failure.code === "unsupported_protocol") throw new ControlFailure({ kind: "incompatible", message: failure.message });
     if (failure.kind === "method") throw unreachable(`hello failed: ${failure.message}`);
     throw marked(error, false);
+  } finally {
+    clearTimeout(noticeTimer);
   }
   if (!same(field(info, "app"), "Ardia")) throw unreachable(`something other than Ardia answers on ${name}`);
   const spoken = spokenProtocol(info);
@@ -278,10 +307,15 @@ export class Session {
   }
 }
 
-export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>): Promise<T> {
-  const path = join(dataRoot(dataDir), SOCKET_FILE);
-  checkSocket(path);
-  const socket = await connectSocket(path, CONNECT_TIMEOUT);
+export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
+  const { path, socket } = await firstAccepting(
+    socketFiles(dataDir),
+    async (path) => {
+      checkSocket(path);
+      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT) };
+    },
+    (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+  );
   const name = baseName(path);
   const subscription = interruptSubscription();
   let connection: Connection | undefined;
@@ -292,7 +326,8 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     if (peer === undefined || typeof fd !== "number") throw unreachable(`${name} couldn't check who serves it`);
     if (peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
-    await hello(connection, name, routedCaller());
+    await hello(connection, name, routedCaller(), wait);
+    connection.greeted();
     return await work(new Session(connection));
   } finally {
     subscription(undefined);
