@@ -289,7 +289,7 @@ export const VALUE_FLAGS_TAKEN: ReadonlySet<string> = new Set([
   "--links", "--llms", "--load", "--match", "--max-chars", "--method", "--name", "--nth", "--origin", "--out", "--output", "--param", "--params",
   "--password", "--password-selector", "--patch", "--path", "--payload", "--port", "--position", "--prefix", "--profile", "--property", "--regex", "--region", "--resource-type", "--role",
   "--save", "--scale", "--scope", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--site", "--state", "--status", "--step",   "--submit-selector", "--tags", "--target", "--text", "--threshold", "--timeout", "--to", "--trace", "--type", "--url", "--username",
-  "--username-selector", "--wait-until", "--where", "--with-screenshot", "--within",
+  "--url-file", "--username-selector", "--wait-until", "--where", "--with-screenshot", "--within",
 ]);
 export const SHORT_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
   snapshot: ["-d"],

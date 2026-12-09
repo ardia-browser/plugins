@@ -1,10 +1,14 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { dumps, type Value } from "../../json.ts";
+import { expandUser } from "../../paths.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
+import { osError } from "../commands/pyfile.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { log } from "../daemon/log.ts";
 import { pyValue, Result } from "../daemon/render.ts";
@@ -17,6 +21,8 @@ import { activate, captureOf, commandLockOf, releaseClaim } from "./store.ts";
 export const STREAM_CLIENTS = 4;
 export const STREAM_MESSAGE_LIMIT = 64 * 1024;
 export const STREAM_INPUT_BACKLOG = 32;
+
+const USAGE = "Usage: ardia browse stream enable [--port N] [--input] [--url-file PATH] | disable | status";
 
 type Client = { sent: number; pending: boolean; queue: Promise<void>; backlog: number; stop: AbortController };
 type Socket = ServerWebSocket<Client>;
@@ -226,9 +232,30 @@ export function startStreamServer(ctx: Ctx, stream: Stream, port: number): Serve
   }
 }
 
+function writeStreamUrl(file: string, url: string): void {
+  try {
+    const staging = fs.mkdtempSync(path.join(path.dirname(file), ".ardia-stream-"));
+    try {
+      const temporary = path.join(staging, "url");
+      fs.writeFileSync(temporary, `${url}\n`, { flag: "wx", mode: 0o600 });
+      // Publish the complete file without following or replacing an existing path.
+      fs.linkSync(temporary, file);
+    } finally {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {}
+    }
+  } catch (error) {
+    throw osError(error, file);
+  }
+}
+
 export async function cmdStream(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--port": "value", "--input": "bool" });
+  const [options, args] = parse(argv, { "--port": "value", "--input": "bool", "--url-file": "value" });
   const action = args[0] ?? "status";
+  const urlFile = options["url_file"] as string | undefined;
+  if (urlFile !== undefined && action !== "enable") throw new Usage("--url-file is only for stream enable");
+  if (urlFile === "" || urlFile === "-" || urlFile?.endsWith("/")) throw new Usage("--url-file needs a new file path");
   const capture = captureOf(ctx.state);
   const stream = capture.stream;
   if (action === "status") {
@@ -244,11 +271,13 @@ export async function cmdStream(ctx: Ctx, argv: string[]): Promise<Result> {
     if (stream !== null) await stopStream(ctx);
     return new Result({ enabled: false }, "✓ Streaming disabled");
   }
-  if (action !== "enable") throw new Usage("Usage: ardia browse stream enable [--port N] [--input] | disable | status");
+  if (action !== "enable") throw new Usage(USAGE);
   if (stream !== null) throw new BrowseError(`Streaming is already on at ${stream.url}`);
+  const file = urlFile === undefined ? null : path.resolve(ctx.cwd, expandUser(urlFile));
   const page = await ctx.state.page();
   await page.requireVisible();
   const env = (name: string) => (ctx.env[name] as string | undefined) || "";
+  const port = pyIntArg((options["port"] as string | undefined) || env("AGENT_BROWSER_STREAM_PORT") || "0");
   const quality = pyIntArg(env("AGENT_BROWSER_STREAM_QUALITY") || "80");
   const cast = new Screencast(
     page,
@@ -264,29 +293,31 @@ export async function cmdStream(ctx: Ctx, argv: string[]): Promise<Result> {
       throw error;
     }
   });
-  const port = pyIntArg((options["port"] as string | undefined) || env("AGENT_BROWSER_STREAM_PORT") || "0");
   const fresh: Stream = { cast, clients: new Set(), input: Boolean(options["input"]), token: tokenUrlsafe(24), page, server: null, port: 0, url: "", watcher: () => {} };
-  let server: Server<Client>;
   try {
-    server = startStreamServer(ctx, fresh, port);
+    fresh.server = startStreamServer(ctx, fresh, port);
+    fresh.port = fresh.server.port as number;
+    const endpoint = `ws://127.0.0.1:${fresh.port}/?token=`;
+    fresh.url = `${endpoint}***`;
+    if (file !== null) writeStreamUrl(file, `${endpoint}${fresh.token}`);
   } catch (error) {
-    await cast.stop(ctx.state);
-    releaseClaim(ctx, page.targetId, "stream");
+    fresh.server?.stop(true);
+    try {
+      await cast.stop(ctx.state);
+    } finally {
+      releaseClaim(ctx, page.targetId, "stream");
+    }
     throw error;
   }
-  fresh.server = server;
-  fresh.port = server.port as number;
-  fresh.url = `ws://127.0.0.1:${fresh.port}/?token=${fresh.token}`;
   fresh.watcher = () => {
     for (const socket of [...fresh.clients]) sendFrame(fresh, socket);
   };
   cast.watchers.add(fresh.watcher);
   capture.stream = fresh;
   ctx.state.leases.add("stream");
-  return new Result(
-    { enabled: true, port: fresh.port, url: fresh.url, input: fresh.input },
-    `✓ Streaming on ${fresh.url} (${fresh.input ? "input enabled" : "view only"})`,
-  );
+  const data = { enabled: true, port: fresh.port, url: fresh.url, input: fresh.input };
+  const text = `✓ Streaming on ${fresh.url} (${fresh.input ? "input enabled" : "view only"})`;
+  return file === null ? new Result(data, text) : new Result({ ...data, urlFile: file }, `${text}\nURL saved to ${file}`);
 }
 
 export async function stopStream(ctx: Ctx): Promise<void> {

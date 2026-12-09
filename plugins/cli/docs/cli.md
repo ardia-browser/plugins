@@ -1812,10 +1812,15 @@ buffers that count what they drop; each record's text is cut at 64 KB, header va
 2 million, a request to the daemon at 16 MB and its answer at 256 MB. `network requests` and `har` start capturing
 at their first use (`Network.enable`).
 
-`stream enable [--port N] [--input]` (once allowed) binds 127.0.0.1 only, with its own random token in the URL (never
+`stream enable [--port N] [--input] [--url-file PATH]` (once allowed) binds 127.0.0.1 only, with its own random token in the URL (never
 the CDP token), checks `Host` and `Origin` exactly (localhost or 127.0.0.1 on its port, or no Origin; `null` is refused), takes at most
 4 clients, and is view-only unless `--input`. Messages follow agent-browser's (`status`, `frame` with `seq` and
 `metadata`, `input_mouse`, `input_keyboard`, `input_touch`).
+
+Start a stream with `ardia browse stream enable --url-file stream.url`, then have the WebSocket client read the URL
+from that file. The command creates a new owner-only file (mode 0600), resolves relative paths from your working
+directory, and refuses an existing path. The token stays masked in text and JSON output. Remove the file when you
+no longer need it. The URL stops working when the stream stops.
 
 ### Untrusted output, secrets and sessions
 
