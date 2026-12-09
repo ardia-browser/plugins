@@ -75,7 +75,7 @@ export function installedDataDir(linux: boolean = LINUX): string {
   return webuiDataDir();
 }
 
-function namedDataRoot(dataDir: string | undefined): string | undefined {
+export function namedDataRoot(dataDir: string | undefined): string | undefined {
   const root = dataDir !== undefined && dataDir !== "" ? dataDir : envSet("ARDIA_DATA_DIR");
   return root === undefined ? undefined : purePath(expandUser(root));
 }
@@ -213,6 +213,7 @@ async function callOn(connection: Connection, method: string, params: Value | un
     if (!(error instanceof Stop)) throw error;
     if (error.kind === "interrupted") throw new ControlFailure({ kind: "interrupted" });
     if (error.kind === "too_long") throw new ControlFailure({ kind: "method", code: "bad_request", message: error.reason });
+    if (error.kind === "turned_away") throw new ControlFailure({ kind: "unreachable", message: turnedAwayText(error.code, error.reason), sent: false });
     throw new ControlFailure({ kind: "unreachable", message: `${NOT_REACHABLE} (${error.reason})`, sent: error.kind !== "closed" });
   }
   const error = field(reply, "error");
@@ -222,6 +223,10 @@ async function callOn(connection: Connection, method: string, params: Value | un
     throw new ControlFailure({ kind: "invalid", message: `Ardia's answer to ${method} had neither a result nor an error` });
   }
   return result ?? null;
+}
+
+export function turnedAwayText(code: string, message: string): string {
+  return code === "refused" ? `Ardia didn't let this program control it (${message})` : `${NOT_REACHABLE} (${message})`;
 }
 
 function methodFailure(error: Value): Failure {
@@ -322,6 +327,7 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     if (peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
     await hello(connection, name, routedCaller(), wait);
+    connection.greeted();
     return await work(new Session(connection));
   } finally {
     subscription(undefined);

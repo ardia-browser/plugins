@@ -14,9 +14,9 @@ import {
   agentPaths, agentPlistText, agentState, type AgentPaths, agentsDir, type Completed, definitionPath, domain, LABEL, launchctl, launcherPath, logPath, logsDir, plistPath, SERVICE, serviceState, serviceUnit, systemctl, type Tool, ToolTimedOut, unitPath,
 } from "./agent.ts";
 import { hooksFile } from "./cli.ts";
-import { Log } from "./log.ts";
+import { Log, type LogSink } from "./log.ts";
 import { type Hook, HooksError, HookValueError, makeHook, MIN_IDLE, parseDuration, readHooks } from "./model.ts";
-import { LAUNCH_STATE, Service, watchHooks } from "./service.ts";
+import { HooksWatch, LAUNCH_STATE, Service, watchHooks } from "./service.ts";
 
 function lexists(path: string): boolean {
   try {
@@ -268,19 +268,37 @@ async function runUntilSignal(service: Stoppable, main: (stopped: () => boolean)
   return received === "SIGINT" ? 130 : 0;
 }
 
+export function hooksService(dataDir: string | undefined, log: LogSink, wait: HelloWait, backoff?: { start: number; max: number }): { service: Service; watch: HooksWatch; watched: () => string } {
+  const caller = routedCaller();
+  let socket = socketFile(dataDir);
+  const watched = () => hooksFile(dataDir, socket);
+  const service: Service = new Service(
+    socket,
+    log,
+    true,
+    async (_where, stopped) => {
+      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped);
+      socket = connection.path;
+      watch.follow(watched());
+      return connection;
+    },
+    backoff?.start,
+    backoff?.max,
+    join(dataRoot(dataDir), LAUNCH_STATE),
+  );
+  const watch = new HooksWatch(service, log);
+  return { service, watch, watched };
+}
+
 export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOption: string | undefined): Promise<number> {
   const paths = agentPaths();
   const logFile = logOption === "-" ? null : logOption ? purePath(expandUser(logOption)) : logPath(paths);
   const log = new Log(logFile);
-  const path = hooksFile(dataDir);
-  const caller = routedCaller();
-  const wait: HelloWait = { ...HELLO_WAIT, say: (line) => log.write(line) };
-  const service = new Service(socketFile(dataDir), log, true, (_where, stopped) => connectStream(socketFiles(dataDir), caller, undefined, wait, stopped), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
+  const { service, watch, watched } = hooksService(dataDir, log, { ...HELLO_WAIT, say: (line) => log.write(line) });
   try {
     return await runUntilSignal(service, async (stopped) => {
-      log.write(`ardia hooks run: watching ${path}`);
       try {
-        await Promise.all([watchHooks(path, service, log, stopped), service.runForever()]);
+        await Promise.all([watchHooks(watched, watch, stopped), service.runForever()]);
       } catch (error) {
         const name = error instanceof Error ? error.constructor.name : "Error";
         log.write(`ardia hooks run stopped: ${name}: ${error instanceof Error ? error.message : String(error)}`);

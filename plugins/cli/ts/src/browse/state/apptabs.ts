@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { peerUid } from "../../libc.ts";
+import { peerPid, peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
-import { announcePath, type Caller, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
+import { type Caller, pairedSocket, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
 import type { Endpoint } from "../endpoint.ts";
 import { record } from "./records.ts";
 import { monotonic } from "./wait.ts";
@@ -67,6 +67,7 @@ class ControlConn {
     private readonly onClose: () => void,
     private readonly onSlot: () => void = () => {},
     private readonly onSocketClosed: () => void = () => {},
+    private readonly servedBy: number | null = null,
   ) {
     this.socket = net.connect(file);
     this.socket.on("error", (error) => this.failAll(this.connected ? new ControlRefused("unreachable", error.message) : new NotConnected(error.message)));
@@ -86,6 +87,10 @@ class ControlConn {
       } catch {}
       if (peer !== uid()) {
         this.failAll(new ControlRefused("unreachable", "the control socket is served by another user"));
+        return;
+      }
+      if (this.servedBy !== null && servingPid(fd) !== this.servedBy) {
+        this.failAll(new OtherInstance(`the control socket is served by another process than pid ${this.servedBy}`));
         return;
       }
       const hello: Record<string, unknown> = { protocol: PROTOCOL };
@@ -413,15 +418,26 @@ export async function controlGrant(
   params: Record<string, unknown> | null,
   timeout: number,
   signal: AbortSignal | null = currentSignal(),
+  servedBy: number | null = null,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
   if (stat === "unsafe") throw new UnsafeSocket();
   const key = grantKey(file, caller, method);
-  const conn: ControlConn = new ControlConn(key, file, stat.dev, stat.ino, caller, () => {
-    if (heldGrants.get(key) === conn) heldGrants.delete(key);
-  });
+  const conn: ControlConn = new ControlConn(
+    key,
+    file,
+    stat.dev,
+    stat.ino,
+    caller,
+    () => {
+      if (heldGrants.get(key) === conn) heldGrants.delete(key);
+    },
+    undefined,
+    undefined,
+    servedBy,
+  );
   let result: unknown;
   try {
     result = await conn.request(method, params, timeout, signal, conn.tryReserve());
@@ -495,6 +511,16 @@ export class UnsafeSocket extends ControlRefused {
   }
 }
 
+export class OtherInstance extends NotConnected {}
+
+function servingPid(fd: unknown): number | null {
+  try {
+    return typeof fd === "number" ? peerPid(fd) : null;
+  } catch {
+    return null;
+  }
+}
+
 export class MethodUnknown extends ControlRefused {
   constructor(message: string) {
     super("unknown_method", message);
@@ -505,7 +531,7 @@ export function controlSocket(state: AppTabState): string | null {
   const found = state.endpoint;
   const source = found?.source;
   if (typeof source !== "string") return null;
-  if (found?.explicit === false) return found.control ?? announcePath(source);
+  if (found?.explicit === false) return pairedSocket(found);
   const root = state.dataDir ? state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~") : null;
   if (root === null || !(source.startsWith("--port") || source.startsWith("ARDIA_PORT"))) return null;
   return path.join(root, SOCKET_FILE);

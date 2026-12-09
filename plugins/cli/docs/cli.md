@@ -2313,19 +2313,29 @@ Ardia).
    `LOCAL_PEERCRED` on macOS and `SO_PEERCRED` on Linux; its path may be 103 bytes on macOS and 107 on Linux.
    Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
    in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
-   profile and `ArdiaControl.json` stay in the folder above. The CLI looks for the socket in `ardia-gpui` first and then
-   beside the control file, for an Ardia that still binds it there, and connects to the first that holds a socket, passing
-   over one nothing accepts on (a crashed app's leftover) to the next; with none, the line names the first whose folder
-   exists, so it names the folder of the Ardia that is installed. A folder named with
-   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands look in, even when it is that same folder.
+   profile and `ArdiaControl.json` stay in the folder above. The CLI tries the socket in `ardia-gpui` and then the one
+   beside the control file, for an Ardia that still binds it there, always both, starting with the first that holds
+   anything, and passes over one nothing accepts on (a crashed app's leftover), a regular file or a symlink (without
+   connecting through it) to the next. A refusal from an Ardia it reached ends the search. When none answers, the line
+   names the first one tried: an existing entry before a missing one, and with none, the first whose folder exists, so it
+   names the folder of the Ardia that is installed (`ardia browse` names a file that isn't a usable socket over a dead
+   one). A folder named with
+   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands and `ardia browse` look in, even when it is that same folder.
    `ardia browse` asks the socket of the app that wrote the `ArdiaControl.json` it read, found the same way, for its DevTools
-   endpoint, and announces itself and drives Ardia's own tabs on the socket that answered.
+   endpoint, and announces itself and drives Ardia's own tabs on the socket that answered. It checks who serves each
+   socket before greeting it and passes over one served by another process than the control file's `pid` (another Ardia
+   with its own profile), so it never pairs one Ardia's DevTools with another's tabs; when only such a socket is there,
+   it uses the file's token and drives no app tabs.
    The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
    command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
    The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
    prompt away) before the person has had its 60 s, and after 5 s without one print `ardia: Ardia hasn't answered yet…`
    on stderr, naming Ardia's window as the place to answer. The hooks service (`hooks run`) waits the same 70 s for its
-   `hello` and puts that line in its log; stopping it ends the wait and closes the connection at once.
+   `hello` and puts that line in its log; stopping it ends the wait and closes the connection at once, and stopping it
+   while it is still connecting abandons that socket and tries no other. When the person chooses Don't Allow, nobody
+   answers, or no window can show the prompt, Ardia sends `{"id": null, "error": {"code": "refused", "message": …}}` (or
+   `failed` when control is off) before it closes the socket; the commands, `ardia browse` and the hooks log report
+   that message (`Ardia didn't let this program control it (…)`) rather than a closed connection.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
@@ -3839,17 +3849,22 @@ The same CLI, with these differences:
   binds it there; the current app binds it in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`, which the CLI tries first,
   see How it finds Ardia), config folder
   `<data dir>/config` (`${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config` by default, which the app
-  reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well, CLI home
+  reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well for an Ardia that binds its
+  socket beside it; the current app, whose socket is in `ardia-gpui`, reads `$HOME/.config/ardia/hooks.json` as on
+  macOS, so the `hooks` commands use the file of the app whose socket they would reach, and `hooks run` watches the file
+  of the app it connected to, switching before it subscribes when it reaches the other one. CLI home
   `${XDG_DATA_HOME:-~/.local/share}/ardia/cli`, bin dir `~/.local/bin`, hooks log
   `${XDG_STATE_HOME:-~/.local/state}/ardia/hooks.log` (rotated at 5 MB as on macOS). An `XDG_*_HOME` that isn't an
   absolute path is ignored, as the XDG spec, systemd and the engine's CLI installer do, except `XDG_CONFIG_HOME` (and
   `ARDIA_CONFIG_HOME`) for the data dir and config folder, where Chromium takes any non-empty value.
 - `ardia hooks install` writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/dev.ardia.hooks.service` (`Type=exec`,
-  `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder, `PATH`
+  `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder (the
+  installing shell's folder when `XDG_DATA_HOME` is relative), `PATH`
   from the installing shell, an empty `ARDIA_DATA_DIR`, `ARDIA_CONFIG_HOME` set to the folder the installing
   shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`) and `XDG_DATA_HOME` set to the data
   home the installing shell resolved (`~/.local/share` when it is unset or empty, so a systemd user manager with its
-  own `XDG_DATA_HOME` can't move the service; a relative one is made absolute from the shell's folder, and a `..` is
+  own `XDG_DATA_HOME` can't move the service; a relative one is kept as written and resolved from the
+  `WorkingDirectory`, so the socket path stays as short as the shell's own and under the 107-byte limit, and a `..` is
   left for the kernel to resolve, as the shell's own `ardia` does, since behind a symlink `link/..` isn't the folder
   above `link`; when that data home would put the service's CLI home somewhere other than the shell's, as a relative
   one does, `ARDIA_CLI_HOME` is pinned to the shell's too), so the service reads the same

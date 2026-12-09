@@ -19,6 +19,14 @@ export function appSocket(root: string, linux: boolean = LINUX): string | undefi
   return linux && root === webuiDataDir() ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
 }
 
+export function servesGpuiFolder(socket: string, linux: boolean = LINUX): boolean {
+  return linux && dirname(socket) === gpuiDataDir();
+}
+
+export function gpuiConfigDir(): string {
+  return join(home(), ".config", "ardia");
+}
+
 function present(path: string): boolean {
   try {
     lstatSync(path);
@@ -34,7 +42,7 @@ export function chooseSocket(candidates: readonly [string, ...string[]]): string
 
 export function socketOrder(candidates: readonly [string, ...string[]]): readonly [string, ...string[]] {
   const chosen = chooseSocket(candidates);
-  return [chosen, ...candidates.filter((file) => file !== chosen && present(file))];
+  return [chosen, ...candidates.filter((file) => file !== chosen)];
 }
 
 export async function firstAccepting<T>(order: readonly [string, ...string[]], open: (file: string) => Promise<T>, fallsThrough: (error: unknown) => boolean): Promise<T> {

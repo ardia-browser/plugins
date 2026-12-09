@@ -91,9 +91,9 @@ test("durations and %g match Python", () => {
 });
 
 test("the LaunchAgent plist and the systemd unit are byte for byte Python's", () => {
-  const mac = { home: "/Users/x", cliHome: "/Users/x/cli", linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null };
+  const mac = { home: "/Users/x", cliHome: "/Users/x/cli", linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null, ardiaDataBase: null };
   assert.equal(agentPlistText(mac, "/Users/x/cli/current/bin/ardia", "/usr/bin:/a & <b>"), python.plist);
-  const linux = { home: "/home/x", cliHome: "/home/x/.local/share/ardia/cli", linux: true, configHome: "/home/x/.config", stateHome: "/home/x/.local/state", ardiaConfigHome: "/home/x/.config", ardiaDataHome: null };
+  const linux = { home: "/home/x", cliHome: "/home/x/.local/share/ardia/cli", linux: true, configHome: "/home/x/.config", stateHome: "/home/x/.local/state", ardiaConfigHome: "/home/x/.config", ardiaDataHome: null, ardiaDataBase: null };
   assert.equal(serviceUnit(linux, "/home/x/.local/share/ardia/cli/current/bin/ardia", "/p%a$b\"c"), python.unit);
   assert.throws(() => serviceUnit({ ...linux, home: "/home/a\nb" }, "/x", undefined), HooksError);
   const moved = serviceUnit({ ...linux, ardiaDataHome: "/srv/my data" }, "/home/x/.local/share/ardia/cli/current/bin/ardia", "/p");

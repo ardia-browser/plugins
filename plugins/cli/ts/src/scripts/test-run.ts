@@ -4,7 +4,7 @@ import { Cancelled } from "../browse/cdp/cancel.ts";
 import { ATTACH_METHODS } from "../browse/cdp/guard.ts";
 import { CdpFailure, CdpLink, ConnectionLost } from "../browse/cdp/link.ts";
 import { pyText, pyTruthy } from "../browse/cdp/pyvalue.ts";
-import { announce, announcePath } from "../browse/daemon/announce.ts";
+import { announce, pairedSocket } from "../browse/daemon/announce.ts";
 import { type Endpoint, EndpointError, unreachableMessage } from "../browse/endpoint.ts";
 import { currentCaller } from "../caller.ts";
 import { NOT_REACHABLE } from "../control.ts";
@@ -527,9 +527,10 @@ async function cleanup(cdp: Cdp, run: Run, target: string | null, scriptId: unkn
 }
 
 async function announceCaller(endpoint: Endpoint, signal: AbortSignal): Promise<void> {
-  if (!endpoint.explicit) {
+  const socket = endpoint.explicit ? null : pairedSocket(endpoint);
+  if (socket !== null) {
     const caller = currentCaller();
-    await announce(endpoint.control ?? announcePath(endpoint.source), { name: caller.name, app: caller.app ?? null }, undefined, signal);
+    await announce(socket, { name: caller.name, app: caller.app ?? null }, undefined, signal);
   }
 }
 

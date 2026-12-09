@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
-import { dataRoot, NOT_REACHABLE } from "../control.ts";
+import { installedDataDir, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { parseQsl, quote, urlsplit } from "../pylib/urllib.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, releaseControlGrant, UnsafeSocket } from "./state/apptabs.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
 import { isSpace, strip } from "../py.ts";
@@ -41,7 +41,7 @@ export type Endpoint = {
   readonly explicit: boolean;
   readonly active: string | null;
   readonly instance: string | null;
-  readonly control?: string;
+  readonly control?: string | null;
 };
 
 export type EndpointConfig = { ws?: unknown; port?: unknown; data_dir?: unknown };
@@ -234,9 +234,10 @@ export type ControlRecord = {
   readonly token: string | null;
   readonly pid: bigint;
   readonly generation: bigint | null;
+  readonly served?: string;
 };
 
-export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true): ControlRecord {
+export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named = false): ControlRecord {
   const label = file.slice(file.lastIndexOf("/") + 1);
   let fd: number;
   try {
@@ -272,22 +273,21 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   if (!(pid !== undefined && pid > 1n && pid < 2n ** 31n)) throw new EndpointError(NOT_REACHABLE);
   const state = pidState(Number(pid), signal);
   if (state === "gone") throw new EndpointError(NOT_REACHABLE);
-  const problem = state === "unsignalable" && probeSocket ? servedProblem(Number(pid), announcePaths(file)) : undefined;
-  if (problem !== undefined) throw new EndpointError(`${NOT_REACHABLE} (${problem})`);
-  return { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
+  const probed = state === "unsignalable" && probeSocket ? servedSocket(Number(pid), announcePaths(file, LINUX, named)) : undefined;
+  if (probed !== undefined && "problem" in probed) throw new EndpointError(`${NOT_REACHABLE} (${probed.problem})`);
+  const record = { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
+  return probed === undefined ? record : { ...record, served: probed.served };
 }
 
-function servedProblem(pid: number, candidates: readonly [string, ...string[]]): string | undefined {
-  let first: string | undefined;
-  for (const candidate of candidates) {
-    const problem = sandboxHint(pid, candidate);
-    if (problem === undefined) return undefined;
-    first ??= problem;
-  }
-  return first;
+function servedSocket(pid: number, candidates: readonly [string, ...string[]]): { served: string } | { problem: string } {
+  const [first, ...rest] = candidates;
+  const problem = sandboxHint(pid, first);
+  if (problem === undefined) return { served: first };
+  for (const candidate of rest) if (sandboxHint(pid, candidate) === undefined) return { served: candidate };
+  return { problem };
 }
 
-function endpointOf(record: ControlRecord, port: bigint, token: string, control: string): Endpoint {
+function endpointOf(record: ControlRecord, port: bigint, token: string, control: string | null): Endpoint {
   const query = `token=${quote(token, "")}`;
   return {
     ws: `ws://127.0.0.1:${port}${record.browser}?${query}`,
@@ -302,15 +302,15 @@ function endpointOf(record: ControlRecord, port: bigint, token: string, control:
 export function fromControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig)): Endpoint {
   const record = readControlFile(file, signal);
   if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
-  return endpointOf(record, record.port, record.token, announcePath(file));
+  return endpointOf(record, record.port, record.token, record.served ?? announcePath(file));
 }
 
 export const DEVTOOLS_ENDPOINT_METHOD = "control.devtoolsEndpoint";
 export const DEVTOOLS_ENDPOINT_TIMEOUT = 70;
 
-export type EndpointCall = (socketFile: string, signal: AbortSignal | null) => Promise<unknown>;
+export type EndpointCall = (socketFile: string, signal: AbortSignal | null, servedBy: number) => Promise<unknown>;
 
-const askSocket: EndpointCall = (socketFile, signal) => controlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD, null, DEVTOOLS_ENDPOINT_TIMEOUT, signal);
+const askSocket: EndpointCall = (socketFile, signal, servedBy) => controlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD, null, DEVTOOLS_ENDPOINT_TIMEOUT, signal, servedBy);
 
 function grantedEndpoint(answer: unknown): { port: bigint; token: string; generation: bigint } {
   const fields = answer instanceof Map ? Object.fromEntries(answer) : (answer as Record<string, unknown> | null) ?? {};
@@ -329,46 +329,58 @@ function passedOver(error: unknown): boolean {
   return error instanceof NotConnected || error instanceof UnsafeSocket;
 }
 
-export async function fromControl(file: string, signal: AbortSignal | null = currentSignal(), call: EndpointCall = askSocket, pids?: (pid: number, sig: 0) => unknown): Promise<Endpoint> {
-  let record = readControlFile(file, pids);
-  const candidates = announcePaths(file);
-  let socketFile = candidates[0];
+export async function fromControl(
+  file: string,
+  signal: AbortSignal | null = currentSignal(),
+  call: EndpointCall = askSocket,
+  pids?: (pid: number, sig: 0) => unknown,
+  named = false,
+): Promise<Endpoint> {
+  let record = readControlFile(file, pids, true, named);
+  const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
+  const servedBy = Number(record.pid);
+  const others = new Set<string>();
+  const used: { socket: string | null; unsafe: UnsafeSocket | null } = { socket: null, unsafe: null };
   let answer: unknown;
   try {
     answer = await firstAccepting(
       candidates,
       async (candidate) => {
         try {
-          const granted = await call(candidate, signal);
-          socketFile = candidate;
+          const granted = await call(candidate, signal, servedBy);
+          used.socket = candidate;
           return granted;
         } catch (error) {
-          if (!passedOver(error)) socketFile = candidate;
+          if (error instanceof OtherInstance) others.add(candidate);
+          else if (error instanceof UnsafeSocket) used.unsafe ??= error;
+          else if (!(error instanceof NotConnected)) used.socket = candidate;
           throw error;
         }
       },
       passedOver,
     );
-  } catch (error) {
+  } catch (thrown) {
+    const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
     if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
-      return endpointOf(record, record.port, record.token, socketFile);
+      return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
   }
+  const granter = used.socket as string;
   try {
     const granted = grantedEndpoint(answer);
     const sameServer = (seen: ControlRecord) => seen.generation === granted.generation && seen.port === granted.port;
     if (!sameServer(record)) {
-      record = readControlFile(file, pids);
+      record = readControlFile(file, pids, true, named);
       if (!sameServer(record)) throw new EndpointError(`${NOT_REACHABLE} (Ardia restarted its DevTools connection while this command connected; run it again)`);
     }
-    return endpointOf(record, granted.port, granted.token, socketFile);
+    return endpointOf(record, granted.port, granted.token, granter);
   } catch (error) {
-    releaseControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD);
+    releaseControlGrant(granter, null, DEVTOOLS_ENDPOINT_METHOD);
     throw error;
   }
 }
@@ -396,8 +408,8 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   if (typeof config.port === "number" || typeof config.port === "bigint") return fromPort(typeof config.port === "bigint" ? config.port : Number(config.port), "--port", signal);
   const fromEnv = envEndpoint();
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
-  const dataDir = setting(config.data_dir);
-  const found = await fromControl(controlFilePath(dataRoot(dataDir ?? undefined)), signal);
+  const named = namedDataRoot(setting(config.data_dir) ?? undefined);
+  const found = await fromControl(controlFilePath(named ?? installedDataDir()), signal, undefined, undefined, named !== undefined);
   checkCancelled(signal);
   return found;
 }
@@ -406,7 +418,7 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
   if (setting(config.ws) !== null || typeof config.port === "number" || typeof config.port === "bigint" || envEndpoint() !== null) {
     return (await resolve(config, signal)).instance;
   }
-  const record = readControlFile(controlFilePath(dataRoot(setting(config.data_dir) ?? undefined)), undefined, false);
+  const record = readControlFile(controlFilePath(namedDataRoot(setting(config.data_dir) ?? undefined) ?? installedDataDir()), undefined, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 

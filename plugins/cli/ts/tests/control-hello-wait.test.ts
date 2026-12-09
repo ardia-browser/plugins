@@ -4,11 +4,11 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
-import { ControlFailure, HELLO_WAIT, withSession } from "../src/control.ts";
+import { ControlFailure, HELLO_WAIT, NOT_REACHABLE, withSession } from "../src/control.ts";
 import { Service } from "../src/hooks/service.ts";
 import { type Value } from "../src/json.ts";
-import { connectStream, Unreachable } from "../src/stream.ts";
-import { until } from "./fake-ardia.ts";
+import { connectStream, Stopped, Unreachable } from "../src/stream.ts";
+import { FakeArdia, until } from "./fake-ardia.ts";
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "hw-")));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -161,5 +161,95 @@ test("stopping the hooks service while its hello waits at the prompt leaves at o
   } finally {
     await service.stop();
     await ardia.stop();
+  }
+});
+
+const DENIED = "You chose Don't Allow when Ardia asked whether this program may control it.";
+
+function turningAway(error: unknown): Promise<Held> {
+  counter += 1;
+  const dir = path.join(scratch, `d${counter}`);
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const sockets = new Set<net.Socket>();
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    connections += 1;
+    sockets.add(socket);
+    socket.once("data", () => socket.end(`${JSON.stringify({ id: null, error })}\n`));
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+  });
+  return new Promise((resolve) =>
+    server.listen(path.join(dir, "ArdiaControl.sock"), () =>
+      resolve({
+        dir,
+        connections: () => connections,
+        open: () => sockets.size,
+        stop: () => {
+          for (const socket of sockets) socket.destroy();
+          return new Promise((done) => server.close(() => done()));
+        },
+      }),
+    ),
+  );
+}
+
+test("Ardia's answer to the prompt, sent as an id-null error before it closes, is what the command reports", async () => {
+  const quick = { noticeAfter: 30, limit: 5, say: () => {} };
+  const denied = await turningAway({ code: "refused", message: DENIED });
+  const off = await turningAway({ code: "failed", message: "Control is off." });
+  const malformed = await turningAway({ code: 7, message: DENIED });
+  try {
+    await assert.rejects(
+      withSession(denied.dir, async () => "answered", quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `Ardia didn't let this program control it (${DENIED})`,
+    );
+    await assert.rejects(
+      connectStream(socketOf(denied), caller, undefined, quick),
+      (error: unknown) => error instanceof Unreachable && error.message === `Ardia didn't let this program control it (${DENIED})` && !error.sent,
+    );
+    await assert.rejects(
+      withSession(off.dir, async () => "answered", quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `${NOT_REACHABLE} (Control is off.)`,
+    );
+    await assert.rejects(connectStream(socketOf(off), caller, undefined, quick), (error: unknown) => error instanceof Unreachable && error.message === `${NOT_REACHABLE} (Control is off.)`);
+    await assert.rejects(
+      withSession(malformed.dir, async () => "answered", quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `${NOT_REACHABLE} (Ardia closed the connection)`,
+    );
+  } finally {
+    await denied.stop();
+    await off.stop();
+    await malformed.stop();
+  }
+});
+
+test("stopping while the hooks service is still dialing abandons the dial and tries no further socket", async () => {
+  const first = await new FakeArdia(path.join(scratch, `dial-a-${process.pid}.sock`)).start();
+  const second = await new FakeArdia(path.join(scratch, `dial-b-${process.pid}.sock`)).start();
+  try {
+    const already = new AbortController();
+    already.abort();
+    await assert.rejects(connectStream([first.path, second.path], caller, 5, HELLO_WAIT, already.signal), (error: unknown) => error instanceof Stopped);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(first.connections, 0);
+    const stop = new AbortController();
+    const dialing = connectStream([first.path, second.path], caller, 5, HELLO_WAIT, stop.signal);
+    stop.abort();
+    await assert.rejects(dialing, (error: unknown) => error instanceof Stopped);
+    const lines: string[] = [];
+    const log = { lines, write: (text: string) => void lines.push(text), close: () => {} };
+    const service = new Service(first.path, log, true, (where, stopped) => connectStream([where, second.path], caller, 5, HELLO_WAIT, stopped), 0.05, 0.1);
+    const running = service.runForever();
+    await service.stop();
+    const left = await Promise.race([running.then(() => "left"), new Promise((resolve) => setTimeout(() => resolve("still dialing"), 1500))]);
+    assert.equal(left, "left");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(first.of("hello").length, 0);
+    assert.equal(second.connections, 0);
+    assert.deepEqual(lines, []);
+  } finally {
+    await first.stop();
+    await second.stop();
   }
 });

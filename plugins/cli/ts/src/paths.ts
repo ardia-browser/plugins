@@ -125,7 +125,7 @@ export function normpath(text: string): string {
   return joined === "" ? "." : joined;
 }
 
-function currentDir(): string {
+export function currentDir(): string {
   try {
     return process.cwd();
   } catch {
@@ -135,10 +135,6 @@ function currentDir(): string {
 
 export function abspath(text: string): string {
   return normpath(text.startsWith("/") ? text : `${currentDir()}/${text}`);
-}
-
-export function absolute(text: string): string {
-  return purePath(text.startsWith("/") ? text : `${currentDir()}/${text}`);
 }
 
 export function realpath(text: string): string {

@@ -7,7 +7,7 @@ import { Browser } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { envelopeGone } from "../cdp/raw.ts";
 import { BrowseError, CdpError, ConnectionLost } from "../daemon-errors.ts";
-import { announce, announcePath, type Caller, sameCaller } from "../daemon/announce.ts";
+import { announce, type Caller, pairedSocket, sameCaller } from "../daemon/announce.ts";
 import { release as releaseClaims } from "../daemon/claims.ts";
 import { type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
@@ -418,7 +418,8 @@ export class State extends Refs implements temptabs.TempTabState {
   async announceCaller(endpoint: Endpoint | null): Promise<void> {
     const caller = this.caller;
     if (caller === null || sameCaller(caller, this.announced) || endpoint === null || endpoint.explicit) return;
-    if (await announce(endpoint.control ?? announcePath(endpoint.source), caller, undefined, currentSignal())) this.announced = caller;
+    const socket = pairedSocket(endpoint);
+    if (socket !== null && (await announce(socket, caller, undefined, currentSignal()))) this.announced = caller;
   }
 
   async disconnect(): Promise<void> {

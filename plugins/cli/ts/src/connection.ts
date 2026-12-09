@@ -46,16 +46,30 @@ function retainedSize(value: Value): number {
 export class Stop extends Error {
   constructor(
     readonly reason: string,
-    readonly kind: "closed" | "lost" | "timeout" | "interrupted" | "too_long",
+    readonly kind: "closed" | "lost" | "timeout" | "interrupted" | "too_long" | "turned_away",
+    readonly code = "",
   ) {
     super(reason);
   }
+}
+
+export type TurnedAway = { code: string; message: string };
+
+export function turnedAway(message: Value | undefined): TurnedAway | undefined {
+  if (!(message instanceof Map) || !message.has("id") || message.get("id") !== null) return undefined;
+  const error = message.get("error");
+  if (!(error instanceof Map)) return undefined;
+  const code = error.get("code");
+  const text = error.get("message");
+  return typeof code === "string" && code !== "" && typeof text === "string" && text !== "" ? { code, message: text } : undefined;
 }
 
 export class Connection {
   private buffer: Buffer = Buffer.alloc(0);
   private nextId = 0n;
   private lost: string | undefined;
+  private refusal: Stop | undefined;
+  private greeting = true;
   private readerStopped = false;
   private pending = new Map<bigint, Pending>();
   private unsent: Buffer[] = [];
@@ -126,6 +140,11 @@ export class Connection {
         return;
       }
       if (message === undefined) return this.lose("Ardia sent a line that isn't JSON");
+      const refused = this.greeting ? turnedAway(message) : undefined;
+      if (refused !== undefined) {
+        this.refusal = new Stop(refused.message, "turned_away", refused.code);
+        return this.lose(refused.message);
+      }
       const id = field(message, "id");
       const request = typeof id === "bigint" ? this.pending.get(id) : undefined;
       if (request === undefined || typeof id !== "bigint") {
@@ -244,7 +263,12 @@ export class Connection {
     }
   }
 
+  greeted(): void {
+    this.greeting = false;
+  }
+
   async request(method: string, params: Value | undefined, timeout: number): Promise<Value> {
+    if (this.refusal !== undefined) throw this.refusal;
     if (this.lost !== undefined) throw new Stop(this.lost, "closed");
     if (this.readerStopped) throw new Stop(UNREADABLE_LINE, "lost");
     this.nextId += 1n;
@@ -275,7 +299,7 @@ export class Connection {
     if (!drained) throw timedOut();
     await this.until(() => waiting.reply !== undefined || waiting.lost !== undefined, deadline);
     if (waiting.reply !== undefined) return waiting.reply;
-    if (waiting.lost !== undefined) throw new Stop(waiting.lost, "lost");
+    if (waiting.lost !== undefined) throw this.refusal ?? new Stop(waiting.lost, "lost");
     throw timedOut();
   }
 

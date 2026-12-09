@@ -1,24 +1,28 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
-import { DEVTOOLS_ENDPOINT_METHOD, fromControl } from "../src/browse/endpoint.ts";
-import { NotConnected, releaseControlGrant } from "../src/browse/state/apptabs.ts";
-import { call, ControlFailure, type Failure } from "../src/control.ts";
+import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
+import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
+import { call, ControlFailure, type Failure, HELLO_WAIT } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
+import { hooksFile } from "../src/hooks/cli.ts";
+import { hooksService } from "../src/hooks/commands.ts";
+import { watchHooks } from "../src/hooks/service.ts";
 import { LINUX } from "../src/paths.ts";
+import { socketOrder } from "../src/socket-folder.ts";
 import { connectStream } from "../src/stream.ts";
-import { FakeArdia } from "./fake-ardia.ts";
+import { FakeArdia, until } from "./fake-ardia.ts";
 
 const linuxTest = LINUX ? test : test.skip;
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "lsf-")));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
 
-const VARIABLES = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ARDIA_CONFIG_HOME", "ARDIA_DATA_DIR", "ARDIA_CLI_HOME"] as const;
+const VARIABLES = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ARDIA_CONFIG_HOME", "ARDIA_DATA_DIR", "ARDIA_CLI_HOME", "ARDIA_WS", "ARDIA_PORT", "ARDIA_CDP_URL"] as const;
 type Env = Partial<Record<(typeof VARIABLES)[number], string>>;
 
 async function withEnv<T>(values: Env, work: () => Promise<T> | T): Promise<T> {
@@ -237,10 +241,14 @@ linuxTest("the hooks service keeps a '..' behind a symlink in XDG_DATA_HOME for 
   }
 });
 
-linuxTest("the hooks service pins a relative XDG_DATA_HOME as the folder it means from the installing shell's directory", async () => {
+test("the hooks service keeps a relative XDG_DATA_HOME relative and starts in the installing shell's directory, so its socket path stays as short as the shell's", async () => {
   const root = home();
-  const pinned = await withEnv({ HOME: root, XDG_DATA_HOME: "some/data" }, () => pinnedDataHome(serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin")));
-  assert.equal(pinned, path.join(process.cwd(), "some", "data"));
+  const unit = await withEnv({ HOME: root, XDG_DATA_HOME: "some/data" }, () => serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin"));
+  assert.equal(pinnedDataHome(unit), "some/data");
+  assert.ok(unit.includes(`\nWorkingDirectory=${process.cwd()}\n`), unit);
+  assert.ok(unit.includes(`"ARDIA_CLI_HOME=${path.join(root, ".local", "share", "ardia", "cli")}"`), unit);
+  const absolute = await withEnv({ HOME: root, XDG_DATA_HOME: "/srv/data" }, () => serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin"));
+  assert.ok(absolute.includes(`\nWorkingDirectory=${root}\n`), absolute);
 });
 
 linuxTest("with no socket anywhere, the line names the folder of the Ardia that was installed", async () => {
@@ -357,5 +365,241 @@ linuxTest("browse passes over an app socket the user may not connect to, as the 
   } finally {
     releaseControlGrant(path.join(old, "ArdiaControl.sock"), null, DEVTOOLS_ENDPOINT_METHOD);
     await server.stop();
+  }
+});
+
+const TOKEN = "f".repeat(43);
+
+function writeControl(file: string, pid: number, token?: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({ port: 9222, browser: "/devtools/browser/abc", pid, generation: 3, ...(token === undefined ? {} : { token }) }), { mode: 0o600 });
+}
+
+function granting(server: FakeArdia): FakeArdia {
+  server.replies.set("control.devtoolsEndpoint", () => ({ port: 9222, token: TOKEN, generation: 3 }));
+  return server;
+}
+
+const FOREIGN_ARDIA = `
+const net = require("node:net");
+const server = net.createServer((socket) => {
+  let buffer = "";
+  socket.on("error", () => {});
+  socket.on("data", (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf("\\n"); end >= 0; end = buffer.indexOf("\\n")) {
+      const request = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      const result = request.method === "hello" ? { app: "Ardia", version: "9.9", protocol: 4 } : { port: 9222, token: "${TOKEN}", generation: 3 };
+      socket.write(JSON.stringify({ id: request.id, result }) + "\\n");
+    }
+  });
+});
+server.listen(process.env.FAKE_SOCKET, () => process.stdout.write("ready\\n"));
+`;
+
+async function foreignArdia(folder: string): Promise<{ pid: number; stop(): Promise<void> }> {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const child: ChildProcess = spawn(process.execPath, ["-e", FOREIGN_ARDIA], { env: { ...process.env, FAKE_SOCKET: path.join(folder, "ArdiaControl.sock") }, stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise<void>((ready, failed) => {
+    child.stdout?.on("data", (chunk: Buffer) => chunk.toString().includes("ready") && ready());
+    child.once("exit", () => failed(new Error("the foreign Ardia exited")));
+  });
+  return {
+    pid: child.pid as number,
+    stop: () =>
+      new Promise<void>((done) => {
+        if (child.exitCode !== null) return done();
+        child.once("exit", () => done());
+        child.kill("SIGKILL");
+      }),
+  };
+}
+
+const eperm = () => {
+  const error: NodeJS.ErrnoException = new Error("EPERM");
+  error.code = "EPERM";
+  throw error;
+};
+
+test("browse doesn't greet a socket served by another process than the one in the control file, and keeps no control socket for it", async () => {
+  const root = home();
+  const file = controlFilePath(root);
+  const other = await foreignArdia(path.join(root, "other"));
+  const beside = await new FakeArdia(announcePath(file)).start();
+  try {
+    writeControl(file, other.pid, "t".repeat(43));
+    const endpoint = await fromControl(file, null);
+    assert.equal(beside.of("hello").length, 0);
+    assert.equal(endpoint.control, null);
+    assert.ok(endpoint.ws.endsWith(`token=${"t".repeat(43)}`));
+  } finally {
+    releaseControlGrants();
+    await beside.stop();
+    await other.stop();
+  }
+});
+
+linuxTest("with the old app owning ~/.config/ardia and another Ardia in ardia-gpui, browse is granted by and keeps the socket of the control file's own process", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const webui = await foreignArdia(old);
+  const gpui = granting(await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui"));
+  const file = path.join(old, "ArdiaControl.json");
+  try {
+    writeControl(file, webui.pid);
+    await withEnv({ HOME: root }, async () => {
+      const endpoint = await fromControl(file, null);
+      assert.equal(endpoint.control, path.join(old, "ArdiaControl.sock"));
+      releaseControlGrants();
+      const dialed = gpui.connections;
+      const probed = await fromControl(file, null, undefined, eperm);
+      assert.equal(probed.control, path.join(old, "ArdiaControl.sock"));
+      assert.equal(gpui.connections, dialed + 1, "only the sandbox probe dials ardia-gpui");
+    });
+    assert.equal(gpui.of("hello").length, 0);
+  } finally {
+    releaseControlGrants();
+    await gpui.stop();
+    await webui.stop();
+  }
+});
+
+linuxTest("naming the old ~/.config/ardia folder itself to browse with --data-dir or ARDIA_DATA_DIR uses only that folder's socket", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const named = granting(await serve(old, "named"));
+  const app = granting(await serve(path.join(root, ".local", "share", "ardia-gpui"), "gpui"));
+  writeControl(path.join(old, "ArdiaControl.json"), process.pid);
+  const besideSocket = path.join(old, "ArdiaControl.sock");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.equal((await resolve({ data_dir: old }, null)).control, besideSocket);
+      releaseControlGrants();
+      assert.equal((await resolve({ data_dir: "~/.config/ardia" }, null)).control, besideSocket);
+      releaseControlGrants();
+    });
+    await withEnv({ HOME: root, ARDIA_DATA_DIR: old }, async () => {
+      assert.equal((await resolve({}, null)).control, besideSocket);
+      releaseControlGrants();
+      assert.equal((await fromControl(path.join(old, "ArdiaControl.json"), null, undefined, eperm, true)).control, besideSocket);
+    });
+    assert.equal(app.connections, 0);
+    await withEnv({ HOME: root }, async () => {
+      assert.equal((await resolve({}, null)).control, path.join(root, ".local", "share", "ardia-gpui", "ArdiaControl.sock"));
+    });
+  } finally {
+    releaseControlGrants();
+    await named.stop();
+    await app.stop();
+  }
+});
+
+test("both folders stay in the attempt list; which exists only decides the one tried and reported first", () => {
+  const root = home();
+  const first = path.join(root, "first", "ArdiaControl.sock");
+  const second = path.join(root, "second", "ArdiaControl.sock");
+  assert.deepEqual(socketOrder([first, second]), [first, second]);
+  fs.mkdirSync(path.dirname(second));
+  assert.deepEqual(socketOrder([first, second]), [second, first]);
+  fs.mkdirSync(path.dirname(first));
+  fs.writeFileSync(first, "");
+  assert.deepEqual(socketOrder([first, second]), [first, second]);
+});
+
+linuxTest("browse passes over a regular file or a symlink in ardia-gpui without connecting through it, and reaches the old folder's Ardia", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const appFolder = path.join(root, ".local", "share", "ardia-gpui");
+  const beside = granting(await serve(old, "webui"));
+  const target = granting(await serve(path.join(root, "target"), "target"));
+  const file = path.join(old, "ArdiaControl.json");
+  writeControl(file, process.pid);
+  try {
+    fs.mkdirSync(appFolder, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(appFolder, "ArdiaControl.sock"), "");
+    await withEnv({ HOME: root }, async () => {
+      assert.equal((await fromControl(file, null)).control, path.join(old, "ArdiaControl.sock"));
+    });
+    releaseControlGrants();
+    fs.rmSync(path.join(appFolder, "ArdiaControl.sock"));
+    fs.symlinkSync(target.path, path.join(appFolder, "ArdiaControl.sock"));
+    await withEnv({ HOME: root }, async () => {
+      assert.equal((await fromControl(file, null)).control, path.join(old, "ArdiaControl.sock"));
+    });
+    assert.equal(target.connections, 0);
+  } finally {
+    releaseControlGrants();
+    await beside.stop();
+    await target.stop();
+  }
+});
+
+linuxTest("when no socket answers, browse names the unusable entry rather than falling back past it", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  staleSocket(path.join(root, ".local", "share", "ardia-gpui"));
+  fs.mkdirSync(old, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(old, "ArdiaControl.sock"), "");
+  const file = path.join(old, "ArdiaControl.json");
+  writeControl(file, process.pid, "t".repeat(43));
+  await withEnv({ HOME: root }, async () => {
+    await assert.rejects(fromControl(file, null), (error: Error) => error.message.includes("isn't a socket the user owns"));
+  });
+});
+
+function writeHooks(file: string, name: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({ hooks: [{ name, on: "tab.opening", run: ["/bin/true"] }] }));
+}
+
+async function servedHooks(root: string, server: FakeArdia): Promise<{ names: string[]; lines: string[] }> {
+  const lines: string[] = [];
+  const log = { write: (text: string) => void lines.push(text), close: () => {} };
+  return withEnv({ HOME: root }, async () => {
+    const { service, watch, watched } = hooksService(undefined, log, HELLO_WAIT, { start: 0.05, max: 0.1 });
+    let stopped = false;
+    const running = Promise.all([watchHooks(watched, watch, () => stopped, 0.05), service.runForever()]);
+    try {
+      await until(() => server.of("subscribe").some((request) => Array.isArray(request.params?.hooks)));
+    } finally {
+      stopped = true;
+      await service.stop();
+      await running;
+    }
+    const sent = server.of("subscribe").at(-1)?.params?.hooks as { name: string }[];
+    return { names: sent.map((hook) => hook.name), lines };
+  });
+}
+
+linuxTest("the hooks runner serves the hooks.json of the app it reaches: ~/.config/ardia/hooks.json for ardia-gpui, config/hooks.json in the old folder", async () => {
+  const root = home();
+  const gpuiHooks = path.join(root, ".config", "ardia", "hooks.json");
+  const oldHooks = path.join(root, ".config", "ardia", "config", "hooks.json");
+  writeHooks(gpuiHooks, "gpui-served");
+  writeHooks(oldHooks, "old-served");
+  const appFolder = path.join(root, ".local", "share", "ardia-gpui");
+  const gpui = await serve(appFolder, "gpui");
+  try {
+    await withEnv({ HOME: root }, () => {
+      assert.equal(hooksFile(undefined), gpuiHooks);
+      assert.equal(hooksFile(path.join(root, "scratch")), path.join(root, "scratch", "config", "hooks.json"));
+    });
+    const reached = await servedHooks(root, gpui);
+    assert.deepEqual(reached.names, ["gpui-served"]);
+    assert.ok(reached.lines.includes(`ardia hooks run: watching ${gpuiHooks}`), reached.lines.join("\n"));
+  } finally {
+    await gpui.stop();
+  }
+  fs.rmSync(path.join(appFolder, "ArdiaControl.sock"), { force: true });
+  staleSocket(appFolder);
+  const old = await serve(path.join(root, ".config", "ardia"), "webui");
+  try {
+    const reached = await servedHooks(root, old);
+    assert.deepEqual(reached.names, ["old-served"]);
+    assert.ok(reached.lines.includes(`ardia hooks run: watching ${oldHooks}`), reached.lines.join("\n"));
+    assert.ok(!old.of("subscribe").some((request) => JSON.stringify(request.params).includes("gpui-served")));
+  } finally {
+    await old.stop();
   }
 });

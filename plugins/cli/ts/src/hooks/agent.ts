@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { installedDataDir } from "../control.ts";
 import { type JsonObject, type Value } from "../json.ts";
-import { abspath, absolute, envSet, home, join, LINUX, xdgDir } from "../paths.ts";
+import { abspath, currentDir, envSet, home, join, LINUX, purePath, xdgDir } from "../paths.ts";
 import { dumpsXml, type PlistValue } from "../plist.ts";
 import { reprStr } from "../py.ts";
 import { pySplitlines, pyStrip } from "../pystrings.ts";
@@ -25,11 +25,13 @@ export type AgentPaths = {
   stateHome: string | null;
   ardiaConfigHome: string | null;
   ardiaDataHome: string | null;
+  ardiaDataBase: string | null;
 };
 
-function dataHomeOf(homeDir: string): string {
+function dataHomeOf(homeDir: string): { ardiaDataHome: string; ardiaDataBase: string | null } {
   const dataHome = envSet("XDG_DATA_HOME");
-  return dataHome === undefined ? join(homeDir, ".local", "share") : absolute(dataHome);
+  if (dataHome === undefined) return { ardiaDataHome: join(homeDir, ".local", "share"), ardiaDataBase: null };
+  return dataHome.startsWith("/") ? { ardiaDataHome: purePath(dataHome), ardiaDataBase: null } : { ardiaDataHome: dataHome, ardiaDataBase: currentDir() };
 }
 
 export function agentPaths(linux: boolean = LINUX): AgentPaths {
@@ -41,10 +43,10 @@ export function agentPaths(linux: boolean = LINUX): AgentPaths {
       configHome: xdgDir("XDG_CONFIG_HOME", ".config"),
       stateHome: xdgDir("XDG_STATE_HOME", ".local", "state"),
       ardiaConfigHome: abspath(dirname(installedDataDir(true))),
-      ardiaDataHome: dataHomeOf(home()),
+      ...dataHomeOf(home()),
     };
   }
-  return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null };
+  return { home: home(), cliHome: cliHome(), linux: false, configHome: null, stateHome: null, ardiaConfigHome: null, ardiaDataHome: null, ardiaDataBase: null };
 }
 
 export function agentsDir(paths: AgentPaths): string {
@@ -170,7 +172,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=${command}
-WorkingDirectory=${systemdText(paths.home)}
+WorkingDirectory=${systemdText(paths.ardiaDataBase ?? paths.home)}
 Environment=${environment}
 Restart=on-failure
 RestartSec=${RESTART_SECONDS}

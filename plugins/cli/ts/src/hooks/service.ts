@@ -359,16 +359,28 @@ export function load(path: string, service: Service, log: LogSink): void {
   log.write(`loaded ${hooks.length} hook${hooks.length !== 1 ? "s" : ""}: ${hooks.map((hook) => hook.name).join(", ") || "none"}`);
 }
 
-export async function watchHooks(path: string, service: Service, log: LogSink, stopped: () => boolean, interval = WATCH_INTERVAL): Promise<void> {
-  let seen: string | null | undefined;
-  let first = true;
-  while (!stopped()) {
+export class HooksWatch {
+  private watching: string | undefined;
+  private seen: string | null = null;
+
+  constructor(
+    private readonly service: Service,
+    private readonly log: LogSink,
+  ) {}
+
+  follow(path: string): void {
     const signature = fileSignature(path);
-    if (first || signature !== seen) {
-      first = false;
-      seen = signature;
-      load(path, service, log);
-    }
+    if (path === this.watching && signature === this.seen) return;
+    if (path !== this.watching) this.log.write(`ardia hooks run: watching ${path}`);
+    this.watching = path;
+    this.seen = signature;
+    load(path, this.service, this.log);
+  }
+}
+
+export async function watchHooks(path: () => string, watch: HooksWatch, stopped: () => boolean, interval = WATCH_INTERVAL): Promise<void> {
+  while (!stopped()) {
+    watch.follow(path());
     await sleep(interval);
   }
 }
