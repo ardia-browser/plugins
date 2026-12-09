@@ -1,3 +1,4 @@
+import { sessionOwner } from "../cdp/raw.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
 import { parse } from "../commands/parse.ts";
@@ -11,6 +12,7 @@ export const EXCLUSIVE: ReadonlySet<string> = new Set([
   "network", "plugin", "diff", "addinitscript", "removeinitscript", "frame", "highlight", "react", "vitals", "a11y", "upload", "download",
 ]);
 const CLEAR_FLAGS = { "--clear": "bool" } as const;
+const LISTENING: ReadonlySet<string> = new Set(["events", "wait", "session"]);
 
 export type TabLane = { kind: "tab"; primary: boolean; keys: Keys; bound: () => string | null };
 export type Lane = { kind: "read" } | { kind: "exclusive" } | TabLane;
@@ -59,6 +61,15 @@ function parsedOrNull<T>(read: () => T): T | null {
   }
 }
 
+function listenable(state: State, key: string | null): boolean {
+  if (state.lost || !state.connected) return false;
+  if (key === BROWSER_TARGET) return true;
+  const resolved = key === null ? state.current : tabNamed(state, key);
+  if (resolved === null || !state.targetInfos.has(resolved)) return false;
+  const page = state.pages.get(resolved);
+  return page !== undefined && state.attachedFully(page);
+}
+
 function readsWithoutClearing(words: readonly string[]): boolean {
   const parsed = parsedOrNull(() => parse(words, CLEAR_FLAGS));
   return parsed !== null && parsed[0]["clear"] !== true;
@@ -73,9 +84,12 @@ export function laneOf(name: string, words: readonly string[], state: State): La
     const parsed = parsedOrNull(() => parseCdp(words));
     if (parsed === null) return { kind: "exclusive" };
     const target = parsedOrNull(() => cdpTarget(parsed.options));
-    if (target === null) return parsed.options["session"] === undefined ? primaryLane(state) : { kind: "exclusive" };
-    if (target === BROWSER_TARGET) return { kind: "exclusive" };
-    return explicitLane(state, target);
+    const session = typeof parsed.options["session"] === "string" ? parsed.options["session"] : null;
+    const key = target ?? (session === null ? null : sessionOwner(state, session));
+    if (LISTENING.has(parsed.sub) && listenable(state, key)) return { kind: "read" };
+    if (key === null) return session === null ? primaryLane(state) : { kind: "exclusive" };
+    if (key === BROWSER_TARGET) return { kind: "exclusive" };
+    return explicitLane(state, key);
   }
   if (name === "notes") {
     const tab = parsedOrNull(() => notesTab(words));

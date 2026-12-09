@@ -102,6 +102,11 @@ describe.skipIf(!CHROME)("cdp events, wait, session and child sessions against h
     const listed = await json(["cdp", "events", "--match", "DOM.*"]);
     expect(listed["sessionId"]).toBeString();
     expect(listed["events"].map((event: { method: string }) => event.method)).toContain("DOM.childNodeInserted");
+    const waiting = json(["cdp", "wait", "DOM.attributeModified", "--timeout", "20s"]);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await browse(["eval", "document.querySelector('#out').setAttribute('data-x', '252')"])).toMatchObject({ status: 0 });
+    const modified = await waiting;
+    expect([modified["event"]["params"]["name"], modified["event"]["params"]["value"]]).toEqual(["data-x", "252"]);
     const late = await browse(["--json", "cdp", "wait", "Page.loadEventFired", "--timeout", "300ms"]);
     expect([late.status, JSON.parse(late.out)["code"]]).toEqual([1, "timeout"]);
   });

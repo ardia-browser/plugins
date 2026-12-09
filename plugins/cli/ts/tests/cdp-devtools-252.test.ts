@@ -104,7 +104,12 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect(methods(state, "TARGET", { match: "DOM.*,Runtime.*" })).toEqual(["DOM.documentUpdated", "Runtime.consoleAPICalled"]);
     expect(methods(state, "TARGET", { match: "*.attachedTo*" })).toEqual(["Target.attachedToTarget"]);
     expect(methods(state, "TARGET", { sessionId: "CHILD" })).toEqual(["Runtime.consoleAPICalled"]);
-    expect(methods(state, "TARGET", { since: 1, limit: 1 })).toEqual(["Runtime.consoleAPICalled"]);
+    expect(methods(state, "TARGET", { since: 1, limit: 1 })).toEqual(["Target.attachedToTarget"]);
+    expect(raw.readEvents(state, "TARGET", { since: 1, limit: 1 })).toMatchObject({ more: 1, next: 2 });
+    expect(methods(state, "TARGET", { since: 2, limit: 1 })).toEqual(["Runtime.consoleAPICalled"]);
+    expect(raw.readEvents(state, "TARGET", { since: 2, limit: 1 })).toMatchObject({ more: 0, next: 3 });
+    expect(() => raw.readEvents(state, "TARGET", { sessionId: "NOT-OURS" })).toThrow(BrowseError);
+    expect(raw.sessionOwner(state, "CHILD")).toBe("TARGET");
     expect(raw.sessionInfo(state, "TARGET")).toMatchObject({
       attached: true,
       sessionId: RAW_TAB,
@@ -172,20 +177,61 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     expect(await caught(losing)).toBeInstanceOf(ConnectionLost);
   });
 
-  test("the buffer keeps the last 1,000 events, counts what it dropped, cuts oversized params and clears on request", async () => {
+  test("the buffer keeps the last 1,000 events, pages without losing any, clears only what it showed and caps memory", async () => {
     const { state } = await wired();
     await raw.send(state, "TARGET", "Log.enable", {}, 5);
     for (let index = 0; index < raw.EVENT_LIMIT + 5; index += 1) state.onEvent("Log.entryAdded", { entry: { text: `line ${index}` } }, RAW_TAB);
     const full = raw.readEvents(state, "TARGET", { limit: raw.EVENT_LIMIT });
     expect([(full["events"] as unknown[]).length, full["dropped"], full["buffered"], (full["events"] as { seq: number }[])[0]?.seq]).toEqual([raw.EVENT_LIMIT, 5, raw.EVENT_LIMIT, 6]);
-    expect((raw.readEvents(state, "TARGET")["events"] as unknown[]).length).toBe(raw.READ_LIMIT);
+    expect((raw.readEvents(state, "TARGET")["events"] as { seq: number }[]).map((event) => event.seq)).toEqual(Array.from({ length: raw.READ_LIMIT }, (_, index) => raw.EVENT_LIMIT + 5 - raw.READ_LIMIT + 1 + index));
+    const seen: number[] = [];
+    let since = 0;
+    for (let page = 0; page < 20; page += 1) {
+      const got = raw.readEvents(state, "TARGET", { since, limit: 250 });
+      seen.push(...(got["events"] as { seq: number }[]).map((event) => event.seq));
+      since = got["next"] as number;
+      if (got["more"] === 0) break;
+    }
+    expect(seen).toEqual(Array.from({ length: raw.EVENT_LIMIT }, (_, index) => index + 6));
+    expect(raw.readEvents(state, "TARGET", { clear: true, limit: 10 })["buffered"]).toBe(raw.EVENT_LIMIT - 10);
+    expect((raw.readEvents(state, "TARGET", { limit: 1 })["events"] as { seq: number }[])[0]?.seq).toBe(raw.EVENT_LIMIT - 5);
     state.onEvent("Tracing.dataCollected", { value: "x".repeat(raw.EVENT_PARAMS_CHARS + 1) }, RAW_TAB);
     expect((raw.readEvents(state, "TARGET", { match: "Tracing.*" })["events"] as { params: unknown }[])[0]?.params).toEqual({ truncated: true, chars: raw.EVENT_PARAMS_CHARS + 13 });
     expect(raw.readEvents(state, "TARGET", { match: "Tracing.*", clear: true })["matched"]).toBe(1);
     expect(raw.readEvents(state, "TARGET", { match: "Tracing.*" })["matched"]).toBe(0);
-    expect(raw.readEvents(state, "TARGET", { clear: true })["dropped"]).toBe(6);
+    expect(raw.readEvents(state, "TARGET", { clear: true, limit: raw.EVENT_LIMIT })["dropped"]).toBe(5);
     expect(raw.readEvents(state, "TARGET")).toMatchObject({ buffered: 0, dropped: 0, next: raw.EVENT_LIMIT + 6 });
     expect(() => raw.eventMatcher("DOM.$bad")).toThrow(BrowseError);
+    expect(() => raw.eventMatcher(`${"a*".repeat(200)}`)).toThrow(BrowseError);
+    const stars = raw.eventMatcher(`${"*a".repeat(60)}*b`);
+    const started = performance.now();
+    expect(stars(`${"a".repeat(5000)}c`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(raw.eventMatcher("*.loading*")("Network.loadingFinished")).toBe(true);
+    expect(raw.eventMatcher("Net*Fin*")("Network.loadingFailed")).toBe(false);
+  });
+});
+
+describe("every buffer together stays bounded (#252)", () => {
+  test("past the overall cap the largest buffers give up their oldest events", async () => {
+    const { state } = await wired((message, link) => {
+      if (message["method"] !== "Target.attachToTarget") return false;
+      link.send({ id: message["id"], result: { sessionId: `RAW-${String(message["params"]["targetId"])}` } });
+      return true;
+    });
+    const keys = ["T1", "T2", "T3", "T4", "T5", "T6"];
+    for (const key of keys) {
+      state.targetInfos.set(key, { targetId: key, type: "page", url: "http://127.0.0.1/" });
+      await raw.send(state, key, "Network.enable", {}, 5);
+    }
+    const big = "y".repeat(raw.EVENT_PARAMS_CHARS - 100);
+    for (const key of keys) for (let index = 0; index < 7; index += 1) state.onEvent("Network.dataReceived", { blob: big, index }, `RAW-${key}`);
+    const kept = keys.map((key) => (raw.readEvents(state, key, { limit: raw.EVENT_LIMIT })["events"] as unknown[]).length);
+    const total = kept.reduce((sum, count) => sum + count, 0);
+    expect(total).toBeLessThanOrEqual(Math.floor(raw.TOTAL_CHARS / (raw.EVENT_PARAMS_CHARS - 80)));
+    expect(total).toBeGreaterThanOrEqual(Math.floor(raw.TOTAL_CHARS / raw.EVENT_PARAMS_CHARS) - 1);
+    expect(keys.reduce((sum, key) => sum + Number(raw.readEvents(state, key)["dropped"]), 0)).toBe(keys.length * 7 - total);
+    expect((raw.readEvents(state, "T6", { limit: 1 })["events"] as { params: { index: number } }[])[0]?.params.index).toBe(6);
   });
 });
 
@@ -306,18 +352,30 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     expect(splitGlobals(["open", "x.test", "--session", "work"]).found.value("session")).toBe("work");
   });
 
-  test("lanes: events and wait on a named tab run beside the session, a --session call runs alone", () => {
+  test("lanes: listening runs beside everything on an attached tab, a --session call on its own tab's lane", async () => {
     const { state } = borrowedState();
     state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "http://127.0.0.1/2.html" });
     state.tabIds.set("T2", "t2");
-    const beside = laneOf("cdp", ["events", "--target", "t2"], state);
-    expect(beside.kind).toBe("tab");
-    expect(beside.kind === "tab" && beside.primary).toBe(false);
-    const primary = laneOf("cdp", ["wait", "Page.*"], state);
+    const unattached = laneOf("cdp", ["events", "--target", "t2"], state);
+    expect(unattached.kind === "tab" && !unattached.primary).toBe(true);
+    await state.page("TARGET");
+    expect(laneOf("cdp", ["events", "--target", "t22"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["wait", "Page.*"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["session", "--target", "browser"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["reset", "--target", "browser"], state).kind).toBe("exclusive");
+    const primary = laneOf("cdp", ["Page.enable"], state);
     expect(primary.kind === "tab" && primary.primary).toBe(true);
     expect(laneOf("cdp", ["Runtime.evaluate", "--session", "S"], state).kind).toBe("exclusive");
-    expect(laneOf("cdp", ["session", "--target", "browser"], state).kind).toBe("exclusive");
     expect(laneOf("cdp", ["events", "--params", "{}"], state).kind).toBe("exclusive");
+    await dispatch(ctxOf(state, "T2"), "cdp", ["Runtime.enable"]);
+    const owned = raw.sessionInfo(state, "T2")["sessionId"] as string;
+    state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "http://127.0.0.1/2.html" });
+    const onOwner = laneOf("cdp", ["Runtime.evaluate", "--session", owned], state);
+    expect(onOwner.kind === "tab" && !onOwner.primary && onOwner.keys()).toEqual(["T2"]);
+    state.onEvent("Log.entryAdded", { entry: { text: "on t2" } }, owned);
+    const fromOwner = await dispatch(ctxOf(state), "cdp", ["events", "--session", owned]);
+    expect(fromOwner.data).toMatchObject({ target: "t2", events: [{ method: "Log.entryAdded", sessionId: owned }] });
+    expect((await failure(() => dispatch(ctxOf(state), "cdp", ["events", "--session", "NOT-OURS"]))).code).toBe("not_found");
   });
 
   test("help covers every form", () => {
@@ -365,6 +423,25 @@ describe("browser_repl DevTools and CDP API (#252)", () => {
         noMethod: 'cdp() takes a DevTools method name first, like "Page.getLayoutMetrics"',
       });
       expect(browser.sent.find((entry) => entry.method === "Runtime.evaluate" && entry.params["expression"] === "1")?.params).toEqual({ expression: "1", returnByValue: true });
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("a wait started before the call that causes its event resolves instead of blocking that call", async () => {
+    const { state } = borrowedState();
+    const code = `
+      const tab = await getTabByTargetId("TARGET");
+      await tab.cdp("Runtime.enable");
+      const [event] = await Promise.all([tab.waitForCdpEvent("Log.entryAdded", { timeout: 5000 }), tab.cdp("Log.enable")]);
+      const [listed] = await Promise.all([tab.cdpEvents({ match: "Log" }), tab.cdpSession()]);
+      return [event.method, listed.events.length];
+    `;
+    try {
+      const started = performance.now();
+      const result = await cmdScript(new Ctx(state, {}, process.cwd(), {}, code, "script"), []);
+      expect((result.data as { value: unknown }).value).toEqual(["Log.entryAdded", 1]);
+      expect(performance.now() - started).toBeLessThan(4000);
     } finally {
       dropRepl(state);
     }

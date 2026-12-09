@@ -22,11 +22,13 @@ export type RawStatus = "kept" | "shared" | "attached" | "reattached";
 export const EVENT_LIMIT = 1000;
 export const EVENT_CHARS = 8 * 1024 * 1024;
 export const EVENT_PARAMS_CHARS = 1024 * 1024;
+export const TOTAL_CHARS = 32 * 1024 * 1024;
 export const READ_LIMIT = 100;
 export const DETACH_TIMEOUT = 5;
+export const PATTERN_CHARS = 256;
 const EVENT_PATTERN = /^[A-Za-z0-9_.*-]+(,[A-Za-z0-9_.*-]+)*$/u;
 
-export type RawEvent = { seq: number; method: string; sessionId: string | null; params: unknown; chars: number };
+export type RawEvent = { seq: number; method: string; sessionId: string | null; text: string };
 export type ChildSession = { sessionId: string; parent: string | null; targetId: string | null; type: string | null; url: string | null };
 export type EventQuery = { sessionId?: string | null; match?: string | null; limit?: number | null; clear?: boolean; since?: number | null };
 export type WaitOptions = { sessionId?: string | null; timeout?: number | null; since?: number | null; signal?: AbortSignal | null };
@@ -48,6 +50,8 @@ class RawSessions {
   readonly logs = new Map<string, EventLog>();
   owners = new Map<string, string>();
   children = new Map<string, Map<string, ChildSession>>();
+  chars = 0;
+  watchedLink: unknown = null;
 }
 
 const RAW = new WeakMap<State, RawSessions>();
@@ -89,29 +93,38 @@ function logOf(raw: RawSessions, key: string): EventLog {
   return log;
 }
 
-function measured(params: unknown): [unknown, number] {
-  let text: string | undefined;
+function encoded(params: unknown): string {
+  let given: string | undefined;
   try {
-    text = JSON.stringify(params);
+    given = JSON.stringify(params);
   } catch {
-    text = undefined;
+    given = undefined;
   }
-  if (text === undefined) return [{ unreadable: true }, 20];
-  if (text.length > EVENT_PARAMS_CHARS) return [{ truncated: true, chars: text.length }, 40];
-  return [params, text.length];
+  if (given === undefined) return '{"unreadable":true}';
+  if (given.length > EVENT_PARAMS_CHARS) return JSON.stringify({ truncated: true, chars: given.length });
+  return given;
+}
+
+function dropOldest(raw: RawSessions, log: EventLog): void {
+  const old = log.events.shift() as RawEvent;
+  log.chars -= old.text.length;
+  raw.chars -= old.text.length;
+  log.dropped += 1;
 }
 
 function record(raw: RawSessions, key: string, sessionId: string | null, method: string, params: unknown): void {
   const log = logOf(raw, key);
-  const [kept, chars] = measured(params);
   log.seq += 1;
-  const event: RawEvent = { seq: log.seq, method, sessionId, params: kept, chars };
+  const event: RawEvent = { seq: log.seq, method, sessionId, text: encoded(params) };
   log.events.push(event);
-  log.chars += chars;
-  while (log.events.length > EVENT_LIMIT || (log.chars > EVENT_CHARS && log.events.length > 1)) {
-    const old = log.events.shift() as RawEvent;
-    log.chars -= old.chars;
-    log.dropped += 1;
+  log.chars += event.text.length;
+  raw.chars += event.text.length;
+  while (log.events.length > EVENT_LIMIT || (log.chars > EVENT_CHARS && log.events.length > 1)) dropOldest(raw, log);
+  while (raw.chars > TOTAL_CHARS) {
+    let largest: EventLog | null = null;
+    for (const other of raw.logs.values()) if (other.events.length > 0 && (largest === null || other.chars > largest.chars)) largest = other;
+    if (largest === null || (largest === log && log.events.length <= 1)) break;
+    dropOldest(raw, largest);
   }
   for (const waiter of [...log.waiters]) {
     if (!waiter.matches(event)) continue;
@@ -193,6 +206,7 @@ export function forgetTarget(state: State, targetId: string | null): void {
   if (!held) return;
   dropOwned(raw, targetId);
   failWaiters(raw, targetId, new BrowseError("The tab cdp wait was waiting on closed", null, "tab_gone"));
+  raw.chars -= raw.logs.get(targetId)?.chars ?? 0;
   raw.logs.delete(targetId);
 }
 
@@ -305,23 +319,49 @@ export function unknownSession(sessionId: string): BrowseError {
   );
 }
 
+function globMatches(parts: readonly string[], method: string): boolean {
+  const first = parts[0] as string;
+  const last = parts[parts.length - 1] as string;
+  if (!method.startsWith(first) || method.length < first.length + last.length || !method.endsWith(last)) return false;
+  let at = first.length;
+  const stop = method.length - last.length;
+  for (const part of parts.slice(1, -1)) {
+    const found = method.indexOf(part, at);
+    if (found < 0 || found + part.length > stop) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
 export function eventMatcher(pattern: string | null | undefined): (method: string) => boolean {
   if (pattern === null || pattern === undefined || pattern === "" || pattern === "*") return () => true;
-  if (!EVENT_PATTERN.test(pattern)) {
-    throw new BrowseError(`${pattern} isn't an event pattern; give Domain.event, Domain.* or Domain (commas between several)`, null, "usage");
+  if (pattern.length > PATTERN_CHARS || !EVENT_PATTERN.test(pattern)) {
+    throw new BrowseError(`${pattern.slice(0, 80)} isn't an event pattern; give Domain.event, Domain.* or Domain (commas between several)`, null, "usage");
   }
   const tests = pattern.split(",").map((one): ((method: string) => boolean) => {
     if (!one.includes(".") && !one.includes("*")) return (method) => method.startsWith(`${one}.`);
     if (!one.includes("*")) return (method) => method === one;
-    const source = one.split("*").map((part) => part.replace(/[.]/gu, "\\.")).join(".*");
-    const shape = new RegExp(`^${source}$`, "u");
-    return (method) => shape.test(method);
+    const parts = one.split("*");
+    return (method) => globMatches(parts, method);
   });
   return (method) => tests.some((check) => check(method));
 }
 
 function plain(event: RawEvent): Record<string, unknown> {
-  return { seq: event.seq, method: event.method, sessionId: event.sessionId, params: event.params };
+  return { seq: event.seq, method: event.method, sessionId: event.sessionId, params: JSON.parse(event.text) as unknown };
+}
+
+function knownSession(raw: RawSessions, key: string, log: EventLog | undefined, sessionId: string): boolean {
+  return raw.sessions.get(key) === sessionId || raw.owners.get(sessionId) === key || (log?.events.some((event) => event.sessionId === sessionId) ?? false);
+}
+
+export function sessionOwner(state: State, sessionId: string): string | null {
+  const owner = ownerOf(state, sessionId);
+  if (owner !== null) return owner;
+  const raw = RAW.get(state);
+  if (raw === undefined) return null;
+  for (const [key, log] of raw.logs) if (log.events.some((event) => event.sessionId === sessionId)) return key;
+  return null;
 }
 
 export function readEvents(state: State, key: string, query: EventQuery = {}): Record<string, unknown> {
@@ -332,17 +372,23 @@ export function readEvents(state: State, key: string, query: EventQuery = {}): R
   const limit = Math.max(1, Math.min(EVENT_LIMIT, query.limit ?? READ_LIMIT));
   const log = raw?.logs.get(key);
   const held = raw !== undefined && raw.browser === state.browser ? (raw.sessions.get(key) ?? null) : null;
-  if (log === undefined) return { target: key, sessionId: held, events: [], matched: 0, dropped: 0, buffered: 0, next: 0 };
+  if (sessionId !== null && (raw === undefined || !knownSession(raw, key, log, sessionId))) throw unknownSession(sessionId);
+  if (raw === undefined || log === undefined) return { target: key, sessionId: held, events: [], matched: 0, more: 0, dropped: 0, buffered: 0, next: since ?? 0 };
   const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && (since === null || event.seq > since) && matches(event.method);
   const matched = log.events.filter(wanted);
-  const shown = matched.slice(-limit).map(plain);
+  const picked = since === null ? matched.slice(-limit) : matched.slice(0, limit);
+  const more = matched.length - picked.length;
+  const next = since !== null && more > 0 ? (picked.at(-1) as RawEvent).seq : log.seq;
   const dropped = log.dropped;
-  if (query.clear === true && matched.length > 0) {
-    log.events = log.events.filter((event) => !wanted(event));
-    log.chars = log.events.reduce((sum, event) => sum + event.chars, 0);
+  if (query.clear === true && picked.length > 0) {
+    const shown = new Set(picked);
+    log.events = log.events.filter((event) => !shown.has(event));
+    const kept = log.events.reduce((sum, event) => sum + event.text.length, 0);
+    raw.chars -= log.chars - kept;
+    log.chars = kept;
   }
-  if (query.clear === true && sessionId === null && since === null && (query.match ?? "") === "") log.dropped = 0;
-  return { target: key, sessionId: held, events: shown, matched: matched.length, dropped, buffered: log.events.length, next: log.seq };
+  if (query.clear === true && log.events.length === 0) log.dropped = 0;
+  return { target: key, sessionId: held, events: picked.map(plain), matched: matched.length, more, dropped, buffered: log.events.length, next };
 }
 
 export function waitForEvent(state: State, key: string, pattern: string, options: WaitOptions = {}): Promise<Record<string, unknown>> {
@@ -358,15 +404,15 @@ export function waitForEvent(state: State, key: string, pattern: string, options
       new BrowseError(`cdp wait has no DevTools session on ${where} to listen on yet: turn the domain on first, like \`ardia browse cdp Page.enable\``, null, "no_data"),
     );
   }
-  if (sessionId !== null && sessionId !== raw.sessions.get(key) && raw.owners.get(sessionId) !== key) return Promise.reject(unknownSession(sessionId));
   const log = logOf(raw, key);
+  if (sessionId !== null && !knownSession(raw, key, log, sessionId)) return Promise.reject(unknownSession(sessionId));
   const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && matches(event.method);
   if (since !== null) {
     const early = log.events.find((event) => event.seq > since && wanted(event));
     if (early !== undefined) return Promise.resolve(plain(early));
   }
   const timeout = options.timeout ?? 10;
-  const lost = state.browser?.link?.whenLost() ?? null;
+  watchLoss(state, raw);
   return new Promise((resolve, reject) => {
     let settled = false;
     let stopTimer = () => {};
@@ -393,7 +439,16 @@ export function waitForEvent(state: State, key: string, pattern: string, options
       signal.addEventListener("abort", stop, { once: true });
       stopListening = () => signal.removeEventListener("abort", stop);
     }
-    lost?.then(() => finish(new ConnectionLost(), null));
+  });
+}
+
+function watchLoss(state: State, raw: RawSessions): void {
+  const link = state.browser?.link ?? null;
+  if (link === null || raw.watchedLink === link) return;
+  raw.watchedLink = link;
+  void link.whenLost().then(() => {
+    if (raw.watchedLink === link) raw.watchedLink = null;
+    for (const key of raw.logs.keys()) failWaiters(raw, key, new ConnectionLost());
   });
 }
 
@@ -429,6 +484,7 @@ export async function resetSession(state: State, key: string): Promise<Record<st
   const log = raw.logs.get(key);
   const cleared = log?.events.length ?? 0;
   if (log !== undefined) {
+    raw.chars -= log.chars;
     log.events = [];
     log.chars = 0;
     log.dropped = 0;

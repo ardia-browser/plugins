@@ -166,15 +166,20 @@ async function explicitTarget(ctx: Ctx, target: string | null): Promise<Where | 
   if (target !== null || ctx.boundTarget !== null) {
     await state.connect();
     await state.refreshTargets();
-    const targetId = target !== null ? (ctx.boundTarget ?? (await state.findTab(target))) : (ctx.boundTarget as string);
+    const targetId = target !== null ? await state.findTab(target) : (ctx.boundTarget as string);
     return { key: targetId, label: state.tabId(targetId) };
   }
   return null;
 }
 
-async function listeningTarget(ctx: Ctx, target: string | null): Promise<Where> {
+async function listeningTarget(ctx: Ctx, target: string | null, sessionId: string | null = null): Promise<Where> {
   const named = await explicitTarget(ctx, target);
   if (named !== null) return named;
+  if (sessionId !== null) {
+    const owner = raw.sessionOwner(ctx.state, sessionId);
+    if (owner === null) throw raw.unknownSession(sessionId);
+    return { key: owner, label: labelOf(ctx.state, owner) };
+  }
   const page = await ctx.state.page();
   return { key: page.targetId, label: ctx.state.tabId(page.targetId) };
 }
@@ -212,6 +217,7 @@ async function callMethod(ctx: Ctx, options: Record<string, unknown>, args: stri
     }
     const send = () => raw.sendToSession(state, sessionId, method, params, timeout);
     result = owner === raw.BROWSER ? await send() : await state.registry.holding(state.instance, owner, send);
+    if (owner !== raw.BROWSER && raw.rawSessionOf(state, owner) === sessionId) noteRawThrottle(state, owner, method, params, liveWhile(state, owner));
     return callResult(method, labelOf(state, owner), raw.rawSessionOf(state, owner) === sessionId ? "kept" : "child", sessionId, result);
   }
   const named = await explicitTarget(ctx, target);
@@ -235,9 +241,10 @@ async function callMethod(ctx: Ctx, options: Record<string, unknown>, args: stri
 }
 
 async function events(ctx: Ctx, options: Record<string, unknown>): Promise<Result> {
-  const where = await listeningTarget(ctx, cdpTarget(options));
+  const sessionId = cdpSessionId(options);
+  const where = await listeningTarget(ctx, cdpTarget(options), sessionId);
   const data = raw.readEvents(ctx.state, where.key, {
-    sessionId: cdpSessionId(options),
+    sessionId,
     match: options["match"] === undefined ? null : eventPattern(String(options["match"])),
     limit: wholeNumber(options["limit"], "cdp events --limit", 1, raw.EVENT_LIMIT),
     since: wholeNumber(options["since"], "cdp events --since", 0, Number.MAX_SAFE_INTEGER),
@@ -247,11 +254,12 @@ async function events(ctx: Ctx, options: Record<string, unknown>): Promise<Resul
   const shown = data["events"] as Record<string, unknown>[];
   const lines = shown.map((event) => `#${String(event["seq"])} ${String(event["method"])}${event["sessionId"] ? ` [${String(event["sessionId"])}]` : ""} ${dumps(pyValue(event["params"]), "compact")}`);
   const dropped = Number(data["dropped"]);
+  const more = Number(data["more"]);
+  if (more > 0) lines.push(`(${more} more matching; ${options["since"] === undefined ? "--limit shows more" : `next: --since ${String(data["next"])}`})`);
   if (dropped > 0) lines.push(`(${dropped} older events dropped; the buffer keeps the last ${raw.EVENT_LIMIT})`);
-  const empty = data["sessionId"] === null && !shown.length ? `(no events: no cdp session on ${where.label} yet; turn a domain on with \`cdp Domain.enable\`)` : "(no events)";
-  const answer = new Result(data, lines.length > 0 ? lines.join("\n") : empty, true);
-  answer.whole = true;
-  return answer;
+  const attached = raw.sessionInfo(ctx.state, where.key)["attached"] === true;
+  const empty = attached ? "(no events)" : `(no events: no cdp session on ${where.label} yet; turn a domain on with \`cdp Domain.enable\`)`;
+  return new Result(data, lines.length > 0 ? lines.join("\n") : empty, true);
 }
 
 async function wait(ctx: Ctx, options: Record<string, unknown>, args: string[]): Promise<Result> {
@@ -259,9 +267,10 @@ async function wait(ctx: Ctx, options: Record<string, unknown>, args: string[]):
   if (args.length > 1) throw new Usage(`Usage: ardia browse ${CDP_SUBCOMMAND_USAGE.wait}`);
   const pattern = eventPattern(args[0] as string);
   const timeout = options["timeout"] ? parseTimeout(options["timeout"] as string) : WAIT_TIMEOUT;
-  const where = await listeningTarget(ctx, cdpTarget(options));
+  const sessionId = cdpSessionId(options);
+  const where = await listeningTarget(ctx, cdpTarget(options), sessionId);
   const event = await raw.waitForEvent(ctx.state, where.key, pattern, {
-    sessionId: cdpSessionId(options),
+    sessionId,
     since: wholeNumber(options["since"], "cdp wait --since", 0, Number.MAX_SAFE_INTEGER),
     timeout,
   });
