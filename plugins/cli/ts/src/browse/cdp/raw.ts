@@ -537,7 +537,7 @@ export function sessionInfo(state: State, key: string): Record<string, unknown> 
 
 export async function resetSession(state: State, key: string): Promise<Record<string, unknown>> {
   const raw = RAW.get(state);
-  if (raw === undefined) return { target: key, detached: false, sessionId: null, cleared: 0 };
+  if (raw === undefined) return { target: key, detached: false, sessionId: null, cleared: 0, childrenDetached: 0, childrenKept: 0 };
   const current = raw.browser === state.browser;
   const sessionId = current ? (raw.sessions.get(key) ?? null) : null;
   const orphans = current && sessionId === null ? [...(raw.children.get(key)?.values() ?? [])].filter((child) => child.parent === null).map((child) => child.sessionId) : [];
