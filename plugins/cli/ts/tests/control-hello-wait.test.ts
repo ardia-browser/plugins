@@ -166,7 +166,7 @@ test("stopping the hooks service while its hello waits at the prompt leaves at o
 
 const DENIED = "You chose Don't Allow when Ardia asked whether this program may control it.";
 
-function turningAway(error: unknown): Promise<Held> {
+function turningAway(error: unknown, early = false): Promise<Held> {
   counter += 1;
   const dir = path.join(scratch, `d${counter}`);
   fs.mkdirSync(dir, { mode: 0o700 });
@@ -175,7 +175,9 @@ function turningAway(error: unknown): Promise<Held> {
   const server = net.createServer((socket) => {
     connections += 1;
     sockets.add(socket);
-    socket.once("data", () => socket.end(`${JSON.stringify({ id: null, error })}\n`));
+    const refuse = () => socket.write(`${JSON.stringify({ id: null, error })}\n`, () => socket.destroy());
+    if (early) refuse();
+    else socket.once("data", refuse);
     socket.on("error", () => {});
     socket.on("close", () => sockets.delete(socket));
   });
@@ -199,7 +201,13 @@ test("Ardia's answer to the prompt, sent as an id-null error before it closes, i
   const denied = await turningAway({ code: "refused", message: DENIED });
   const off = await turningAway({ code: "failed", message: "Control is off." });
   const malformed = await turningAway({ code: 7, message: DENIED });
+  const full = await turningAway({ code: "refused", message: "Too many programs are connected to Ardia or waiting to be let in. Try again in a minute." }, true);
   try {
+    await assert.rejects(
+      withSession(full.dir, async () => "answered", quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message.startsWith("Ardia didn't let this program control it (Too many programs"),
+    );
+    await assert.rejects(connectStream(socketOf(full), caller, undefined, quick), (error: unknown) => error instanceof Unreachable && error.message.startsWith("Ardia didn't let this program control it (Too many programs"));
     await assert.rejects(
       withSession(denied.dir, async () => "answered", quick),
       (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `Ardia didn't let this program control it (${DENIED})`,
@@ -221,6 +229,7 @@ test("Ardia's answer to the prompt, sent as an id-null error before it closes, i
     await denied.stop();
     await off.stop();
     await malformed.stop();
+    await full.stop();
   }
 });
 

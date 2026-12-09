@@ -2320,7 +2320,8 @@ Ardia).
    names the first one tried: an existing entry before a missing one, and with none, the first whose folder exists, so it
    names the folder of the Ardia that is installed (`ardia browse` names a file that isn't a usable socket over a dead
    one). A folder named with
-   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands and `ardia browse` look in, even when it is that same folder.
+   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands and `ardia browse` look in, even when it is that same folder
+   (`ardia browse` then runs a daemon of its own, apart from the one plain `ardia browse` uses).
    `ardia browse` asks the socket of the app that wrote the `ArdiaControl.json` it read, found the same way, for its DevTools
    endpoint, and announces itself and drives Ardia's own tabs on the socket that answered. It checks who serves each
    socket before greeting it and passes over one served by another process than the control file's `pid` (another Ardia
@@ -2335,7 +2336,8 @@ Ardia).
    while it is still connecting abandons that socket and tries no other. When the person chooses Don't Allow, nobody
    answers, or no window can show the prompt, Ardia sends `{"id": null, "error": {"code": "refused", "message": …}}` (or
    `failed` when control is off) before it closes the socket; the commands, `ardia browse` and the hooks log report
-   that message (`Ardia didn't let this program control it (…)`) rather than a closed connection.
+   that message (`Ardia didn't let this program control it (…)`) rather than a closed connection, also when Ardia
+   refuses at once and closes before the `hello` is written.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)

@@ -6,6 +6,7 @@ import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
+import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
 import { call, ControlFailure, type Failure, HELLO_WAIT } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
@@ -602,4 +603,19 @@ linuxTest("the hooks runner serves the hooks.json of the app it reaches: ~/.conf
   } finally {
     await old.stop();
   }
+});
+
+linuxTest("browse runs a separate daemon for --data-dir or ARDIA_DATA_DIR naming ~/.config/ardia, since it resolves differently from plain browse", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const plain = { ws: undefined, port: undefined, dataDir: undefined };
+  await withEnv({ HOME: root }, () => {
+    const implicit = endpointKey(plain, old, {});
+    assert.equal(implicit, `token:${old}`);
+    assert.notEqual(endpointKey({ ...plain, dataDir: old }, old, {}), implicit);
+    assert.notEqual(endpointKey(plain, old, { ARDIA_DATA_DIR: old }), implicit);
+    assert.equal(endpointKey({ ...plain, dataDir: old }, old, {}), endpointKey(plain, old, { ARDIA_DATA_DIR: old }));
+    const scratchRoot = path.join(root, "scratch");
+    assert.equal(endpointKey({ ...plain, dataDir: scratchRoot }, scratchRoot, {}), `token:${scratchRoot}`);
+  });
 });

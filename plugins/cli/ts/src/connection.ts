@@ -215,7 +215,7 @@ export class Connection {
         this.writeFailure = `the connection broke (${strerror(errnoOf(error))})`;
         this.unsent = [];
         this.unsentBytes = 0;
-        this.lose(this.writeFailure);
+        if (!this.greeting) this.lose(this.writeFailure);
         this.notify();
         return;
       }
@@ -235,10 +235,13 @@ export class Connection {
   }
 
   private async drain(deadline: number): Promise<boolean> {
-    if (this.writeFailure !== undefined) throw new Stop("the connection broke (Connection lost)", "lost");
+    if (this.writeFailure !== undefined) {
+      if (this.greeting) return true;
+      throw new Stop("the connection broke (Connection lost)", "lost");
+    }
     if (this.unsentBytes <= HIGH_WATER) return true;
     const drained = await this.until(() => this.writeFailure !== undefined || this.unsentBytes <= LOW_WATER, deadline);
-    if (this.writeFailure !== undefined) throw new Stop(this.writeFailure, "lost");
+    if (this.writeFailure !== undefined && !this.greeting) throw new Stop(this.writeFailure, "lost");
     return drained;
   }
 

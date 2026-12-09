@@ -4,7 +4,8 @@ import { PyException } from "../pylib/str.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
 import { fstatSync } from "node:fs";
-import { dataRoot } from "../control.ts";
+import { dataRoot, installedDataDir } from "../control.ts";
+import { LINUX } from "../paths.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
@@ -202,8 +203,12 @@ export function endpointKey(endpoint: Endpoint, root: string, environment: NodeJ
     if (!(error instanceof EndpointError)) throw error;
     return `port:${environment["ARDIA_PORT"]}`;
   }
-  if (found === null) return `token:${root}`;
+  if (found === null) return namesInstalledFolder(endpoint, root, environment) ? `token-named:${root}` : `token:${root}`;
   return found.kind === "ws" ? wsKey(found.url) : `port:${found.port}`;
+}
+
+function namesInstalledFolder(endpoint: Endpoint, root: string, environment: NodeJS.ProcessEnv): boolean {
+  return LINUX && Boolean(endpoint.dataDir || environment["ARDIA_DATA_DIR"]) && root === installedDataDir();
 }
 
 export function sessionKey(namespace: string, endpointKey: string, session: string, forPlugin = false): string {
