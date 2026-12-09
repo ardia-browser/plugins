@@ -82,7 +82,12 @@ read a public file's address, or fetch a public text or JSON file with `read --h
 opened and never showed: it goes off-screen, and `--show` or `set viewport reset` reloads it at its own size. A refusal that says
 "which this Ardia allows for the ardia command, but not …" is about the tab or address, not the command: it gives the
 reason (`data.reason`) and, for a tab, what Ardia has there. When it ends "0.2.49 or later has no such limit" an older
-Ardia gave it and updating fixes it; otherwise (`on that target`, `while a private window is open`) it doesn't. Pick another tab or `open` a web page. Not here at all: `connect`, `install`, `upgrade`, `doctor`, `dashboard`, `chat`, `mcp`, `profiles`,
+Ardia gave it and updating fixes it. The current engine's own limits (`on that target`, `while a private window is
+open`) are not lifted by an update. A reason this page doesn't name is neither: the message says nothing about
+updating, so go by the reason it gives and don't assume an update helps or doesn't. Pick another tab or `open` a web
+page.
+
+Not here at all: `connect`, `install`, `upgrade`, `doctor`, `dashboard`, `chat`, `mcp`, `profiles`,
 `confirm`/`deny`, iOS, cloud providers and launch flags (`--headed`, `--profile`, `--proxy`, …).
 
 A site Ardia's built-in ad blocker blocks opens as uBlock Origin's "Page blocked" page, which `ardia browse` can't
