@@ -1674,15 +1674,16 @@ session or a child, also one that has since detached, and reads its owner's buff
 next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
 `interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session, or the child session `--cdp-session` named: attach that child again and use its new id), `tab_gone`,
 `session_closing` (the session closed) or `connection_lost`; with no raw session on that target it fails at once with `no_data`, after `--since` has looked in the buffer. `cdp events`, `cdp wait`
-and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--cdp-session`, or on a tab the session has already
-attached (or whose raw session cdp already holds), they run on the daemon's read lane beside every other command (waits count against their own reply slots,
+and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--cdp-session`, or on the session's tab once it has one
+(without attaching the daemon to it), they run on the daemon's read lane beside every other command (waits count against their own reply slots,
 so pending waits never hold up other reads), and inside a script they skip the script's per-tab gate: a
 `page.waitForCdpEvent(...)` started before the `page.cdp(...)` or action that causes the event resolves instead of
 holding that call up. A call with `--cdp-session` runs on its owner tab's lane. In a script, a listening call's reply moves the script's tab only when
 the tab it listened on is still the session's tab (`data.target` names that tab either way). `cdp session [--target]`
 prints the raw session, its children (`sessionId`, `parent`, `targetId`, `type`, `url`) and the buffer;
 `cdp reset [--target]` detaches the raw session (`Target.detachFromTarget`, best effort: `detached` says whether Ardia
-confirmed it, and the text says so when it didn't), drops its children and empties the buffer. `--cdp-session <sessionId>` on a call sends it to that raw session or one of its children, after the
+confirmed it, and the text says so when it didn't), drops its children and empties the buffer; on a `shared` browser
+connection it detaches the children cdp adopted instead (`childrenDetached`, and `childrenKept` for ones Ardia didn't confirm). `--cdp-session <sessionId>` on a call sends it to that raw session or one of its children, after the
 same `FORBIDDEN_METHODS` check every command gets, and is refused (`not_found`) for any other session; it skips the
 borrowed-tab refusal because the session already had to be attached by name. It is `--cdp-session`, not `--session`, so the
 browse session's `--session <name>` works anywhere on the line, after `cdp` too. On an engine that refuses

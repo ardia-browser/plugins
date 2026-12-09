@@ -1,4 +1,4 @@
-import { holdsSession, sessionOwner } from "../cdp/raw.ts";
+import { sessionOwner } from "../cdp/raw.ts";
 import { LISTENING_CDP } from "../commands/cdp-args.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
@@ -69,10 +69,7 @@ function listenable(state: State, key: string | null): boolean {
     return named !== null && state.targetInfos.has(named);
   }
   const resolved = state.current;
-  if (resolved === null || !state.targetInfos.has(resolved)) return false;
-  if (holdsSession(state, resolved)) return true;
-  const page = state.pages.get(resolved);
-  return page !== undefined && state.attachedFully(page);
+  return resolved !== null && state.targetInfos.has(resolved);
 }
 
 function readsWithoutClearing(words: readonly string[]): boolean {

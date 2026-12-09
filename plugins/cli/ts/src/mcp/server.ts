@@ -202,24 +202,33 @@ export class McpServer {
     try {
       if (name === REPL_TOOL) {
         this.forgetPick();
-        answer = await this.runRepl(args, signal);
+        try {
+          answer = await this.runRepl(args, signal);
+        } finally {
+          this.forgetPick();
+        }
       } else if (name === ACT_TOOL) {
         const call = actCall(args);
-        if (mayPickTab(call.command, call.args, call.stdin)) this.forgetPick();
-        const generation = this.pickGeneration;
-        screenshot = SCREENSHOT_COMMANDS.has(call.command);
-        const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
-        answer = await this.daemon.run(request, signal);
-        if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
-          const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
-          if (picked.exit === 0) {
-            const tabId = parseActiveTab(picked)?.id || null;
-            if (this.pickGeneration === generation) this.autoPicked = tabId;
-            answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
+        const picks = mayPickTab(call.command, call.args, call.stdin);
+        if (picks) this.forgetPick();
+        try {
+          const generation = this.pickGeneration;
+          screenshot = SCREENSHOT_COMMANDS.has(call.command);
+          const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
+          answer = await this.daemon.run(request, signal);
+          if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
+            const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
+            if (picked.exit === 0) {
+              const tabId = parseActiveTab(picked)?.id || null;
+              if (this.pickGeneration === generation) this.autoPicked = tabId;
+              answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
+            }
+          } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {
+            const again = retargeted(request, call.command, BORROWED_TAB.exec(answer.err)?.[1] === this.autoPicked ? this.autoPicked : null);
+            if (again !== request) answer = await this.daemon.run(again, signal);
           }
-        } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {
-          const again = retargeted(request, call.command, BORROWED_TAB.exec(answer.err)?.[1] === this.autoPicked ? this.autoPicked : null);
-          if (again !== request) answer = await this.daemon.run(again, signal);
+        } finally {
+          if (picks) this.forgetPick();
         }
       } else throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     } catch (error) {

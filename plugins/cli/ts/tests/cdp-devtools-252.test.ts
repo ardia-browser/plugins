@@ -176,7 +176,7 @@ describe("every CDP event reaches raw sessions and the children they attach (#25
     const resetting = caught(raw.waitForEvent(state, "TARGET", "Page.*", { timeout: 5 }));
     expect(raw.sessionInfo(state, "TARGET")["waiting"]).toBe(1);
     const reset = await raw.resetSession(state, "TARGET");
-    expect(reset).toEqual({ target: "TARGET", detached: true, sessionId: RAW_TAB, cleared: 2 });
+    expect(reset).toEqual({ target: "TARGET", detached: true, sessionId: RAW_TAB, cleared: 2, childrenDetached: 0, childrenKept: 0 });
     expect(((await resetting) as BrowseError).code).toBe("cdp_reset");
     expect(peer.methods("Target.detachFromTarget").map((message) => message["params"])).toEqual([{ sessionId: RAW_TAB }]);
     expect(raw.sessionInfo(state, "TARGET")).toMatchObject({ attached: false, buffered: 0, waiting: 0 });
@@ -399,8 +399,7 @@ describe("ardia browse cdp and its subcommands (#252)", () => {
     expect(laneOf("cdp", ["events", "--target", "t2"], state).kind).toBe("read");
     expect(laneOf("cdp", ["wait", "Page.*", "--target", "t2"], state).kind).toBe("read");
     expect(laneOf("cdp", ["wait", "Page.*", "--target", "t9"], state).kind).toBe("tab");
-    const unattachedCurrent = laneOf("cdp", ["wait", "Page.*"], state);
-    expect(unattachedCurrent.kind === "tab" && unattachedCurrent.primary).toBe(true);
+    expect(laneOf("cdp", ["wait", "Page.*"], state).kind).toBe("read");
     await state.page("TARGET");
     expect(laneOf("cdp", ["wait", "Page.*"], state).kind).toBe("read");
     expect(laneOf("cdp", ["session", "--target", "browser"], state).kind).toBe("read");
@@ -727,6 +726,22 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
     expect(await waiting).toMatchObject({ seq: 6, params: { entry: { text: "six" } } });
   });
 
+  test("a child that detached before its attach answer arrived is never adopted", async () => {
+    const { state } = await wired((message, link) => {
+      if (message["method"] !== "Target.attachToTarget" || message["sessionId"] !== RAW_TAB) return false;
+      link.send({ method: "Target.attachedToTarget", params: { sessionId: "LATE", targetInfo: { targetId: "W5", type: "iframe" } }, sessionId: RAW_TAB });
+      link.send({ method: "Target.detachedFromTarget", params: { sessionId: "LATE" }, sessionId: RAW_TAB });
+      link.send({ id: message["id"], result: { sessionId: "LATE" }, sessionId: RAW_TAB });
+      return true;
+    });
+    await raw.send(state, "TARGET", "Runtime.enable", {}, 5);
+    const params = { targetId: "W5", flatten: true };
+    const [result] = await raw.send(state, "TARGET", "Target.attachToTarget", params, 5);
+    raw.adoptAttached(state, "TARGET", RAW_TAB, "Target.attachToTarget", params, result);
+    expect(raw.sessionInfo(state, "TARGET")["children"]).toEqual([]);
+    expect(((await caught(raw.waitForEvent(state, "TARGET", "Runtime.*", { sessionId: "LATE", timeout: 1 }))) as BrowseError).code).toBe("not_found");
+  });
+
   test("a detached child's wait says to attach it again, not to re-enable a domain", async () => {
     const { state, conn } = await wired();
     await raw.send(state, "TARGET", "Runtime.enable", {}, 5);
@@ -770,8 +785,11 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
     expect((await dispatch(ctxOf(state, "TARGET"), "cdp", ["reset"])).data).toMatchObject({ detached: true, cleared: 1 });
   });
 
-  test("a bare listening call on the session's tab with a raw session runs on the read lane and never attaches a daemon page", async () => {
+  test("a bare listening call on the session's known tab runs on the read lane and never attaches a daemon page", async () => {
     const { state } = borrowedState();
+    expect(laneOf("cdp", ["session"], state).kind).toBe("read");
+    expect((await dispatch(ctxOf(state), "cdp", ["session"])).data).toMatchObject({ target: "t22", attached: false });
+    expect(state.pages.has("TARGET")).toBe(false);
     await raw.send(state, "TARGET", "Log.enable", {}, 5);
     expect(state.pages.has("TARGET")).toBe(false);
     expect(laneOf("cdp", ["wait", "Log.*"], state).kind).toBe("read");
@@ -782,6 +800,7 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
     expect((await dispatch(ctxOf(state), "cdp", ["session"])).listenedOn).toBe("TARGET");
     expect(state.pages.has("TARGET")).toBe(false);
     const fresh = borrowedState().state;
+    fresh.current = null;
     const primary = laneOf("cdp", ["wait", "Log.*"], fresh);
     expect(primary.kind === "tab" && primary.primary).toBe(true);
   });
@@ -842,19 +861,23 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
     expect(sent.data).toMatchObject({ target: "browser", session: "child", sessionId: "KID" });
     expect(browser.sent.at(-1)).toMatchObject({ method: "Runtime.evaluate", session: "KID" });
     expect((await failure(() => dispatch(ctxOf(state), "cdp", ["Runtime.evaluate", "--cdp-session", "LOOSE"]))).code).toBe("not_found");
-    await dispatch(ctxOf(state), "cdp", ["reset", "--target", "browser"]);
+    const reset = await dispatch(ctxOf(state), "cdp", ["reset", "--target", "browser"]);
+    expect([reset.text, (reset.data as Record<string, unknown>)["childrenDetached"]]).toEqual(["✓ No cdp session on browser; cleared 2 events, detached 1 child session", 1]);
     expect(browser.sent.filter((entry) => entry.method === "Target.detachFromTarget").map((entry) => entry.params)).toEqual([{ sessionId: "KID" }]);
     expect(raw.sessionInfo(state, "browser")["children"]).toEqual([]);
   });
 
-  test("MCP: an explicit pick during its own probe, or a batch or script that may pick, ends retry authority; a plain batch keeps it", async () => {
+  test("MCP: an explicit pick overlapping its own probe, or a batch or script that may pick, ends retry authority; a plain batch keeps it", async () => {
     const tabActive = `${JSON.stringify({ success: true, data: { tabId: "t2", title: "Desk", url: "https://desk.test/" }, error: null })}\n`;
-    for (const scenario of ["race", "batch-pick", "script", "batch-plain"] as const) {
+    for (const scenario of ["race", "overlap", "batch-pick", "script", "batch-plain"] as const) {
       const seen: string[][] = [];
       let borrowed = false;
       let release = () => {};
       const released = new Promise<void>((resolve) => (release = resolve));
       let probing = false;
+      let explicitSeen = false;
+      let probeDone = () => {};
+      const probed = new Promise<void>((resolve) => (probeDone = resolve));
       const daemon: Daemon = {
         async run(request) {
           seen.push(request.argv);
@@ -862,6 +885,12 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
             if (scenario === "race" && request.json === true && !borrowed) {
               probing = true;
               await released;
+            } else if (scenario === "overlap" && request.json !== true && !borrowed) {
+              explicitSeen = true;
+              await probed;
+            } else if (scenario === "overlap" && request.json === true) {
+              borrowed = true;
+              probeDone();
             } else release();
             borrowed = true;
             return { exit: 0, out: tabActive, err: "", code: null };
@@ -883,6 +912,11 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
         await until(() => probing);
         await act("tab", ["active"]);
         expect((await first).isError).toBeUndefined();
+      } else if (scenario === "overlap") {
+        const pick = act("tab", ["active"]);
+        await until(() => explicitSeen);
+        expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
+        await pick;
       } else {
         expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
         if (scenario === "batch-pick") await act("batch", [], "snapshot -i\ntab active\n");

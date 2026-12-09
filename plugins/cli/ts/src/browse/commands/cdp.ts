@@ -168,7 +168,7 @@ async function listeningTarget(ctx: Ctx, target: string | null, sessionId: strin
   }
   if (ctx.boundTarget !== null) return { key: ctx.boundTarget, label: state.tabId(ctx.boundTarget) };
   const current = state.current;
-  if (current !== null && state.targetInfos.has(current) && raw.holdsSession(state, current)) return { key: current, label: state.tabId(current) };
+  if (current !== null && state.targetInfos.has(current)) return { key: current, label: state.tabId(current) };
   const page = await state.page();
   return { key: page.targetId, label: state.tabId(page.targetId) };
 }
@@ -297,7 +297,10 @@ async function reset(ctx: Ctx, options: Record<string, unknown>): Promise<Result
   data["target"] = where.label;
   const cleared = String(data["cleared"]);
   let text: string;
-  if (data["sessionId"] === null) text = `✓ No cdp session on ${where.label}; cleared ${cleared} events`;
+  const children = Number(data["childrenDetached"]);
+  const kept = Number(data["childrenKept"]);
+  const childText = `${children > 0 ? `, detached ${children} child session${children === 1 ? "" : "s"}` : ""}${kept > 0 ? `; Ardia didn't confirm detaching ${kept} more` : ""}`;
+  if (data["sessionId"] === null) text = `✓ No cdp session on ${where.label}; cleared ${cleared} events${childText}`;
   else if (data["detached"] === true) text = `✓ Detached the cdp session on ${where.label} and cleared ${cleared} events`;
   else {
     text =
