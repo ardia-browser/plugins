@@ -1,3 +1,8 @@
+import { ALIASES } from "../browse/tables.ts";
+import { codeLine } from "../browse/commands/batch-line.ts";
+import { shlexSplit } from "../pylib/shlex.ts";
+import { splitlines } from "../pylib/str.ts";
+import { isSpace, strip } from "../py.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -28,6 +33,7 @@ import {
   answerText,
   type Daemon,
   type DaemonAnswer,
+  type DaemonRequest,
   type DisplayRef,
   fencedTab,
   freshNonce,
@@ -70,6 +76,74 @@ export type ServerOptions = { daemon: Daemon; version: string; log?: (line: stri
 
 type TabProbe = { active: TabInfo | null; tabs: TabInfo[] } | null;
 
+const PICKS_TAB: ReadonlySet<string> = new Set(["tab", "open", "close", "here", "window"]);
+const BORROWED_TAB = /your tab \[([\w.-]{1,40})\]/u;
+const RUNS_NESTED: ReadonlySet<string> = new Set(["script", "repl"]);
+
+const BATCH_VALUE_FLAGS: ReadonlySet<string> = new Set(["--out"]);
+
+function picks(word: string): boolean {
+  const name = ALIASES[word] ?? word;
+  return PICKS_TAB.has(name) || RUNS_NESTED.has(name);
+}
+
+function lineWords(line: string): string[] | null {
+  try {
+    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? shlexSplit(line));
+    return Array.isArray(item) && item.every((word) => typeof word === "string") ? (item as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function lineMayPick(line: string): boolean {
+  const words = lineWords(line);
+  if (words === null) return true;
+  let afterFlag = false;
+  for (const word of words) {
+    if (word === "--") {
+      afterFlag = true;
+      continue;
+    }
+    if (word.startsWith("-")) {
+      afterFlag = !word.includes("=");
+      continue;
+    }
+    if (picks(word)) return true;
+    if (!afterFlag) return false;
+    afterFlag = false;
+  }
+  return false;
+}
+
+function batchLines(args: readonly string[], stdin: string | null): string[] {
+  const lines: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] as string;
+    if (BATCH_VALUE_FLAGS.has(arg)) index += 1;
+    else if (!arg.startsWith("-")) lines.push(arg);
+  }
+  for (const line of splitlines(stdin ?? "")) {
+    const trimmed = strip(line, isSpace);
+    if (trimmed && !trimmed.startsWith("#")) lines.push(trimmed);
+  }
+  return lines;
+}
+
+function mayPickTab(command: string, args: readonly string[], stdin: string | null): boolean {
+  const name = ALIASES[command] ?? command;
+  if (picks(name)) return true;
+  if (name !== "batch") return false;
+  return batchLines(args, stdin).some(lineMayPick);
+}
+
+function retargeted(request: DaemonRequest, command: string, tabId: string | null): DaemonRequest {
+  if (command !== "cdp" || tabId === null || !/^[\w.-]{1,40}$/u.test(tabId)) return request;
+  const args = request.argv.slice(1);
+  if (args.includes("--") || args.some((arg) => arg === "--target" || arg.startsWith("--target="))) return request;
+  return { ...request, argv: [...request.argv, "--target", tabId] };
+}
+
 export class McpServer {
   readonly daemon: Daemon;
   readonly version: string;
@@ -78,6 +152,8 @@ export class McpServer {
   replSupported = true;
   private replConfirmed = false;
   private seenTab: string | undefined;
+  private autoPicked: string | null = null;
+  private pickGeneration = 0;
   private readonly inFlight = new Map<string, AbortController>();
   private readonly log: (line: string) => void;
 
@@ -177,15 +253,35 @@ export class McpServer {
     let answer: DaemonAnswer;
     let screenshot = false;
     try {
-      if (name === REPL_TOOL) answer = await this.runRepl(args, signal);
-      else if (name === ACT_TOOL) {
+      if (name === REPL_TOOL) {
+        this.forgetPick();
+        try {
+          answer = await this.runRepl(args, signal);
+        } finally {
+          this.forgetPick();
+        }
+      } else if (name === ACT_TOOL) {
         const call = actCall(args);
-        screenshot = SCREENSHOT_COMMANDS.has(call.command);
-        const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
-        answer = await this.daemon.run(request, signal);
-        if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
-          const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
-          if (picked.exit === 0) answer = await this.daemon.run(request, signal);
+        const picks = mayPickTab(call.command, call.args, call.stdin);
+        if (picks) this.forgetPick();
+        try {
+          const generation = this.pickGeneration;
+          screenshot = SCREENSHOT_COMMANDS.has(call.command);
+          const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
+          answer = await this.daemon.run(request, signal);
+          if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
+            const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
+            if (picked.exit === 0) {
+              const tabId = parseActiveTab(picked)?.id || null;
+              if (this.pickGeneration === generation) this.autoPicked = tabId;
+              answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
+            }
+          } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {
+            const again = retargeted(request, call.command, BORROWED_TAB.exec(answer.err)?.[1] === this.autoPicked ? this.autoPicked : null);
+            if (again !== request) answer = await this.daemon.run(again, signal);
+          }
+        } finally {
+          if (picks) this.forgetPick();
         }
       } else throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     } catch (error) {
@@ -204,6 +300,11 @@ export class McpServer {
     }
     if (name === REPL_TOOL) content.push(...(await displayContent(answer.display ?? [])));
     return answer.exit === 0 ? { content } : { content, isError: true };
+  }
+
+  private forgetPick(): void {
+    this.autoPicked = null;
+    this.pickGeneration += 1;
   }
 
   private async runRepl(args: Record<string, unknown>, signal: AbortSignal): Promise<DaemonAnswer> {

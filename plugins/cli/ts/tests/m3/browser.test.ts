@@ -98,7 +98,11 @@ describe("Browser", () => {
       },
     );
     await browser.send("Test.go");
-    expect(seen).toEqual([["Page.frameNavigated", { m: "Page.frameNavigated" }, "S"], ["Inspector.detached", { m: "Inspector.detached" }, "S"]]);
+    expect(seen).toEqual([
+      ["Page.frameNavigated", { m: "Page.frameNavigated" }, "S"],
+      ["Not.listed", { m: "Not.listed" }, "S"],
+      ["Inspector.detached", { m: "Inspector.detached" }, "S"],
+    ]);
     expect(EVENTS.length).toBe(41);
     expect(MAX_MESSAGE).toBe(256 * 1024 * 1024);
   });

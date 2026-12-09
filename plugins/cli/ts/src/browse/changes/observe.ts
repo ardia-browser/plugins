@@ -1,3 +1,4 @@
+import { listensOnly } from "../commands/cdp-args.ts";
 import { pyLen, pyStrip } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { Cancelled, checkCancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
@@ -741,6 +742,7 @@ export async function watchReaction(state: State, page: Page, react: Reaction): 
 
 export function reactionWaits(name: string | null, argv: readonly string[]): boolean {
   if (name !== null && ["keyboard", "keydown", "keyup", "tab", "notes", "frame", "dialog"].includes(name)) return false;
+  if (name === "cdp" && listensOnly(argv)) return false;
   if (name === "get" && (argv[0] === "url" || argv[0] === "title")) return false;
   if (name !== "press") return true;
   try {

@@ -125,7 +125,7 @@ export function normpath(text: string): string {
   return joined === "" ? "." : joined;
 }
 
-function currentDir(): string {
+export function currentDir(): string {
   try {
     return process.cwd();
   } catch {

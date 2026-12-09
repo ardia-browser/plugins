@@ -109,8 +109,8 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
 - `ardia theme new|use|list|check|get|set|unset` makes, picks, edits and checks themes: colours, type, metrics,
   layout and icons. `ardia theme set KEY VALUE` changes one key of the active theme (`dark.accent`,
   `metrics.radius.row`, `icons.chevron.down`) and a running Ardia restyles at once (see `docs/config.md`, Themes).
-- `ardia run COMMAND [ARG]` runs one of Ardia's commands over `<data dir>/ArdiaControl.sock` (see
-  `docs/automation.md`).
+- `ardia run COMMAND [ARG]` runs one of Ardia's commands over the control socket, `<data dir>/ArdiaControl.sock` (on
+  Linux without `--data-dir`, found as How it finds Ardia says; see `docs/automation.md`).
 - `ardia commands` lists the commands `run` takes (see `docs/automation.md`).
 - `ardia windows` lists the windows and their tabs (see `docs/automation.md`). With `--json` each tab also has
   `targetId`, the DevTools page target `ardia browse` attaches to (null when the tab's page isn't loaded), and
@@ -135,7 +135,8 @@ that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`
   output shows control characters in page text, titles and names as `\u00NN` (`ts/src/printable.ts`), so a page
   title can't drive the terminal (an OSC 52 clipboard write, say): see Terminal output.
 - `ardia call METHOD [--params JSON|-] [-p key=value]… [-p key:=json]… [--timeout S] [--json] [--data-dir DIR]` sends
-  any method to `<data dir>/ArdiaControl.sock` (`hello` first, as every control command does) and prints the result:
+  any method to the control socket (`<data dir>/ArdiaControl.sock`, found on Linux as How it finds Ardia says; `hello`
+  first, as every control command does) and prints the result:
   JSON with `--json`, otherwise a readable `key: value` / `- item` outline with control characters escaped, or
   `✓ METHOD` for a null result. `--params` is a JSON object (`-` reads it from stdin, up to 1 MB in bytes); `-p key=value`
   sets a string and `-p key:=json` any JSON value, and `-p` wins over `--params` for the same key. Params are checked
@@ -1625,7 +1626,7 @@ height, scale and mobile on a tab the session opened and took off-screen.
 ### Raw CDP
 
 `ardia browse cdp <Domain.method> [--params <json>|-] [--param k=v]… [--param k:=json]… [--target browser|<tab>]
-[--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, result}` in
+[--cdp-session <sessionId>] [--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, session, sessionId, result}` in
 `data`), or `✓ <method>` for an empty result. It goes to the session's tab, to the tab `--target` names (`t1`,
 `tab-…`, a label or a targetId, as `tab` takes them; attached without becoming the session's tab, and held for the
 call as a tab in use: `tab list` shows the session under `usedBy`, and the owner's `tab close` says `tab_in_use` until
@@ -1652,9 +1653,55 @@ tell, `--json` gives `data.session`: `attached` (a new raw session, the first on
 the last call), `reattached` (a fresh one replacing an earlier raw session, after a reconnect or after Ardia detached
 it; text mode also prints a `→ …off again` notice on stderr), or `shared` (an engine that refuses
 `attachToBrowserTarget`: browser calls then go on the daemon's own browser connection, as before). Effects outside
-the session itself, such as a navigation, a cookie or a download setting, aren't undone by a reconnect. Events
-aren't printed. A
-method name that isn't `Domain.method` is a usage error. Its result is page content (`--content-boundaries` wraps it).
+the session itself, such as a navigation, a cookie or a download setting, aren't undone by a reconnect. A
+method name that isn't `Domain.method` is a usage error. Its result is page content (`--content-boundaries` wraps it),
+an empty one included.
+
+Events: the daemon's DevTools connection forwards every event it receives (`Browser` in `ts/src/browse/cdp/browser.ts`
+no longer keeps to the `EVENTS` list); the session's own tab sessions still only act on `EVENTS`, and every event of a
+raw session, or of a child session it attached (`Target.attachedToTarget` on it, after `Target.setAutoAttach` with
+`flatten: true` or a `Target.attachToTarget`), goes to that raw session's buffer in `cdp/raw.ts`: the last 1,000 events,
+at most 8 Mi characters of params as JSON text (one event's params over 1 Mi characters are kept as `{truncated, chars}`),
+and at most 32 Mi characters across every buffer (past that the largest buffers give up their oldest events), with a count of the ones dropped. Events
+are kept as their JSON text, so a buffer holds what arrived, not live objects. `--target browser` on an engine that refuses `attachToBrowserTarget` (`shared`) buffers the browser
+connection's own events. `cdp events [--target] [--cdp-session <id>] [--match <pattern>] [--limit 100] [--since <seq>]
+[--clear]` prints the newest `--limit` (100) matches oldest first, each with its `#seq` (`--json`: `{target, sessionId,
+events, matched, more, dropped, buffered, next}`); with `--since <seq>` it prints the oldest `--limit` after that
+`#seq` instead and `next` is the last one printed while `more` are left, so polling with `--since <next>` misses
+nothing still buffered. A pattern is `Domain.event`, `Domain.*`, `Domain`, a `*` glob (matched in linear time, at
+most 256 characters), or several with commas; `--clear` removes the events it printed, and its output is never cut by
+`--max-output`, so nothing it removes goes unprinted. `--cdp-session` names a raw
+session or a child, also one that has since detached, and reads its owner's buffer; any other id is `not_found`. `cdp wait <pattern> [--target] [--cdp-session <id>] [--since <seq>] [--timeout 10s]` returns the
+next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
+`interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session, or the child session `--cdp-session` named: attach that child again and use its new id), `tab_gone`,
+`session_closing` (the session closed) or `connection_lost`; with no raw session on that target it fails at once with `no_data`, after `--since` has looked in the buffer. `cdp events`, `cdp wait`
+and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--cdp-session`, or on the session's tab once it has one
+(without attaching the daemon to it), they run on the daemon's read lane beside every other command (waits count against their own reply slots,
+so pending waits never hold up other reads), and inside a script they skip the script's per-tab gate: a
+`page.waitForCdpEvent(...)` started before the `page.cdp(...)` or action that causes the event resolves instead of
+holding that call up. A call with `--cdp-session` runs on its owner tab's lane. In a script, a listening call's reply moves the script's tab only when
+the tab it listened on is still the session's tab (`data.target` names that tab either way). `cdp session [--target]`
+prints the raw session, its children (`sessionId`, `parent`, `targetId`, `type`, `url`) and the buffer;
+`cdp reset [--target]` detaches the raw session (`Target.detachFromTarget`, best effort: `detached` says whether Ardia
+confirmed it, and the text says so when it didn't), drops its children and empties the buffer; on a `shared` browser
+connection it detaches the children cdp adopted instead (`childrenDetached`, and `childrenKept` for ones Ardia didn't confirm). `--cdp-session <sessionId>` on a call sends it to that raw session or one of its children, after the
+same `FORBIDDEN_METHODS` check every command gets, and is refused (`not_found`) for any other session; it skips the
+borrowed-tab refusal because the session already had to be attached by name. It is `--cdp-session`, not `--session`, so the
+browse session's `--session <name>` works anywhere on the line, after `cdp` too. On an engine that refuses
+`attachToBrowserTarget` (`shared`), children that attach there on their own (`Target.setAutoAttach`) can't be told
+apart from the daemon's own sessions, so they aren't adopted; a session that a `cdp Target.attachToTarget` with
+`flatten: true` or a `cdp Target.attachToBrowserTarget` returns is adopted from that result (on a tab's raw session or
+a child too), so `--cdp-session` reaches it, its events buffer, and `cdp reset` detaches it. Events, `cdp session` and `cdp wait`
+are page content too. Inside `script` and the REPL a page handle the script bound (`openTab`, `attachTab`,
+`attachActiveTab`) counts as naming the tab, so `cdp` there goes to it without `--target`; `page.cdp(method, params,
+{ sessionId, timeout, target, raw })` returns the result (`raw: true`: the whole `data`), `cdp(method, params,
+{ target: "browser" })` needs no tab, and `page.cdpEvents`, `page.waitForCdpEvent`, `page.cdpSession`,
+`page.cdpReset`, `page.console`, `page.errors`, `page.network`, `page.styles`, `page.issues`, `page.perf`,
+`page.a11y`, `page.vitals`, `page.cookies`, `page.storage`, `page.logpoint`, `page.trace`, `page.profiler` and
+`page.highlight` run the matching commands and return their `data`. Over MCP, `browser_act` with `cdp` on a session
+with no tab yet picks the active tab and retries with `--target <tab>`, so the retry isn't refused as `borrowed_tab`;
+a later `cdp` call refused as `borrowed_tab` on that same auto-picked tab is retried with `--target <tab>` too, while a
+tab the agent picked itself still has to be named.
 Text mode prints the whole result, as `--json` does: it skips the output cap (`--max-output` doesn't cut it), because
 part of a JSON value is no use, and failing instead would come after a call that may have changed something, inviting
 a retry that repeats it. Ask for less with params when a result would be large. An answer over the daemon's 256 MiB
@@ -2313,8 +2360,36 @@ Ardia).
    `~/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json`.
    On Linux the browser is Chromium itself and its user data dir is the data dir, so it's `<data dir>/ArdiaControl.json`
    and the installed app's is `${XDG_CONFIG_HOME:-~/.config}/ardia/ArdiaControl.json` (`$ARDIA_CONFIG_HOME/ardia` when
-   that's set, as the engine does). The control socket is `<data dir>/ArdiaControl.sock` on both, checked with
+   that's set, as the engine does). The control socket is `<data dir>/ArdiaControl.sock`, checked with
    `LOCAL_PEERCRED` on macOS and `SO_PEERCRED` on Linux; its path may be 103 bytes on macOS and 107 on Linux.
+   Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
+   in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
+   profile and `ArdiaControl.json` stay in the folder above when it took over the old app's profile there (a fresh
+   install keeps them in `ardia-gpui/Chromium`, which `ardia browse` doesn't read yet). The CLI tries the socket in `ardia-gpui` and then the one
+   beside the control file, for an Ardia that still binds it there, always both, starting with the first that holds
+   anything, and passes over one nothing accepts on (a crashed app's leftover), a regular file or a symlink (without
+   connecting through it) to the next. A refusal from an Ardia it reached ends the search. When none answers, the line
+   names the first one tried: an existing entry before a missing one, and with none, the first whose folder exists, so it
+   names the folder of the Ardia that is installed (`ardia browse` names a file that isn't a usable socket over a dead
+   one). A folder named with
+   `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands and `ardia browse` look in, even when it is that same folder
+   (`ardia browse` then runs a daemon of its own, apart from the one plain `ardia browse` uses).
+   `ardia browse` asks the socket of the app that wrote the `ArdiaControl.json` it read, found the same way, for its DevTools
+   endpoint, and announces itself and drives Ardia's own tabs on the socket that answered. It checks who serves each
+   socket before greeting it and passes over one served by another process than the control file's `pid` (another Ardia
+   with its own profile), so it never pairs one Ardia's DevTools with another's tabs; when only such a socket is there,
+   it uses the file's token and drives no app tabs.
+   The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
+   command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
+   The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
+   prompt away) before the person has had its 60 s, and after 5 s without one print `ardia: Ardia hasn't answered yet…`
+   on stderr, naming Ardia's window as the place to answer. The hooks service (`hooks run`) waits the same 70 s for its
+   `hello` and puts that line in its log; stopping it ends the wait and closes the connection at once, and stopping it
+   while it is still connecting abandons that socket and tries no other. When the person chooses Don't Allow, nobody
+   answers, or no window can show the prompt, Ardia sends `{"id": null, "error": {"code": "refused", "message": …}}` (or
+   `failed` when control is off) before it closes the socket; the commands, `ardia browse` and the hooks log report
+   that message (`Ardia didn't let this program control it (…)`) rather than a closed connection, also when Ardia
+   refuses at once and closes before the `hello` is written.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
@@ -2324,8 +2399,9 @@ The app writes `ArdiaControl.json` when the setting is on:
 `{"port":P,"browser":"/devtools/browser/<guid>","token":"…","pid":…,"generation":N}` (`token` may be absent). The CLI opens it without
 following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. A `pid`
 that `kill(pid, 0)` answers with EPERM counts as alive, since an agent sandbox (Codex, Seatbelt) can forbid signals to
-Ardia: the CLI then checks `ArdiaControl.sock` (beside the control file on Linux, one folder up on macOS, the same
-place the app announces callers on) without following links, and goes ahead only when it is a socket the user owns
+Ardia: the CLI then checks `ArdiaControl.sock` (one folder up on macOS; beside the control file on Linux, except that
+for the installed `~/.config/ardia` it tries `ardia-gpui` first, as How it finds Ardia says; the same place the app
+announces callers on) without following links, and goes ahead only when it is a socket the user owns
 and the process answering it runs as the user (peer credentials); otherwise it stops there, so a stale file with a
 recycled pid never sends its token anywhere, and the line says why: no socket, nothing accepting, a socket someone
 else owns or serves, or a refusal a sandbox or the folder's permissions may cause.
@@ -3823,19 +3899,31 @@ the `js/*` recordings:
 The same CLI, with these differences:
 
 - Paths: data dir `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia` (the engine's Chromium user data dir,
-  holding `ArdiaControl.json`, `ArdiaControl.sock` and the `Default`/`Profile N` folders), config folder
+  holding `ArdiaControl.json` and the `Default`/`Profile N` folders, and `ArdiaControl.sock` for an Ardia that still
+  binds it there; the current app binds it in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`, which the CLI tries first,
+  see How it finds Ardia), config folder
   `<data dir>/config` (`${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config` by default, which the app
-  reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well, CLI home
+  reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well for an Ardia that binds its
+  socket beside it; the current app, whose socket is in `ardia-gpui`, reads `$HOME/.config/ardia/hooks.json` as on
+  macOS, so the `hooks` commands use the file of the app whose socket they would reach, and `hooks run` watches the file
+  of the app it connected to, switching before it subscribes when it reaches the other one. CLI home
   `${XDG_DATA_HOME:-~/.local/share}/ardia/cli`, bin dir `~/.local/bin`, hooks log
   `${XDG_STATE_HOME:-~/.local/state}/ardia/hooks.log` (rotated at 5 MB as on macOS). An `XDG_*_HOME` that isn't an
   absolute path is ignored, as the XDG spec, systemd and the engine's CLI installer do, except `XDG_CONFIG_HOME` (and
   `ARDIA_CONFIG_HOME`) for the data dir and config folder, where Chromium takes any non-empty value.
 - `ardia hooks install` writes `${XDG_CONFIG_HOME:-~/.config}/systemd/user/dev.ardia.hooks.service` (`Type=exec`,
-  `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder, `PATH`
-  from the installing shell, an empty `ARDIA_DATA_DIR` and `ARDIA_CONFIG_HOME` set to the folder the installing
-  shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`), so the service reads the same
-  `hooks.json` and reaches the same Ardia as `ardia hooks list` even when the systemd user manager's environment
-  differs, `Restart=on-failure` with `RestartSec=10` and
+  `ExecStart` the installed `current/bin/ardia hooks run --log <log>`, `WorkingDirectory` the home folder (the
+  installing shell's folder when `XDG_DATA_HOME` is relative), `PATH`
+  from the installing shell, an empty `ARDIA_DATA_DIR`, `ARDIA_CONFIG_HOME` set to the folder the installing
+  shell resolved (`$ARDIA_CONFIG_HOME`, else `${XDG_CONFIG_HOME:-~/.config}`) and `XDG_DATA_HOME` set to the data
+  home the installing shell resolved (`~/.local/share` when it is unset or empty, so a systemd user manager with its
+  own `XDG_DATA_HOME` can't move the service; a relative one is kept as written and resolved from the
+  `WorkingDirectory`, so the socket path stays as short as the shell's own and under the 107-byte limit, and a `..` is
+  left for the kernel to resolve, as the shell's own `ardia` does, since behind a symlink `link/..` isn't the folder
+  above `link`; when that data home would put the service's CLI home somewhere other than the shell's, as a relative
+  one does, `ARDIA_CLI_HOME` is pinned to the shell's too), so the service reads the same
+  `hooks.json` and reaches the same Ardia (its socket is in `ardia-gpui` under that data home) as `ardia hooks list`
+  even when the systemd user manager's environment differs, `Restart=on-failure` with `RestartSec=10` and
   `StartLimitIntervalSec=0` so it never gives up, output to null, `WantedBy=default.target`), then runs `systemctl
   --user daemon-reload`, `enable` and `restart` (so a reinstall picks up a new unit). `hooks run` exits 0 only on
   SIGTERM or SIGHUP, so `systemctl --user stop` sticks and every crash restarts it. `uninstall` runs `disable --now`,

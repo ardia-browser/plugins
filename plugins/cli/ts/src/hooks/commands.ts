@@ -1,11 +1,10 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
-import { dataRoot } from "../control.ts";
+import { dataRoot, HELLO_WAIT, type HelloWait, socketFile, socketFiles } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
 import { osErrorText, strerrorOr } from "../pyerr.ts";
-import { SOCKET_FILE } from "../protocol.ts";
 import { pySplitlines, pyStrip } from "../pystrings.ts";
 import { routedCaller } from "../routed.ts";
 import { connectStream } from "../stream.ts";
@@ -15,9 +14,9 @@ import {
   agentPaths, agentPlistText, agentState, type AgentPaths, agentsDir, type Completed, definitionPath, domain, LABEL, launchctl, launcherPath, logPath, logsDir, plistPath, SERVICE, serviceState, serviceUnit, systemctl, type Tool, ToolTimedOut, unitPath,
 } from "./agent.ts";
 import { hooksFile } from "./cli.ts";
-import { Log } from "./log.ts";
+import { Log, type LogSink } from "./log.ts";
 import { type Hook, HooksError, HookValueError, makeHook, MIN_IDLE, parseDuration, readHooks } from "./model.ts";
-import { LAUNCH_STATE, Service, watchHooks } from "./service.ts";
+import { HooksWatch, LAUNCH_STATE, Service, watchHooks } from "./service.ts";
 
 function lexists(path: string): boolean {
   try {
@@ -244,10 +243,6 @@ export async function hooksUninstall(io: CommandIo, dataDir: string | undefined,
   });
 }
 
-function socketFor(dataDir: string | undefined): string {
-  return join(dataRoot(dataDir), SOCKET_FILE);
-}
-
 type Stoppable = { stop(): Promise<void> };
 
 async function runUntilSignal(service: Stoppable, main: (stopped: () => boolean) => Promise<void>): Promise<number> {
@@ -273,19 +268,37 @@ async function runUntilSignal(service: Stoppable, main: (stopped: () => boolean)
   return received === "SIGINT" ? 130 : 0;
 }
 
+export function hooksService(dataDir: string | undefined, log: LogSink, wait: HelloWait, backoff?: { start: number; max: number }): { service: Service; watch: HooksWatch; watched: () => string } {
+  const caller = routedCaller();
+  let socket = socketFile(dataDir);
+  const watched = () => hooksFile(dataDir, socket);
+  const service: Service = new Service(
+    socket,
+    log,
+    true,
+    async (_where, stopped) => {
+      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped);
+      socket = connection.path;
+      watch.follow(watched());
+      return connection;
+    },
+    backoff?.start,
+    backoff?.max,
+    join(dataRoot(dataDir), LAUNCH_STATE),
+  );
+  const watch = new HooksWatch(service, log);
+  return { service, watch, watched };
+}
+
 export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOption: string | undefined): Promise<number> {
   const paths = agentPaths();
   const logFile = logOption === "-" ? null : logOption ? purePath(expandUser(logOption)) : logPath(paths);
   const log = new Log(logFile);
-  const path = hooksFile(dataDir);
-  const socket = socketFor(dataDir);
-  const caller = routedCaller();
-  const service = new Service(socket, log, true, (where) => connectStream(where, caller), undefined, undefined, join(socket.slice(0, socket.lastIndexOf("/")) || "/", LAUNCH_STATE));
+  const { service, watch, watched } = hooksService(dataDir, log, { ...HELLO_WAIT, say: (line) => log.write(line) });
   try {
     return await runUntilSignal(service, async (stopped) => {
-      log.write(`ardia hooks run: watching ${path}`);
       try {
-        await Promise.all([watchHooks(path, service, log, stopped), service.runForever()]);
+        await Promise.all([watchHooks(watched, watch, stopped), service.runForever()]);
       } catch (error) {
         const name = error instanceof Error ? error.constructor.name : "Error";
         log.write(`ardia hooks run stopped: ${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -322,7 +335,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = routedCaller();
-  const service = new Service(socketFor(args.dataDir), new Log(), false, (where) => connectStream(where, caller));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

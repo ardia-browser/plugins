@@ -189,7 +189,7 @@ export class Browser {
       throw new ConnectionLost();
     }
     this.state = "open";
-    for (const name of EVENTS) link.on(name, (method, params, session) => this.event(method, params, session));
+    link.listeners.push((method, params, session) => this.event(method, params, session));
   }
 
   async send(method: string, params?: CdpResult | null, options: SendOptions = {}): Promise<CdpResult> {

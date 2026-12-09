@@ -1,11 +1,14 @@
+import { writeSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { checkSocket, ControlFailure, NOT_REACHABLE } from "./control.ts";
+import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
+import { turnedAway } from "./connection.ts";
 import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value } from "./json.ts";
 import { peerUid } from "./libc.ts";
 import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
 import { MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
 import { strOf, truthy } from "./py.ts";
 import { utf8 } from "./pystr.ts";
+import { firstAccepting } from "./socket-folder.ts";
 
 export const CONNECT_TIMEOUT = 5;
 export const CALL_TIMEOUT = 30;
@@ -25,6 +28,12 @@ export class Unreachable extends Error {
 }
 
 export class Incompatible extends Unreachable {}
+
+export class Stopped extends Unreachable {
+  constructor() {
+    super("stopped");
+  }
+}
 
 export class MethodError extends Error {
   constructor(
@@ -88,10 +97,14 @@ export class StreamConnection {
   private decides = new Queue<JsonObject>();
   private dropped = 0;
   private lost: string | undefined;
+  private greeting = true;
   eventCap = EVENT_QUEUE_CAP;
   info: JsonObject = new Map();
 
-  constructor(private readonly socket: Socket) {
+  constructor(
+    private readonly socket: Socket,
+    readonly path = "",
+  ) {
     socket.on("data", (chunk: Buffer) => this.received(chunk));
     socket.on("end", () => this.lose("Ardia closed the connection"));
     socket.on("close", () => this.lose("Ardia closed the connection"));
@@ -102,12 +115,11 @@ export class StreamConnection {
     return this.lost !== undefined;
   }
 
-  private lose(reason: string): void {
+  private lose(reason: string, error: () => Unreachable = () => unreachable(reason)): void {
     if (this.lost !== undefined) return;
     this.lost = reason;
-    for (const request of this.pending.values()) request.reject(unreachable(reason));
+    for (const request of this.pending.values()) request.reject(error());
     this.pending.clear();
-    const error = () => unreachable(reason);
     this.events.close(error);
     this.decides.close(error);
     this.socket.destroy();
@@ -130,6 +142,11 @@ export class StreamConnection {
         message = undefined;
       }
       if (message === undefined) return this.lose("Ardia sent a line that isn't JSON");
+      const refused = this.greeting ? turnedAway(message) : undefined;
+      if (refused !== undefined) {
+        const text = turnedAwayText(refused.code, refused.message);
+        return this.lose(refused.message, () => new Unreachable(text));
+      }
       if (!(message instanceof Map)) continue;
       this.dispatch(message, line);
       if (this.lost !== undefined) return;
@@ -205,12 +222,29 @@ export class StreamConnection {
           reject(new Unreachable(`${NOT_REACHABLE} (Ardia didn't answer ${method} in ${formatG(timeout)} s)`, true));
         }, timeout * 1000);
       }
-      this.socket.write(line, (error) => {
-        if (error === undefined || error === null) return;
+      this.send(line, (error) => {
         if (!this.pending.delete(ident)) return;
         finish();
         reject(new Unreachable(`${NOT_REACHABLE} (the connection broke (${strerror(errnoOf(error))}))`, true));
       });
+    });
+  }
+
+  private send(line: Buffer, failed: (error: Error) => void): void {
+    let rest = line;
+    const fd = this.greeting ? socketFd(this.socket) : undefined;
+    if (fd !== undefined) {
+      try {
+        rest = rest.subarray(writeSync(fd, rest));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EPIPE" || code === "ECONNRESET") return;
+        if (code !== "EAGAIN" && code !== "EWOULDBLOCK") return failed(error as Error);
+      }
+      if (rest.length === 0) return;
+    }
+    this.socket.write(rest, (error) => {
+      if (error !== undefined && error !== null) failed(error);
     });
   }
 
@@ -255,6 +289,10 @@ export class StreamConnection {
     return dropped;
   }
 
+  greeted(): void {
+    this.greeting = false;
+  }
+
   close(): void {
     this.lose("closed");
   }
@@ -270,21 +308,36 @@ export function formatG(value: number): string {
   return trim(value.toFixed(Math.max(0, 5 - exponent)));
 }
 
-function connectSocket(path: string, timeout: number): Promise<Socket> {
+function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<Socket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
+    if (stopped?.aborted) {
+      reject(new Stopped());
+      return;
+    }
     const socket = createConnection({ path, allowHalfOpen: true });
+    const settle = () => {
+      clearTimeout(timer);
+      stopped?.removeEventListener("abort", abandon);
+    };
+    const abandon = () => {
+      settle();
+      socket.destroy();
+      reject(new Stopped());
+    };
     const timer = setTimeout(() => {
+      settle();
       socket.destroy();
       reject(unreachable(`${name} didn't accept in ${formatG(timeout)} s`));
     }, timeout * 1000);
+    stopped?.addEventListener("abort", abandon, { once: true });
     socket.once("connect", () => {
-      clearTimeout(timer);
+      settle();
       socket.removeAllListeners("error");
       resolve(socket);
     });
     socket.once("error", (error) => {
-      clearTimeout(timer);
+      settle();
       const errno = errnoOf(error);
       socket.destroy();
       reject(errno === ENOENT || errno === ECONNREFUSED ? unreachable() : unreachable(`${name}: ${strerror(errno)}`));
@@ -306,10 +359,16 @@ function checked(path: string): void {
   }
 }
 
-export async function connectStream(path: string, caller: Value, timeout = CONNECT_TIMEOUT): Promise<StreamConnection> {
-  checked(path);
+export async function connectStream(paths: string | readonly [string, ...string[]], caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
+  const { path, socket } = await firstAccepting(
+    typeof paths === "string" ? [paths] : paths,
+    async (path) => {
+      checked(path);
+      return { path, socket: await connectSocket(path, timeout, stopped) };
+    },
+    (error) => error instanceof Unreachable && !(error instanceof Stopped),
+  );
   const name = baseName(path);
-  const socket = await connectSocket(path, timeout);
   const fd = socketFd(socket);
   let peer: number | undefined;
   try {
@@ -321,10 +380,18 @@ export async function connectStream(path: string, caller: Value, timeout = CONNE
     socket.destroy();
     throw unreachable(`${name} ${peer === undefined ? "couldn't check who serves it" : "is served by another user"}`);
   }
-  const connection = new StreamConnection(socket);
+  if (stopped?.aborted) {
+    socket.destroy();
+    throw new Stopped();
+  }
+  const connection = new StreamConnection(socket, path);
+  const leave = () => connection.close();
+  stopped?.addEventListener("abort", leave, { once: true });
+  const noticeTimer = setTimeout(() => wait.say(HELLO_NOTICE), wait.noticeAfter * 1000);
   let info: Value;
   try {
-    info = await connection.call("hello", object([["caller", caller], ["protocol", BigInt(PROTOCOL)]]), timeout);
+    if (stopped?.aborted) leave();
+    info = await connection.call("hello", object([["caller", caller], ["protocol", BigInt(PROTOCOL)]]), wait.limit);
     if (!(info instanceof Map) || !same(field(info, "app"), "Ardia")) throw unreachable(`something other than Ardia answers on ${name}`);
     const spokenValue = info.get("protocol");
     const spoken = typeof spokenValue === "bigint" ? spokenValue : 1n;
@@ -340,7 +407,11 @@ export async function connectStream(path: string, caller: Value, timeout = CONNE
     }
     if (error instanceof Unreachable) error.sent = false;
     throw error;
+  } finally {
+    clearTimeout(noticeTimer);
+    stopped?.removeEventListener("abort", leave);
   }
+  connection.greeted();
   connection.info = info;
   return connection;
 }

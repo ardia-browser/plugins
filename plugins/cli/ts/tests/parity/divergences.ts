@@ -22,7 +22,7 @@ export const RULES: Record<string, string> = {
   "error-remedy":
     "the `(code)` tag the client adds at the end of a `✗` failure, the `  remedy: <command>` line after it, a `--json` failure's `\"remedy\"` key and the `remedy_shown` and `did_you_mean` telemetry flags are dropped from what the program printed and sent, since the captured outcomes predate them (src/browse/remedies.ts)",
   "skill-docs":
-    "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
+    "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the raw CDP part of references/automation.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
   "help-text": "the browse overview and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
   "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
 };
@@ -45,6 +45,7 @@ function frozenSwaps(): Swap[] {
     { now: skillNow, then: skillThen },
     { now: shipped.get("references/script.md") as string, then: readFileSync(join(FROZEN, "script.md"), "utf8") },
     { now: shipped.get("references/troubleshooting.md") as string, then: readFileSync(join(FROZEN, "troubleshooting.md"), "utf8") },
+    { now: shipped.get("references/automation.md") as string, then: readFileSync(join(FROZEN, "automation.md"), "utf8") },
     { now: OVERVIEW, then: help.overview },
   ];
   const descNow = skillDescription(skillNow);

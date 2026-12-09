@@ -7,7 +7,6 @@ import { BrowseError, Usage } from "./daemon-errors.ts";
 import { renderPlain, type Result } from "./daemon/render.ts";
 import { readStdin } from "./local.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags, readsStdin, relative } from "./read/args.ts";
-import { parseTimeout } from "./script/timeout.ts";
 
 export const MAX_CDP_STDIN = 1024 * 1024;
 
@@ -53,11 +52,9 @@ export async function daemonErrors<T>(run: () => T | Promise<T>, options: Record
 }
 
 export async function checkCdpFlags(args: string[]): Promise<Record<string, unknown>> {
-  const { CDP_FLAGS, cdpTarget } = await import("./commands/cdp.ts");
-  const [options] = parse(args, CDP_FLAGS);
-  cdpTarget(options);
-  if (options["timeout"] !== undefined && options["timeout"] !== null) parseTimeout(options["timeout"] as string);
-  return options;
+  const { checkCdpArgs } = await import("./commands/cdp.ts");
+  const parsed = checkCdpArgs(args);
+  return parsed.sub === "call" ? parsed.options : {};
 }
 
 export async function checkCdpParams(options: Record<string, unknown>, stdin: string | null): Promise<void> {
