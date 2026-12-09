@@ -2313,8 +2313,9 @@ Ardia).
    Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
    in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
    profile and `ArdiaControl.json` stay in the folder above. The CLI looks for the socket in `ardia-gpui` first and then
-   beside the control file, for an Ardia that still binds it there, and uses the first that holds a socket; with none, the
-   first whose folder exists, so the line names the folder of the Ardia that is installed. A folder named with
+   beside the control file, for an Ardia that still binds it there, and connects to the first that holds a socket, passing
+   over one nothing accepts on (a crashed app's leftover) to the next; with none, the line names the first whose folder
+   exists, so it names the folder of the Ardia that is installed. A folder named with
    `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands look in, even when it is that same folder.
    `ardia browse` announces itself to the socket of the app that wrote the `ArdiaControl.json` it read, found the same way.
    The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`

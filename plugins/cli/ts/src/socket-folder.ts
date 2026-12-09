@@ -31,3 +31,21 @@ function present(path: string): boolean {
 export function chooseSocket(candidates: readonly [string, ...string[]]): string {
   return candidates.find(present) ?? candidates.find((file) => present(dirname(file))) ?? candidates[0];
 }
+
+export function socketOrder(candidates: readonly [string, ...string[]]): readonly [string, ...string[]] {
+  const chosen = chooseSocket(candidates);
+  return [chosen, ...candidates.filter((file) => file !== chosen && present(file))];
+}
+
+export async function firstAccepting<T>(order: readonly [string, ...string[]], open: (file: string) => Promise<T>, fallsThrough: (error: unknown) => boolean): Promise<T> {
+  let first: unknown;
+  for (const file of order) {
+    try {
+      return await open(file);
+    } catch (error) {
+      if (!fallsThrough(error)) throw error;
+      first ??= error;
+    }
+  }
+  throw first;
+}

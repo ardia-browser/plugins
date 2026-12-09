@@ -6,6 +6,7 @@ import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
 import { MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
 import { strOf, truthy } from "./py.ts";
 import { utf8 } from "./pystr.ts";
+import { firstAccepting } from "./socket-folder.ts";
 
 export const CONNECT_TIMEOUT = 5;
 export const CALL_TIMEOUT = 30;
@@ -306,10 +307,16 @@ function checked(path: string): void {
   }
 }
 
-export async function connectStream(path: string, caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
-  checked(path);
+export async function connectStream(paths: string | readonly [string, ...string[]], caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
+  const { path, socket } = await firstAccepting(
+    typeof paths === "string" ? [paths] : paths,
+    async (path) => {
+      checked(path);
+      return { path, socket: await connectSocket(path, timeout) };
+    },
+    (error) => error instanceof Unreachable,
+  );
   const name = baseName(path);
-  const socket = await connectSocket(path, timeout);
   const fd = socketFd(socket);
   let peer: number | undefined;
   try {

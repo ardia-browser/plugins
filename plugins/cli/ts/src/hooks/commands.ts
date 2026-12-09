@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
-import { dataRoot, HELLO_WAIT, type HelloWait, socketFile } from "../control.ts";
+import { dataRoot, HELLO_WAIT, type HelloWait, socketFile, socketFiles } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
 import { osErrorText, strerrorOr } from "../pyerr.ts";
@@ -275,7 +275,7 @@ export async function hooksRun(io: CommandIo, dataDir: string | undefined, logOp
   const path = hooksFile(dataDir);
   const caller = routedCaller();
   const wait: HelloWait = { ...HELLO_WAIT, say: (line) => log.write(line) };
-  const service = new Service(socketFile(dataDir), log, true, (_where, stopped) => connectStream(socketFile(dataDir), caller, undefined, wait, stopped), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
+  const service = new Service(socketFile(dataDir), log, true, (_where, stopped) => connectStream(socketFiles(dataDir), caller, undefined, wait, stopped), undefined, undefined, join(dataRoot(dataDir), LAUNCH_STATE));
   try {
     return await runUntilSignal(service, async (stopped) => {
       log.write(`ardia hooks run: watching ${path}`);
@@ -317,7 +317,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = routedCaller();
-  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFile(args.dataDir), caller, undefined, undefined, stopped));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

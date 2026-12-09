@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
@@ -7,6 +8,7 @@ import { announcePath } from "../src/browse/daemon/announce.ts";
 import { call, ControlFailure, type Failure } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { LINUX } from "../src/paths.ts";
+import { connectStream } from "../src/stream.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 
 const linuxTest = LINUX ? test : test.skip;
@@ -266,4 +268,40 @@ linuxTest("browse announces itself to the app's socket, not to one beside the co
     }
   });
   assert.equal(announcePath("/Users/me/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json", false), "/Users/me/Library/Application Support/com.ardia.browser/ArdiaControl.sock");
+});
+
+function staleSocket(folder: string): string {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = path.join(folder, "ArdiaControl.sock");
+  const left = spawnSync(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, "SIGKILL"))`], { timeout: 10_000 });
+  assert.equal(left.signal, "SIGKILL");
+  assert.ok(fs.lstatSync(file).isSocket(), "a killed app leaves its socket file behind");
+  return file;
+}
+
+test("a socket file nothing accepts on is passed over for the next one that answers", async () => {
+  const root = home();
+  const stale = staleSocket(path.join(root, "crashed"));
+  const live = await serve(path.join(root, "running"), "running");
+  try {
+    const connection = await connectStream([stale, path.join(root, "running", "ArdiaControl.sock")], null);
+    connection.close();
+    assert.equal(live.of("hello").length, 1);
+    await assert.rejects(connectStream([stale], null), (error: Error) => error.message.includes("Ardia isn't running"));
+  } finally {
+    await live.stop();
+  }
+});
+
+linuxTest("a socket a crashed app left in ardia-gpui doesn't hide an Ardia answering in ~/.config/ardia", async () => {
+  const root = home();
+  staleSocket(path.join(root, ".local", "share", "ardia-gpui"));
+  const old = await serve(path.join(root, ".config", "ardia"), "webui");
+  try {
+    await withEnv({ HOME: root }, async () => {
+      assert.deepEqual(await windows(), ["webui"]);
+    });
+  } finally {
+    await old.stop();
+  }
 });

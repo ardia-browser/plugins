@@ -8,7 +8,7 @@ import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { strOf, truthy, Unsupported } from "./py.ts";
 import { toStderr } from "./printable.ts";
 import { routedCaller } from "./routed.ts";
-import { chooseSocket, gpuiDataDir, webuiDataDir } from "./socket-folder.ts";
+import { firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'
@@ -84,14 +84,15 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
-function installedSocket(): string {
+export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
+  const named = namedDataRoot(dataDir);
+  if (named !== undefined) return [join(named, SOCKET_FILE)];
   const beside = join(installedDataDir(), SOCKET_FILE);
-  return LINUX ? chooseSocket([join(gpuiDataDir(), SOCKET_FILE), beside]) : beside;
+  return LINUX ? socketOrder([join(gpuiDataDir(), SOCKET_FILE), beside]) : [beside];
 }
 
 export function socketFile(dataDir: string | undefined): string {
-  const named = namedDataRoot(dataDir);
-  return named === undefined ? installedSocket() : join(named, SOCKET_FILE);
+  return socketFiles(dataDir)[0];
 }
 
 export function missingSocketDetail(path: string): string {
@@ -302,9 +303,14 @@ export class Session {
 }
 
 export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
-  const path = socketFile(dataDir);
-  checkSocket(path);
-  const socket = await connectSocket(path, CONNECT_TIMEOUT);
+  const { path, socket } = await firstAccepting(
+    socketFiles(dataDir),
+    async (path) => {
+      checkSocket(path);
+      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT) };
+    },
+    (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+  );
   const name = baseName(path);
   const subscription = interruptSubscription();
   let connection: Connection | undefined;
