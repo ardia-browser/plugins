@@ -869,7 +869,7 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
 
   test("MCP: an explicit pick overlapping its own probe, or a batch or script that may pick, ends retry authority; a plain batch keeps it", async () => {
     const tabActive = `${JSON.stringify({ success: true, data: { tabId: "t2", title: "Desk", url: "https://desk.test/" }, error: null })}\n`;
-    for (const scenario of ["race", "overlap", "batch-pick", "script", "batch-plain"] as const) {
+    for (const scenario of ["race", "overlap", "batch-pick", "batch-args-pick", "script", "batch-plain", "batch-comment"] as const) {
       const seen: string[][] = [];
       let borrowed = false;
       let release = () => {};
@@ -920,13 +920,15 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
       } else {
         expect((await act("cdp", ["Log.enable"])).isError).toBeUndefined();
         if (scenario === "batch-pick") await act("batch", [], "snapshot -i\ntab active\n");
+        else if (scenario === "batch-args-pick") await act("batch", ["--out", "tab", "snapshot -i", '["tab","active"]']);
+        else if (scenario === "batch-comment") await act("batch", [], "# tab information\nfind text tab click\neval \"document.title = 'tab'\"\nget title\n");
         else if (scenario === "script") await act("script", ["-e", "1"]);
         else await act("batch", [], "snapshot -i\nget title\n");
       }
       seen.length = 0;
       const second = await act("cdp", ["Runtime.evaluate"]);
       const calls = seen.filter((argv) => argv[0] === "cdp");
-      if (scenario === "batch-plain") {
+      if (scenario === "batch-plain" || scenario === "batch-comment") {
         expect(second.isError, scenario).toBeUndefined();
         expect(calls, scenario).toEqual([["cdp", "Runtime.evaluate"], ["cdp", "Runtime.evaluate", "--target", "t2"]]);
       } else {
@@ -934,5 +936,76 @@ describe("review round 2: cursors, operands, lanes, destructive reads and shared
         expect(calls, scenario).toEqual([["cdp", "Runtime.evaluate"]]);
       }
     }
+  });
+});
+
+describe("review round 3: dead parents, cursors, retried detaches, empty patterns and prefix lanes (#252)", () => {
+  test("an attach answered after its parent or grandparent child detached adopts nothing", async () => {
+    const { state } = await wired();
+    await raw.send(state, "TARGET", "Runtime.enable", {}, 5);
+    state.onEvent("Target.attachedToTarget", { sessionId: "P", targetInfo: { targetId: "W1", type: "iframe" } }, RAW_TAB);
+    state.onEvent("Target.attachedToTarget", { sessionId: "Q", targetInfo: { targetId: "W2", type: "iframe" } }, "P");
+    state.onEvent("Target.detachedFromTarget", { sessionId: "P" }, RAW_TAB);
+    const params = { targetId: "W3", flatten: true };
+    raw.adoptAttached(state, "TARGET", "P", "Target.attachToTarget", params, { sessionId: "G" });
+    raw.adoptAttached(state, "TARGET", "Q", "Target.attachToTarget", params, { sessionId: "H" });
+    expect(raw.sessionInfo(state, "TARGET")["children"]).toEqual([]);
+    raw.adoptAttached(state, "TARGET", RAW_TAB, "Target.attachToTarget", params, { sessionId: "LIVE" });
+    expect((raw.sessionInfo(state, "TARGET")["children"] as raw.ChildSession[]).map((child) => child.sessionId)).toEqual(["LIVE"]);
+  });
+
+  test("events --since past the buffer answers next at that cursor, never before it", async () => {
+    const { state } = await wired();
+    await raw.send(state, "TARGET", "Log.enable", {}, 5);
+    for (let index = 1; index <= 3; index += 1) state.onEvent("Log.entryAdded", { entry: { text: `line ${index}` } }, RAW_TAB);
+    expect(raw.readEvents(state, "TARGET", { since: 5 })).toMatchObject({ events: [], more: 0, next: 5 });
+    expect(raw.readEvents(state, "TARGET", { since: 1 })).toMatchObject({ matched: 2, more: 0, next: 3 });
+    expect(raw.readEvents(state, "TARGET", { since: 1, limit: 1 })).toMatchObject({ more: 1, next: 2 });
+  });
+
+  test("a shared-mode child whose detach Ardia didn't confirm is detached again by the next reset, without regaining access", async () => {
+    let refuse = true;
+    const { state, browser } = borrowedState((method, params, session) => {
+      if (method === "Target.attachToBrowserTarget") return new CdpError(method, "Not allowed");
+      if (method === "Target.attachToTarget" && session === null) return { sessionId: params["targetId"] === "W9" ? "KID" : "SLOW" };
+      if (method === "Target.detachFromTarget" && params["sessionId"] === "SLOW" && refuse) return new CdpError(method, "Internal error");
+      return undefined;
+    });
+    for (const targetId of ["W9", "W8"]) {
+      await dispatch(ctxOf(state), "cdp", ["Target.attachToTarget", "--target", "browser", "--param", `targetId=${targetId}`, "--param", "flatten:=true"]);
+    }
+    const reset = async () => (await dispatch(ctxOf(state), "cdp", ["reset", "--target", "browser"])).data as Record<string, unknown>;
+    expect(await reset()).toMatchObject({ childrenDetached: 1, childrenKept: 1 });
+    expect(raw.sessionInfo(state, "browser")["children"]).toEqual([]);
+    expect((await failure(() => dispatch(ctxOf(state), "cdp", ["Runtime.evaluate", "--cdp-session", "SLOW"]))).code).toBe("not_found");
+    refuse = false;
+    expect(await reset()).toMatchObject({ childrenDetached: 1, childrenKept: 0 });
+    expect(await reset()).toMatchObject({ childrenDetached: 0, childrenKept: 0 });
+    const detaches = browser.sent.filter((entry) => entry.method === "Target.detachFromTarget").map((entry) => (entry.params as Record<string, unknown>)["sessionId"]);
+    expect(detaches).toEqual(["KID", "SLOW", "SLOW"]);
+  });
+
+  test("--match takes no option-like word as its value, and an empty pattern is refused before anything is cleared", async () => {
+    expect(() => checkCdpArgs(["events", "--match", "--cleer"])).toThrow("--match needs a value");
+    expect(checkCdpArgs(["events", "--match=-x"]).options["match"]).toBe("-x");
+    expect(checkCdpArgs(["events", "--match", "*"]).options["match"]).toBe("*");
+    expect(checkCdpArgs(["events"]).options["match"]).toBeUndefined();
+    expect(checkCdpArgs(["Page.enable", "--params", "-"]).options["params"]).toBe("-");
+    expect(() => checkCdpArgs(["events", "--since", "-1"])).toThrow("whole number");
+    for (const argv of [["events", "--match="], ["events", "--match", ""], ["wait", ""]]) expect(() => checkCdpArgs(argv), argv.join(" ")).toThrow("event pattern is empty");
+    const { state } = borrowedState();
+    await dispatch(ctxOf(state, "TARGET"), "cdp", ["Log.enable"]);
+    await until(() => Number(raw.sessionInfo(state, "TARGET")["buffered"]) === 1);
+    expect(await caught(() => dispatch(ctxOf(state, "TARGET"), "cdp", ["events", "--match=", "--clear"]))).toBeInstanceOf(Usage);
+    expect(raw.sessionInfo(state, "TARGET")["buffered"]).toBe(1);
+  });
+
+  test("a wait naming its tab by a unique targetId prefix runs on the read lane, like the full targetId", () => {
+    const { state } = borrowedState();
+    state.targetInfos.set("ABCDEF123456", { targetId: "ABCDEF123456", type: "page", url: "https://site.test/" });
+    expect(laneOf("cdp", ["wait", "Log.*", "--target", "ABCDEF123456"], state).kind).toBe("read");
+    expect(laneOf("cdp", ["wait", "Log.*", "--target", "abcdef"], state).kind).toBe("read");
+    state.targetInfos.set("ABCDEF999999", { targetId: "ABCDEF999999", type: "page", url: "https://site.test/2" });
+    expect(laneOf("cdp", ["wait", "Log.*", "--target", "abcdef"], state).kind).not.toBe("read");
   });
 });

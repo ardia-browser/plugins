@@ -97,6 +97,7 @@ export function checkCdpArgs(argv: readonly string[]): CdpParsed {
 }
 
 function eventPattern(pattern: string): string {
+  if (pattern === "") throw new Usage("The event pattern is empty; give Domain.event, Domain.* or Domain, * for every event, or leave --match out");
   try {
     raw.eventMatcher(pattern);
   } catch (error) {

@@ -49,7 +49,7 @@ export function missingOperand(argv: readonly string[]): string | null {
     const operand = argv[index + 1];
     if (operand === undefined) return token;
     const operandName = operand.includes("=") ? operand.slice(0, operand.indexOf("=")) : operand;
-    if (operand.startsWith("--") && CDP_FLAGS[operandName] !== undefined) return token;
+    if (operand.startsWith("--") && (CDP_FLAGS[operandName] !== undefined || token === "--match")) return token;
     index += 1;
   }
   return null;

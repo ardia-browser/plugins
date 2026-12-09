@@ -51,6 +51,7 @@ class RawSessions {
   owners = new Map<string, string>();
   children = new Map<string, Map<string, ChildSession>>();
   readonly ended = new Set<string>();
+  readonly undetached = new Map<string, Set<string>>();
   chars = 0;
   watchedLink: unknown = null;
 }
@@ -213,6 +214,7 @@ export function adoptAttached(state: State, key: string, parent: string | null, 
   const raw = RAW.get(state);
   const child = text(result["sessionId"]);
   if (raw === undefined || raw.browser !== state.browser || child === null || !raw.sessions.has(key)) return;
+  if (parent !== null && raw.owners.get(parent) !== key) return;
   const targetId = method === "Target.attachToTarget" ? text(given["targetId"]) : null;
   const info = targetId === null ? undefined : state.targetInfos.get(targetId);
   const type = method === "Target.attachToBrowserTarget" ? "browser" : text(info?.["type"]);
@@ -312,6 +314,7 @@ export async function sessionFor(state: State, key: string): Promise<[string | n
     raw.sessions = new Map();
     raw.owners = new Map();
     raw.children = new Map();
+    raw.undetached.clear();
     for (const held of raw.logs.keys()) failWaiters(raw, held, new ConnectionLost());
   }
   if (raw.sessions.has(key)) {
@@ -435,7 +438,7 @@ export function readEvents(state: State, key: string, query: EventQuery = {}): R
   const matched = log.events.filter(wanted);
   const picked = since === null ? matched.slice(-limit) : matched.slice(0, limit);
   const more = matched.length - picked.length;
-  const next = since !== null && more > 0 ? (picked.at(-1) as RawEvent).seq : log.seq;
+  const next = since !== null && more > 0 ? (picked.at(-1) as RawEvent).seq : Math.max(log.seq, since ?? 0);
   const dropped = log.dropped;
   if (query.clear === true && picked.length > 0) {
     const shown = new Set(picked);
@@ -540,7 +543,10 @@ export async function resetSession(state: State, key: string): Promise<Record<st
   if (raw === undefined) return { target: key, detached: false, sessionId: null, cleared: 0, childrenDetached: 0, childrenKept: 0 };
   const current = raw.browser === state.browser;
   const sessionId = current ? (raw.sessions.get(key) ?? null) : null;
-  const orphans = current && sessionId === null ? [...(raw.children.get(key)?.values() ?? [])].filter((child) => child.parent === null).map((child) => child.sessionId) : [];
+  const shared = current && sessionId === null ? [...(raw.children.get(key)?.values() ?? [])].filter((child) => child.parent === null).map((child) => child.sessionId) : [];
+  const retried = current ? [...(raw.undetached.get(key) ?? [])].filter((child) => !raw.ended.has(child) && !shared.includes(child)) : [];
+  const orphans = [...shared, ...retried];
+  raw.undetached.delete(key);
   raw.sessions.delete(key);
   raw.reset.delete(key);
   dropOwned(raw, key);
@@ -561,9 +567,12 @@ export async function resetSession(state: State, key: string): Promise<Record<st
       return true;
     } catch (error) {
       if (!(error instanceof CdpError) && !(error instanceof Gated) && !(error instanceof BrowseError)) throw error;
+      if (error instanceof CdpError && sessionGone(error)) noteEnded(raw, session);
       return false;
     }
   };
   const [detached, ...children] = await Promise.all([sessionId !== null && detach(sessionId), ...orphans.map(detach)]);
+  const unconfirmed = orphans.filter((child, index) => children[index] !== true && !raw.ended.has(child));
+  if (current && unconfirmed.length > 0) raw.undetached.set(key, new Set(unconfirmed));
   return { target: key, detached: detached === true, sessionId, cleared, childrenDetached: children.filter(Boolean).length, childrenKept: children.filter((done) => !done).length };
 }

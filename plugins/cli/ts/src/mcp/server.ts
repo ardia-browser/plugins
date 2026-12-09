@@ -1,4 +1,8 @@
 import { ALIASES } from "../browse/tables.ts";
+import { codeLine } from "../browse/commands/batch-line.ts";
+import { shlexSplit } from "../pylib/shlex.ts";
+import { splitlines } from "../pylib/str.ts";
+import { isSpace, strip } from "../py.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -76,12 +80,61 @@ const PICKS_TAB: ReadonlySet<string> = new Set(["tab", "open", "close", "here", 
 const BORROWED_TAB = /your tab \[([\w.-]{1,40})\]/u;
 const RUNS_NESTED: ReadonlySet<string> = new Set(["script", "repl"]);
 
+const BATCH_VALUE_FLAGS: ReadonlySet<string> = new Set(["--out"]);
+
+function picks(word: string): boolean {
+  const name = ALIASES[word] ?? word;
+  return PICKS_TAB.has(name) || RUNS_NESTED.has(name);
+}
+
+function lineWords(line: string): string[] | null {
+  try {
+    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? shlexSplit(line));
+    return Array.isArray(item) && item.every((word) => typeof word === "string") ? (item as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function lineMayPick(line: string): boolean {
+  const words = lineWords(line);
+  if (words === null) return true;
+  let afterFlag = false;
+  for (const word of words) {
+    if (word === "--") {
+      afterFlag = true;
+      continue;
+    }
+    if (word.startsWith("-")) {
+      afterFlag = !word.includes("=");
+      continue;
+    }
+    if (picks(word)) return true;
+    if (!afterFlag) return false;
+    afterFlag = false;
+  }
+  return false;
+}
+
+function batchLines(args: readonly string[], stdin: string | null): string[] {
+  const lines: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] as string;
+    if (BATCH_VALUE_FLAGS.has(arg)) index += 1;
+    else if (!arg.startsWith("-")) lines.push(arg);
+  }
+  for (const line of splitlines(stdin ?? "")) {
+    const trimmed = strip(line, isSpace);
+    if (trimmed && !trimmed.startsWith("#")) lines.push(trimmed);
+  }
+  return lines;
+}
+
 function mayPickTab(command: string, args: readonly string[], stdin: string | null): boolean {
   const name = ALIASES[command] ?? command;
-  if (PICKS_TAB.has(name) || RUNS_NESTED.has(name)) return true;
+  if (picks(name)) return true;
   if (name !== "batch") return false;
-  const words = [...args, stdin ?? ""].join("\n").match(/[A-Za-z][\w-]*/gu) ?? [];
-  return words.some((word) => PICKS_TAB.has(ALIASES[word] ?? word) || RUNS_NESTED.has(ALIASES[word] ?? word));
+  return batchLines(args, stdin).some(lineMayPick);
 }
 
 function retargeted(request: DaemonRequest, command: string, tabId: string | null): DaemonRequest {

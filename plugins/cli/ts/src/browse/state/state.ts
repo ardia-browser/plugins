@@ -184,6 +184,13 @@ export function processStart(pid: number): string {
   }
 }
 
+export function targetByPrefix(targetIds: Iterable<string>, ref: string): string | null {
+  if ([...ref].length < 6) return null;
+  const upper = ref.toUpperCase();
+  const matches = [...targetIds].filter((targetId) => targetId.startsWith(upper));
+  return matches.length === 1 ? (matches[0] as string) : null;
+}
+
 export class State extends Refs implements temptabs.TempTabState {
   readonly session: string;
   browser: Browser | null = null;
@@ -1099,9 +1106,8 @@ export class State extends Refs implements temptabs.TempTabState {
     const shared = this.registry.targetOf(this.instance, ref);
     if (shared !== null && this.targetInfos.has(shared)) return shared;
     if (this.targetInfos.has(ref)) return ref;
-    const upper = ref.toUpperCase();
-    const matches = [...this.targetInfos.keys()].filter((targetId) => targetId.startsWith(upper) && [...ref].length >= 6);
-    if (matches.length === 1) return matches[0] as string;
+    const prefixed = targetByPrefix(this.targetInfos.keys(), ref);
+    if (prefixed !== null) return prefixed;
     if (/^[0-9]+$/u.test(ref)) throw new BrowseError(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`);
     if (APP_TAB.test(ref)) {
       const found = await appTabTarget(this, ref);
