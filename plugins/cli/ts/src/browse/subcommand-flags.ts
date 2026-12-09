@@ -4,8 +4,8 @@ export const SUBCOMMAND_FLAGS: Readonly<Record<string, Readonly<Record<string, r
     insight: ["--duration", "--reload", "--crux", "--trace"],
   },
   cdp: {
-    events: ["--target", "--session", "--match", "--limit", "--since", "--clear"],
-    wait: ["--target", "--session", "--since", "--timeout"],
+    events: ["--target", "--cdp-session", "--match", "--limit", "--since", "--clear"],
+    wait: ["--target", "--cdp-session", "--since", "--timeout"],
     session: ["--target"],
     reset: ["--target"],
   },

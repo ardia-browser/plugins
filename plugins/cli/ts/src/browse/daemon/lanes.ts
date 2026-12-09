@@ -1,4 +1,4 @@
-import { sessionOwner } from "../cdp/raw.ts";
+import { holdsSession, sessionOwner } from "../cdp/raw.ts";
 import { LISTENING_CDP } from "../commands/cdp-args.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
@@ -70,6 +70,7 @@ function listenable(state: State, key: string | null): boolean {
   }
   const resolved = state.current;
   if (resolved === null || !state.targetInfos.has(resolved)) return false;
+  if (holdsSession(state, resolved)) return true;
   const page = state.pages.get(resolved);
   return page !== undefined && state.attachedFully(page);
 }
@@ -88,7 +89,7 @@ export function laneOf(name: string, words: readonly string[], state: State): La
     const parsed = parsedOrNull(() => parseCdp(words));
     if (parsed === null) return { kind: "exclusive" };
     const target = parsedOrNull(() => cdpTarget(parsed.options));
-    const session = typeof parsed.options["session"] === "string" ? parsed.options["session"] : null;
+    const session = typeof parsed.options["cdp_session"] === "string" ? parsed.options["cdp_session"] : null;
     const key = target ?? (session === null ? null : sessionOwner(state, session));
     if (LISTENING_CDP.has(parsed.sub) && listenable(state, key)) return { kind: "read" };
     if (key === null) return session === null ? primaryLane(state) : { kind: "exclusive" };

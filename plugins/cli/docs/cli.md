@@ -1625,7 +1625,7 @@ height, scale and mobile on a tab the session opened and took off-screen.
 ### Raw CDP
 
 `ardia browse cdp <Domain.method> [--params <json>|-] [--param k=v]… [--param k:=json]… [--target browser|<tab>]
-[--session <sessionId>] [--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, session, sessionId, result}` in
+[--cdp-session <sessionId>] [--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, session, sessionId, result}` in
 `data`), or `✓ <method>` for an empty result. It goes to the session's tab, to the tab `--target` names (`t1`,
 `tab-…`, a label or a targetId, as `tab` takes them; attached without becoming the session's tab, and held for the
 call as a tab in use: `tab list` shows the session under `usedBy`, and the owner's `tab close` says `tab_in_use` until
@@ -1663,29 +1663,33 @@ raw session, or of a child session it attached (`Target.attachedToTarget` on it,
 at most 8 Mi characters of params as JSON text (one event's params over 1 Mi characters are kept as `{truncated, chars}`),
 and at most 32 Mi characters across every buffer (past that the largest buffers give up their oldest events), with a count of the ones dropped. Events
 are kept as their JSON text, so a buffer holds what arrived, not live objects. `--target browser` on an engine that refuses `attachToBrowserTarget` (`shared`) buffers the browser
-connection's own events. `cdp events [--target] [--session <id>] [--match <pattern>] [--limit 100] [--since <seq>]
+connection's own events. `cdp events [--target] [--cdp-session <id>] [--match <pattern>] [--limit 100] [--since <seq>]
 [--clear]` prints the newest `--limit` (100) matches oldest first, each with its `#seq` (`--json`: `{target, sessionId,
 events, matched, more, dropped, buffered, next}`); with `--since <seq>` it prints the oldest `--limit` after that
 `#seq` instead and `next` is the last one printed while `more` are left, so polling with `--since <next>` misses
 nothing still buffered. A pattern is `Domain.event`, `Domain.*`, `Domain`, a `*` glob (matched in linear time, at
-most 256 characters), or several with commas; `--clear` removes the events it printed. `--session` names a raw
-session or a child, also one that has since detached, and reads its owner's buffer; any other id is `not_found`. `cdp wait <pattern> [--target] [--session <id>] [--since <seq>] [--timeout 10s]` returns the
+most 256 characters), or several with commas; `--clear` removes the events it printed, and its output is never cut by
+`--max-output`, so nothing it removes goes unprinted. `--cdp-session` names a raw
+session or a child, also one that has since detached, and reads its owner's buffer; any other id is `not_found`. `cdp wait <pattern> [--target] [--cdp-session <id>] [--since <seq>] [--timeout 10s]` returns the
 next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
-`interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session, or the child session `--session` named), `tab_gone`,
+`interrupted`, `cdp_reset` (a `cdp reset` ended it), `cdp_detached` (Ardia detached the raw session, or the child session `--cdp-session` named: attach that child again and use its new id), `tab_gone`,
 `session_closing` (the session closed) or `connection_lost`; with no raw session on that target it fails at once with `no_data`, after `--since` has looked in the buffer. `cdp events`, `cdp wait`
-and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--session`, or on a tab the session has already
-attached, they run on the daemon's read lane beside every other command (waits count against their own reply slots,
+and `cdp session` only use the buffers (`events --clear` also trims them), so with `--target` or `--cdp-session`, or on a tab the session has already
+attached (or whose raw session cdp already holds), they run on the daemon's read lane beside every other command (waits count against their own reply slots,
 so pending waits never hold up other reads), and inside a script they skip the script's per-tab gate: a
 `page.waitForCdpEvent(...)` started before the `page.cdp(...)` or action that causes the event resolves instead of
-holding that call up. A call with `--session` runs on its owner tab's lane. `cdp session [--target]`
+holding that call up. A call with `--cdp-session` runs on its owner tab's lane. In a script, a listening call's reply moves the script's tab only when
+the tab it listened on is still the session's tab (`data.target` names that tab either way). `cdp session [--target]`
 prints the raw session, its children (`sessionId`, `parent`, `targetId`, `type`, `url`) and the buffer;
-`cdp reset [--target]` detaches the raw session (`Target.detachFromTarget`, best effort), drops its children and
-empties the buffer. `--session <sessionId>` on a call sends it to that raw session or one of its children, after the
+`cdp reset [--target]` detaches the raw session (`Target.detachFromTarget`, best effort: `detached` says whether Ardia
+confirmed it, and the text says so when it didn't), drops its children and empties the buffer. `--cdp-session <sessionId>` on a call sends it to that raw session or one of its children, after the
 same `FORBIDDEN_METHODS` check every command gets, and is refused (`not_found`) for any other session; it skips the
-borrowed-tab refusal because the session already had to be attached by name. A `--session` after `cdp` is the
-DevTools session; the browse session's `--session` goes before the command. On an engine that refuses
-`attachToBrowserTarget` (`shared`), the browser's children can't be told apart from the daemon's own sessions, so
-none are adopted there and `--session` reaches only children of a tab's raw session. Events, `cdp session` and `cdp wait`
+borrowed-tab refusal because the session already had to be attached by name. It is `--cdp-session`, not `--session`, so the
+browse session's `--session <name>` works anywhere on the line, after `cdp` too. On an engine that refuses
+`attachToBrowserTarget` (`shared`), children that attach there on their own (`Target.setAutoAttach`) can't be told
+apart from the daemon's own sessions, so they aren't adopted; a session that a `cdp Target.attachToTarget` with
+`flatten: true` or a `cdp Target.attachToBrowserTarget` returns is adopted from that result (on a tab's raw session or
+a child too), so `--cdp-session` reaches it, its events buffer, and `cdp reset` detaches it. Events, `cdp session` and `cdp wait`
 are page content too. Inside `script` and the REPL a page handle the script bound (`openTab`, `attachTab`,
 `attachActiveTab`) counts as naming the tab, so `cdp` there goes to it without `--target`; `page.cdp(method, params,
 { sessionId, timeout, target, raw })` returns the result (`raw: true`: the whole `data`), `cdp(method, params,

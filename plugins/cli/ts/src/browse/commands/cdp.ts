@@ -12,7 +12,7 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 
 export { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand } from "./cdp-args.ts";
-import { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand } from "./cdp-args.ts";
+import { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand, missingOperand } from "./cdp-args.ts";
 import { need, parse } from "./parse.ts";
 import { noteRawThrottle } from "../changes/throttle.ts";
 
@@ -22,10 +22,12 @@ export type CdpParsed = { sub: CdpSubcommand; options: Record<string, unknown>; 
 
 export function parseCdp(argv: readonly string[]): CdpParsed {
   const sub = cdpSubcommand(argv);
+  const bare = missingOperand(argv);
+  if (bare !== null) throw new Usage(`${bare} needs a value`);
   const flags = CDP_SUBCOMMAND_FLAGS[sub];
   const [options, positionals] = parse(argv, CDP_FLAGS);
   for (const name of Object.keys(CDP_FLAGS)) {
-    const key = name.slice(2);
+    const key = name.slice(2).replaceAll("-", "_");
     if (options[key] !== undefined && flags[name] === undefined) {
       const owner = CDP_SUBCOMMANDS.find((other) => CDP_SUBCOMMAND_FLAGS[other][name] !== undefined && other !== sub);
       const label = sub === "call" ? "cdp <Domain.method>" : `cdp ${sub}`;
@@ -46,11 +48,11 @@ export function cdpTarget(options: Record<string, unknown>): string | null {
 }
 
 export function cdpSessionId(options: Record<string, unknown>): string | null {
-  const session = options["session"];
+  const session = options["cdp_session"];
   if (session === undefined || session === null) return null;
   const given = strip(String(session), isSpace);
   if (given === "" || !/^[A-Za-z0-9._:-]{1,128}$/u.test(given)) {
-    throw new Usage("cdp --session takes the sessionId of a DevTools session cdp attached, as `cdp session` lists them");
+    throw new Usage("cdp --cdp-session takes the sessionId of a DevTools session cdp attached, as `cdp session` lists them");
   }
   return given;
 }
@@ -165,8 +167,15 @@ async function listeningTarget(ctx: Ctx, target: string | null, sessionId: strin
     return { key: owner, label: labelOf(state, owner) };
   }
   if (ctx.boundTarget !== null) return { key: ctx.boundTarget, label: state.tabId(ctx.boundTarget) };
+  const current = state.current;
+  if (current !== null && state.targetInfos.has(current) && raw.holdsSession(state, current)) return { key: current, label: state.tabId(current) };
   const page = await state.page();
   return { key: page.targetId, label: state.tabId(page.targetId) };
+}
+
+function listened(answer: Result, where: Where): Result {
+  answer.listenedOn = where.key;
+  return answer;
 }
 
 function labelOf(state: State, key: string): string {
@@ -198,11 +207,12 @@ async function callMethod(ctx: Ctx, options: Record<string, unknown>, args: stri
     if (owner === null) throw raw.unknownSession(sessionId);
     const named = target === null ? null : await explicitTarget(ctx, target);
     if (named !== null && named.key !== owner) {
-      throw new Usage(`cdp --session ${sessionId} belongs to ${labelOf(state, owner)}, not ${named.label}; leave --target out or name ${labelOf(state, owner)}`);
+      throw new Usage(`cdp --cdp-session ${sessionId} belongs to ${labelOf(state, owner)}, not ${named.label}; leave --target out or name ${labelOf(state, owner)}`);
     }
     const send = () => raw.sendToSession(state, sessionId, method, params, timeout);
     result = owner === raw.BROWSER ? await send() : await state.registry.holding(state.instance, owner, send);
     if (owner !== raw.BROWSER && raw.rawSessionOf(state, owner) === sessionId) noteRawThrottle(state, owner, method, params, liveWhile(state, owner));
+    raw.adoptAttached(state, owner, sessionId, method, params, result);
     return callResult(method, labelOf(state, owner), raw.rawSessionOf(state, owner) === sessionId ? "kept" : "child", sessionId, result);
   }
   const named = await explicitTarget(ctx, target);
@@ -222,6 +232,7 @@ async function callMethod(ctx: Ctx, options: Record<string, unknown>, args: stri
     [result, session] = await raw.send(state, key, method, params, timeout);
     noteRawThrottle(state, key, method, params, liveWhile(state, key));
   }
+  raw.adoptAttached(state, key, raw.rawSessionOf(state, key), method, params, result);
   return callResult(method, labelOf(state, key), session, raw.rawSessionOf(state, key), result);
 }
 
@@ -244,7 +255,9 @@ async function events(ctx: Ctx, options: Record<string, unknown>): Promise<Resul
   if (dropped > 0) lines.push(`(${dropped} older events dropped to keep the buffer under its limits)`);
   const attached = raw.sessionInfo(ctx.state, where.key)["attached"] === true;
   const empty = attached ? "(no events)" : `(no events: no cdp session on ${where.label} yet; turn a domain on with \`cdp Domain.enable\`)`;
-  return new Result(data, lines.length > 0 ? lines.join("\n") : empty, true);
+  const answer = new Result(data, lines.length > 0 ? lines.join("\n") : empty, true);
+  answer.whole = options["clear"] === true;
+  return listened(answer, where);
 }
 
 async function wait(ctx: Ctx, options: Record<string, unknown>, args: string[]): Promise<Result> {
@@ -262,7 +275,7 @@ async function wait(ctx: Ctx, options: Record<string, unknown>, args: string[]):
   const data = { target: where.label, pattern, event };
   const answer = new Result(data, `#${String(event["seq"])} ${String(event["method"])}\n${dumps(pyValue(event["params"]), "indented")}`, true);
   answer.whole = true;
-  return answer;
+  return listened(answer, where);
 }
 
 async function session(ctx: Ctx, options: Record<string, unknown>): Promise<Result> {
@@ -275,19 +288,27 @@ async function session(ctx: Ctx, options: Record<string, unknown>): Promise<Resu
       `${Number(data["dropped"]) > 0 ? `, ${String(data["dropped"])} dropped` : ""}`
     : `${where.label}: no cdp session yet (the next cdp call attaches one)`;
   const lines = [head, ...children.map((child) => `  child ${child.sessionId} ${child.type ?? "?"} ${child.url ?? ""}`.trimEnd())];
-  return new Result(data, lines.join("\n"), true);
+  return listened(new Result(data, lines.join("\n"), true), where);
 }
 
 async function reset(ctx: Ctx, options: Record<string, unknown>): Promise<Result> {
   const where = await listeningTarget(ctx, cdpTarget(options));
   const data = await raw.resetSession(ctx.state, where.key);
   data["target"] = where.label;
-  const text = data["sessionId"] === null ? `✓ No cdp session on ${where.label}; cleared ${String(data["cleared"])} events` : `✓ Detached the cdp session on ${where.label} and cleared ${String(data["cleared"])} events`;
+  const cleared = String(data["cleared"]);
+  let text: string;
+  if (data["sessionId"] === null) text = `✓ No cdp session on ${where.label}; cleared ${cleared} events`;
+  else if (data["detached"] === true) text = `✓ Detached the cdp session on ${where.label} and cleared ${cleared} events`;
+  else {
+    text =
+      `✓ Cleared ${cleared} events and forgot the cdp session ${String(data["sessionId"])} on ${where.label}; ` +
+      "Ardia didn't confirm detaching it (it may be gone already), so the next cdp call attaches a new one";
+  }
   return new Result(data, text, true);
 }
 
 export async function cmdCdp(ctx: Ctx, argv: string[]): Promise<Result> {
-  const { sub, options, args } = parseCdp(argv);
+  const { sub, options, args } = checkCdpArgs(argv);
   try {
     if (sub === "events") return await events(ctx, options);
     if (sub === "wait") return await wait(ctx, options, args);

@@ -667,9 +667,9 @@
     }
     return out;
   };
-  const CDP_CALL_FLAGS = { sessionId: "--session", timeout: "--timeout", target: "--target" };
-  const CDP_EVENT_FLAGS = { match: "--match", sessionId: "--session", limit: "--limit", since: "--since", clear: "--clear", target: "--target" };
-  const CDP_WAIT_FLAGS = { sessionId: "--session", since: "--since", timeout: "--timeout", target: "--target" };
+  const CDP_CALL_FLAGS = { sessionId: "--cdp-session", timeout: "--timeout", target: "--target" };
+  const CDP_EVENT_FLAGS = { match: "--match", sessionId: "--cdp-session", limit: "--limit", since: "--since", clear: "--clear", target: "--target" };
+  const CDP_WAIT_FLAGS = { sessionId: "--cdp-session", since: "--since", timeout: "--timeout", target: "--target" };
   const CDP_TARGET_FLAGS = { target: "--target" };
   const NETWORK_FLAGS = { filter: "--filter", type: "--type", method: "--method", status: "--status", clear: "--clear", reload: "--reload", content: "--content", abort: "--abort", body: "--body" };
   const COOKIE_FLAGS = { url: "--url", domain: "--domain", path: "--path", httpOnly: "--httpOnly", secure: "--secure", sameSite: "--sameSite", expires: "--expires", curl: "--curl" };

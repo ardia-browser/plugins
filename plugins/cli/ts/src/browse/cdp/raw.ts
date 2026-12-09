@@ -70,7 +70,7 @@ function of(state: State): RawSessions {
       const sessionId = typeof session === "string" && session ? session : null;
       if (method === "Target.targetDestroyed") forgetTarget(state, typeof params["targetId"] === "string" ? params["targetId"] : null);
       if (sessionId === null) {
-        if (method === "Target.detachedFromTarget") forgetSession(state, typeof params["sessionId"] === "string" ? params["sessionId"] : null);
+        if (method === "Target.detachedFromTarget") forgetDetached(state, raw, text(params["sessionId"]));
         if (raw.browser === state.browser && raw.sessions.has(BROWSER) && raw.sessions.get(BROWSER) === null) record(raw, BROWSER, null, method, params);
         return;
       }
@@ -137,7 +137,7 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
 }
 
-function adoptChild(raw: RawSessions, key: string, parent: string, params: Record<string, unknown>): void {
+function adoptChild(raw: RawSessions, key: string, parent: string | null, params: Record<string, unknown>): void {
   const child = text(params["sessionId"]);
   if (child === null || raw.owners.has(child)) return;
   const info = params["targetInfo"] !== null && typeof params["targetInfo"] === "object" ? (params["targetInfo"] as Record<string, unknown>) : {};
@@ -176,7 +176,34 @@ function dropChild(raw: RawSessions, key: string, child: string | null): void {
 }
 
 function childDetached(sessionId: string): BrowseError {
-  return new BrowseError(`The child DevTools session ${sessionId} cdp wait was listening on was detached`, null, "cdp_detached");
+  return new BrowseError(
+    `The child DevTools session ${sessionId} cdp wait was listening on was detached; attach it again ` +
+      "(Target.attachToTarget with flatten:true, or Target.setAutoAttach) and use the new sessionId `cdp session` lists",
+    null,
+    "cdp_detached",
+  );
+}
+
+function forgetDetached(state: State, raw: RawSessions, sessionId: string | null): void {
+  if (sessionId === null) return;
+  forgetSession(state, sessionId);
+  const owner = raw.owners.get(sessionId);
+  if (owner !== undefined && raw.sessions.get(owner) !== sessionId) dropChild(raw, owner, sessionId);
+}
+
+const ATTACH_METHODS: ReadonlySet<string> = new Set(["Target.attachToTarget", "Target.attachToBrowserTarget"]);
+
+export function adoptAttached(state: State, key: string, parent: string | null, method: string, params: unknown, result: CdpResult): void {
+  if (!ATTACH_METHODS.has(method)) return;
+  const given = params !== null && typeof params === "object" ? (params as Record<string, unknown>) : {};
+  if (method === "Target.attachToTarget" && given["flatten"] !== true) return;
+  const raw = RAW.get(state);
+  const child = text(result["sessionId"]);
+  if (raw === undefined || raw.browser !== state.browser || child === null || !raw.sessions.has(key)) return;
+  const targetId = method === "Target.attachToTarget" ? text(given["targetId"]) : null;
+  const info = targetId === null ? undefined : state.targetInfos.get(targetId);
+  const type = method === "Target.attachToBrowserTarget" ? "browser" : text(info?.["type"]);
+  adoptChild(raw, key, parent, { sessionId: child, targetInfo: { targetId, type, url: text(info?.["url"]) } });
 }
 
 function dropOwned(raw: RawSessions, key: string): void {
@@ -195,6 +222,11 @@ function failWaiters(raw: RawSessions, key: string, error: Error): void {
 function detachedError(key: string): BrowseError {
   const where = key === BROWSER ? "the browser" : "that tab";
   return new BrowseError(`The raw DevTools session on ${where} was detached while cdp wait was waiting; run the cdp call that turns its domain on again`, null, "cdp_detached");
+}
+
+export function holdsSession(state: State, key: string): boolean {
+  const raw = RAW.get(state);
+  return raw !== undefined && raw.browser === state.browser && raw.sessions.has(key);
 }
 
 export function rawSessionOf(state: State, key: string): string | null {
@@ -329,7 +361,7 @@ export async function sendToSession(state: State, sessionId: string, method: str
 
 export function unknownSession(sessionId: string): BrowseError {
   return new BrowseError(
-    `cdp --session ${sessionId} isn't a DevTools session cdp attached: give the sessionId of a cdp session or of a child it attached ` +
+    `cdp --cdp-session ${sessionId} isn't a DevTools session cdp attached: give the sessionId of a cdp session or of a child it attached ` +
       "(Target.attachedToTarget after Target.setAutoAttach, or Target.attachToTarget), as `cdp session` lists them",
     null,
     "not_found",
@@ -414,11 +446,11 @@ export function waitForEvent(state: State, key: string, pattern: string, options
   const sessionId = options.sessionId ?? null;
   const since = options.since ?? null;
   const signal = options.signal === undefined ? currentSignal() : options.signal;
-  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && matches(event.method);
+  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && (since === null || event.seq > since) && matches(event.method);
   const buffered = raw.logs.get(key);
   if (sessionId !== null && !knownSession(raw, key, buffered, sessionId)) return Promise.reject(unknownSession(sessionId));
   if (since !== null) {
-    const early = buffered?.events.find((event) => event.seq > since && wanted(event));
+    const early = buffered?.events.find(wanted);
     if (early !== undefined) return Promise.resolve(plain(early));
   }
   const held = raw.browser === state.browser && raw.sessions.has(key);
@@ -500,6 +532,7 @@ export async function resetSession(state: State, key: string): Promise<Record<st
   if (raw === undefined) return { target: key, detached: false, sessionId: null, cleared: 0 };
   const current = raw.browser === state.browser;
   const sessionId = current ? (raw.sessions.get(key) ?? null) : null;
+  const orphans = current && sessionId === null ? [...(raw.children.get(key)?.values() ?? [])].filter((child) => child.parent === null).map((child) => child.sessionId) : [];
   raw.sessions.delete(key);
   raw.reset.delete(key);
   dropOwned(raw, key);
@@ -512,15 +545,18 @@ export async function resetSession(state: State, key: string): Promise<Record<st
     log.chars = 0;
     log.dropped = 0;
   }
-  let detached = false;
   const browser = state.browser;
-  if (sessionId !== null && current && browser !== null && browser.alive) {
+  const detach = async (session: string): Promise<boolean> => {
+    if (!current || browser === null || !browser.alive) return false;
     try {
-      await browser.send("Target.detachFromTarget", { sessionId }, { timeout: DETACH_TIMEOUT, signal: null });
-      detached = true;
+      await browser.send("Target.detachFromTarget", { sessionId: session }, { timeout: DETACH_TIMEOUT, signal: null });
+      return true;
     } catch (error) {
       if (!(error instanceof CdpError) && !(error instanceof Gated) && !(error instanceof BrowseError)) throw error;
+      return false;
     }
-  }
+  };
+  const detached = sessionId !== null && (await detach(sessionId));
+  for (const orphan of orphans) await detach(orphan);
   return { target: key, detached, sessionId, cleared };
 }

@@ -40,7 +40,6 @@ static bool command_owns(const char *cmd, const char *name) {
   if (strcmp(cmd, "diff") == 0) return strcmp(name, "--full") == 0;
   if (strcmp(cmd, "screenshot") == 0) return strcmp(name, "--annotate") == 0 || strcmp(name, "--full") == 0;
   if (strcmp(cmd, "stream") == 0) return strcmp(name, "--port") == 0;
-  if (strcmp(cmd, "cdp") == 0) return strcmp(name, "--session") == 0;
   return false;
 }
 

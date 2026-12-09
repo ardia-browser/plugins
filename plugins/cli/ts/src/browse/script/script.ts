@@ -317,7 +317,7 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
     return { ok: false, error: `${prefix}${done.text || `${name} failed`}`, code: "failed" };
   }
   if (name === "screenshot") noteShot(ctx, done.data);
-  const trackedId = target ?? ctx.state.current;
+  const trackedId = replyTab(target, done.listenedOn, ctx.state.current);
   const url = trackedId ? (ctx.state.pages.get(trackedId)?.url ?? null) : null;
   const rawData = done.data ?? null;
   const healedList = heals.map((entry) => entry.slice(2));
@@ -327,6 +327,10 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
       : rawData;
   const text = heals.length > 0 ? `${heals.join("\n")}\n${done.text || "✓ Done"}` : done.text;
   return { ok: true, text, data, ...(url !== null ? { url } : {}), ...(trackedId ? { ranOn: trackedId } : {}) };
+}
+
+export function replyTab(target: string | null, listenedOn: string | null, current: string | null): string | null {
+  return target ?? (listenedOn === null || listenedOn === current ? current : null);
 }
 
 function noteShot(ctx: Ctx, data: unknown): void {

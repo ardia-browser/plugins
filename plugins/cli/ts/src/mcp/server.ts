@@ -74,6 +74,15 @@ type TabProbe = { active: TabInfo | null; tabs: TabInfo[] } | null;
 
 const PICKS_TAB: ReadonlySet<string> = new Set(["tab", "open", "close", "here", "window"]);
 const BORROWED_TAB = /your tab \[([\w.-]{1,40})\]/u;
+const RUNS_NESTED: ReadonlySet<string> = new Set(["script", "repl"]);
+
+function mayPickTab(command: string, args: readonly string[], stdin: string | null): boolean {
+  const name = ALIASES[command] ?? command;
+  if (PICKS_TAB.has(name) || RUNS_NESTED.has(name)) return true;
+  if (name !== "batch") return false;
+  const words = [...args, stdin ?? ""].join("\n").match(/[A-Za-z][\w-]*/gu) ?? [];
+  return words.some((word) => PICKS_TAB.has(ALIASES[word] ?? word) || RUNS_NESTED.has(ALIASES[word] ?? word));
+}
 
 function retargeted(request: DaemonRequest, command: string, tabId: string | null): DaemonRequest {
   if (command !== "cdp" || tabId === null || !/^[\w.-]{1,40}$/u.test(tabId)) return request;
@@ -91,6 +100,7 @@ export class McpServer {
   private replConfirmed = false;
   private seenTab: string | undefined;
   private autoPicked: string | null = null;
+  private pickGeneration = 0;
   private readonly inFlight = new Map<string, AbortController>();
   private readonly log: (line: string) => void;
 
@@ -191,11 +201,12 @@ export class McpServer {
     let screenshot = false;
     try {
       if (name === REPL_TOOL) {
-        this.autoPicked = null;
+        this.forgetPick();
         answer = await this.runRepl(args, signal);
       } else if (name === ACT_TOOL) {
         const call = actCall(args);
-        if (PICKS_TAB.has(ALIASES[call.command] ?? call.command)) this.autoPicked = null;
+        if (mayPickTab(call.command, call.args, call.stdin)) this.forgetPick();
+        const generation = this.pickGeneration;
         screenshot = SCREENSHOT_COMMANDS.has(call.command);
         const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
         answer = await this.daemon.run(request, signal);
@@ -203,7 +214,7 @@ export class McpServer {
           const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
           if (picked.exit === 0) {
             const tabId = parseActiveTab(picked)?.id || null;
-            this.autoPicked = tabId;
+            if (this.pickGeneration === generation) this.autoPicked = tabId;
             answer = await this.daemon.run(retargeted(request, call.command, tabId), signal);
           }
         } else if (answer.exit !== 0 && answer.code === "borrowed_tab" && call.command === "cdp" && this.autoPicked !== null) {
@@ -227,6 +238,11 @@ export class McpServer {
     }
     if (name === REPL_TOOL) content.push(...(await displayContent(answer.display ?? [])));
     return answer.exit === 0 ? { content } : { content, isError: true };
+  }
+
+  private forgetPick(): void {
+    this.autoPicked = null;
+    this.pickGeneration += 1;
   }
 
   private async runRepl(args: Record<string, unknown>, signal: AbortSignal): Promise<DaemonAnswer> {
