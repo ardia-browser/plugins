@@ -3851,7 +3851,8 @@ The same CLI, with these differences:
   home the installing shell resolved (`~/.local/share` when it is unset or empty, so a systemd user manager with its
   own `XDG_DATA_HOME` can't move the service; a relative one is made absolute from the shell's folder, and a `..` is
   left for the kernel to resolve, as the shell's own `ardia` does, since behind a symlink `link/..` isn't the folder
-  above `link`), so the service reads the same
+  above `link`; when that data home would put the service's CLI home somewhere other than the shell's, as a relative
+  one does, `ARDIA_CLI_HOME` is pinned to the shell's too), so the service reads the same
   `hooks.json` and reaches the same Ardia (its socket is in `ardia-gpui` under that data home) as `ardia hooks list`
   even when the systemd user manager's environment differs, `Restart=on-failure` with `RestartSec=10` and
   `StartLimitIntervalSec=0` so it never gives up, output to null, `WantedBy=default.target`), then runs `systemctl

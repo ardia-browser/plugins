@@ -18,7 +18,7 @@ const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "lsf-")));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
 
-const VARIABLES = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ARDIA_CONFIG_HOME", "ARDIA_DATA_DIR"] as const;
+const VARIABLES = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ARDIA_CONFIG_HOME", "ARDIA_DATA_DIR", "ARDIA_CLI_HOME"] as const;
 type Env = Partial<Record<(typeof VARIABLES)[number], string>>;
 
 async function withEnv<T>(values: Env, work: () => Promise<T> | T): Promise<T> {
@@ -184,6 +184,14 @@ test("the hooks service unit pins the data home the installing shell resolves, s
   const usual = `"XDG_DATA_HOME=${path.join(root, ".local", "share")}"`;
   assert.ok((await unit({ HOME: root })).includes(usual));
   assert.ok((await unit({ HOME: root, XDG_DATA_HOME: "" })).includes(usual));
+  assert.ok(!(await unit({ HOME: root })).includes("ARDIA_CLI_HOME"));
+  assert.ok(!(await unit({ HOME: root, XDG_DATA_HOME: "/srv/data" })).includes("ARDIA_CLI_HOME"));
+});
+
+test("a relative XDG_DATA_HOME, which the CLI home ignores, doesn't move the hooks service's CLI home", async () => {
+  const root = home();
+  const unit = await withEnv({ HOME: root, XDG_DATA_HOME: "some/data" }, () => serviceUnit(agentPaths(true), "/x/ardia", "/usr/bin"));
+  assert.ok(unit.includes(`"ARDIA_CLI_HOME=${path.join(root, ".local", "share", "ardia", "cli")}"`), unit);
 });
 
 linuxTest("a hooks service started by a manager with another XDG_DATA_HOME still reaches the app the installing shell reaches", async () => {
