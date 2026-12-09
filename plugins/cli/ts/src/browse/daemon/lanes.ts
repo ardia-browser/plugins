@@ -1,7 +1,9 @@
-import { CDP_FLAGS, cdpTarget } from "../commands/cdp.ts";
+import { sessionOwner } from "../cdp/raw.ts";
+import { LISTENING_CDP } from "../commands/cdp-args.ts";
+import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
 import { parse } from "../commands/parse.ts";
-import type { State } from "../state/state.ts";
+import { type State, targetByPrefix } from "../state/state.ts";
 import type { Keys } from "./scheduler.ts";
 
 export const SESSION_LANE = "session";
@@ -19,7 +21,7 @@ export function tabNamed(state: State, ref: string): string | null {
   const labelled = state.labels.get(ref);
   if (labelled !== undefined) return labelled;
   for (const [targetId, tab] of state.tabIds) if (tab === ref && state.targetInfos.has(targetId)) return targetId;
-  return state.targetInfos.has(ref) ? ref : null;
+  return state.targetInfos.has(ref) ? ref : targetByPrefix(state.targetInfos.keys(), ref);
 }
 
 function currentReadable(state: State): boolean {
@@ -59,6 +61,17 @@ function parsedOrNull<T>(read: () => T): T | null {
   }
 }
 
+function listenable(state: State, key: string | null): boolean {
+  if (state.lost || !state.connected) return false;
+  if (key === BROWSER_TARGET) return true;
+  if (key !== null) {
+    const named = tabNamed(state, key);
+    return named !== null && state.targetInfos.has(named);
+  }
+  const resolved = state.current;
+  return resolved !== null && state.targetInfos.has(resolved);
+}
+
 function readsWithoutClearing(words: readonly string[]): boolean {
   const parsed = parsedOrNull(() => parse(words, CLEAR_FLAGS));
   return parsed !== null && parsed[0]["clear"] !== true;
@@ -70,10 +83,15 @@ export function laneOf(name: string, words: readonly string[], state: State): La
   if (EXCLUSIVE.has(name)) return { kind: "exclusive" };
   if (name === "click" && words.some((word) => word === "--new-tab" || word.startsWith("--new-tab="))) return { kind: "exclusive" };
   if (name === "cdp") {
-    const target = parsedOrNull(() => cdpTarget(parse(words, CDP_FLAGS)[0]));
-    if (target === null) return parsedOrNull(() => parse(words, CDP_FLAGS)) === null ? { kind: "exclusive" } : primaryLane(state);
-    if (target === BROWSER_TARGET) return { kind: "exclusive" };
-    return explicitLane(state, target);
+    const parsed = parsedOrNull(() => parseCdp(words));
+    if (parsed === null) return { kind: "exclusive" };
+    const target = parsedOrNull(() => cdpTarget(parsed.options));
+    const session = typeof parsed.options["cdp_session"] === "string" ? parsed.options["cdp_session"] : null;
+    const key = target ?? (session === null ? null : sessionOwner(state, session));
+    if (LISTENING_CDP.has(parsed.sub) && listenable(state, key)) return { kind: "read" };
+    if (key === null) return session === null ? primaryLane(state) : { kind: "exclusive" };
+    if (key === BROWSER_TARGET) return { kind: "exclusive" };
+    return explicitLane(state, key);
   }
   if (name === "notes") {
     const tab = parsedOrNull(() => notesTab(words));

@@ -1,6 +1,6 @@
 export const CODES: ReadonlySet<string> = new Set([
   "ambiguous", "answer_too_large", "ardia_too_old", "attaches_unanswered", "auth_expired", "bad_init_script", "bad_site", "bad_value", "binary_body", "blocked", "borrowed_tab",
-  "browser_restarted", "cert", "command_timeout", "connection_lost", "covered", "credential_not_sendable", "credential_provider_failed", "cross_process_frame", "dialog_blocked",
+  "browser_restarted", "cdp_detached", "cdp_reset", "cert", "command_timeout", "connection_lost", "covered", "credential_not_sendable", "credential_provider_failed", "cross_process_frame", "dialog_blocked",
   "disabled", "dns", "document_changed", "download_remote", "drifted", "element_replaced", "failed", "fetch_failed", "fetch_interrupted", "flow_invalid",
   "flow_not_get", "flow_too_large", "focus_moved", "frame_gone", "http", "http_error", "input_not_delivered", "input_unconfirmable", "keychain_refused", "lock_busy", "navigation_failed", "no_data",
   "no_flow", "no_fresh_suggestions", "no_links", "no_list", "no_match", "no_session_tab", "no_steps", "no_tab", "no_viewport", "not_a_web_page",

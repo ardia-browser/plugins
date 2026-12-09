@@ -72,6 +72,7 @@ export class Result {
   batch: unknown = undefined;
   outputCap: number | null = null;
   whole = false;
+  listenedOn: string | null = null;
   lost: BrowseError | null = null;
   readDelta: ReadDelta | null = null;
   snapshotPrefix: string | null = null;

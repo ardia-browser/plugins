@@ -8,6 +8,7 @@ import { shlexQuote, shlexSplit } from "../../pylib/shlex.ts";
 import { PyException, pyLen } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { Ctx } from "../commands/ctx.ts";
+import { listensOnly } from "../commands/cdp-args.ts";
 import { canonical, dispatch, OWNERS, register, SKIPPED } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
@@ -316,7 +317,7 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
     return { ok: false, error: `${prefix}${done.text || `${name} failed`}`, code: "failed" };
   }
   if (name === "screenshot") noteShot(ctx, done.data);
-  const trackedId = target ?? ctx.state.current;
+  const trackedId = replyTab(target, done.listenedOn, ctx.state.current);
   const url = trackedId ? (ctx.state.pages.get(trackedId)?.url ?? null) : null;
   const rawData = done.data ?? null;
   const healedList = heals.map((entry) => entry.slice(2));
@@ -326,6 +327,10 @@ async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolea
       : rawData;
   const text = heals.length > 0 ? `${heals.join("\n")}\n${done.text || "✓ Done"}` : done.text;
   return { ok: true, text, data, ...(url !== null ? { url } : {}), ...(trackedId ? { ranOn: trackedId } : {}) };
+}
+
+export function replyTab(target: string | null, listenedOn: string | null, current: string | null): string | null {
+  return target ?? (listenedOn === null || listenedOn === current ? current : null);
 }
 
 function noteShot(ctx: Ctx, data: unknown): void {
@@ -832,6 +837,26 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
     } finally {
       run.done.push(commandName(given));
       run.steps.push({ call: index, command: commandName(given), line: request["line"], ok });
+    }
+  }
+  if (name === "cdp" && listensOnly(words.slice(1))) {
+    let listened = false;
+    try {
+      const answer = await run.admitted(async () => {
+        run.started.add(request.id);
+        const out = await answerCall(run.ctx, words, index, false, false, target, run.heals);
+        if (out.ok || out.code !== "no_session_tab" || target !== null) return out;
+        try {
+          return (await run.adoptActiveTab()) ? await answerCall(run.ctx, words, index, false, false, null, run.heals) : out;
+        } catch (error) {
+          return pageFailure(error, index);
+        }
+      });
+      listened = answer.ok;
+      return answer.ok ? answer : { ...answer, call: index };
+    } finally {
+      run.done.push(commandName(given));
+      run.steps.push({ call: index, command: commandName(given), line: request["line"], ok: listened });
     }
   }
   const exclusive = !CONCURRENT_CALLS.has(name) || words.some((word) => word === "--scroll" || word.startsWith("--scroll="));
