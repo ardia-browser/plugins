@@ -418,7 +418,7 @@ export class State extends Refs implements temptabs.TempTabState {
   async announceCaller(endpoint: Endpoint | null): Promise<void> {
     const caller = this.caller;
     if (caller === null || sameCaller(caller, this.announced) || endpoint === null || endpoint.explicit) return;
-    if (await announce(announcePath(endpoint.source), caller, undefined, currentSignal())) this.announced = caller;
+    if (await announce(endpoint.control ?? announcePath(endpoint.source), caller, undefined, currentSignal())) this.announced = caller;
   }
 
   async disconnect(): Promise<void> {

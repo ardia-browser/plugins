@@ -41,6 +41,7 @@ export type Endpoint = {
   readonly explicit: boolean;
   readonly active: string | null;
   readonly instance: string | null;
+  readonly control?: string;
 };
 
 export type EndpointConfig = { ws?: unknown; port?: unknown; data_dir?: unknown };
@@ -271,12 +272,22 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   if (!(pid !== undefined && pid > 1n && pid < 2n ** 31n)) throw new EndpointError(NOT_REACHABLE);
   const state = pidState(Number(pid), signal);
   if (state === "gone") throw new EndpointError(NOT_REACHABLE);
-  const problem = state === "unsignalable" && probeSocket ? sandboxHint(Number(pid), announcePath(file)) : undefined;
+  const problem = state === "unsignalable" && probeSocket ? servedProblem(Number(pid), announcePaths(file)) : undefined;
   if (problem !== undefined) throw new EndpointError(`${NOT_REACHABLE} (${problem})`);
   return { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
 }
 
-function endpointOf(record: ControlRecord, port: bigint, token: string): Endpoint {
+function servedProblem(pid: number, candidates: readonly [string, ...string[]]): string | undefined {
+  let first: string | undefined;
+  for (const candidate of candidates) {
+    const problem = sandboxHint(pid, candidate);
+    if (problem === undefined) return undefined;
+    first ??= problem;
+  }
+  return first;
+}
+
+function endpointOf(record: ControlRecord, port: bigint, token: string, control: string): Endpoint {
   const query = `token=${quote(token, "")}`;
   return {
     ws: `ws://127.0.0.1:${port}${record.browser}?${query}`,
@@ -284,13 +295,14 @@ function endpointOf(record: ControlRecord, port: bigint, token: string): Endpoin
     explicit: false,
     active: `http://127.0.0.1:${port}/ardia/active?${query}`,
     instance: `${record.pid}:${record.generation ?? 0n}:${record.browser}`,
+    control,
   };
 }
 
 export function fromControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig)): Endpoint {
   const record = readControlFile(file, signal);
   if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
-  return endpointOf(record, record.port, record.token);
+  return endpointOf(record, record.port, record.token, announcePath(file));
 }
 
 export const DEVTOOLS_ENDPOINT_METHOD = "control.devtoolsEndpoint";
@@ -315,15 +327,21 @@ function grantedEndpoint(answer: unknown): { port: bigint; token: string; genera
 
 export async function fromControl(file: string, signal: AbortSignal | null = currentSignal(), call: EndpointCall = askSocket, pids?: (pid: number, sig: 0) => unknown): Promise<Endpoint> {
   let record = readControlFile(file, pids);
-  let socketFile = announcePath(file);
+  const candidates = announcePaths(file);
+  let socketFile = candidates[0];
   let answer: unknown;
   try {
     answer = await firstAccepting(
-      announcePaths(file),
+      candidates,
       async (candidate) => {
-        const granted = await call(candidate, signal);
-        socketFile = candidate;
-        return granted;
+        try {
+          const granted = await call(candidate, signal);
+          socketFile = candidate;
+          return granted;
+        } catch (error) {
+          if (!(error instanceof NotConnected)) socketFile = candidate;
+          throw error;
+        }
       },
       (error) => error instanceof NotConnected,
     );
@@ -332,7 +350,7 @@ export async function fromControl(file: string, signal: AbortSignal | null = cur
     if (!(error instanceof ControlRefused)) throw error;
     if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
-      return endpointOf(record, record.port, record.token);
+      return endpointOf(record, record.port, record.token, socketFile);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
@@ -344,7 +362,7 @@ export async function fromControl(file: string, signal: AbortSignal | null = cur
       record = readControlFile(file, pids);
       if (!sameServer(record)) throw new EndpointError(`${NOT_REACHABLE} (Ardia restarted its DevTools connection while this command connected; run it again)`);
     }
-    return endpointOf(record, granted.port, granted.token);
+    return endpointOf(record, granted.port, granted.token, socketFile);
   } catch (error) {
     releaseControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD);
     throw error;

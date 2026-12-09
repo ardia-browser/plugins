@@ -324,5 +324,6 @@ linuxTest("browse asks the next socket for its DevTools endpoint when the app's 
     }),
   );
   assert.deepEqual(asked, [app, beside]);
-  assert.ok(endpoint.ws?.startsWith("ws://127.0.0.1:9222/devtools/browser/abc"));
+  assert.ok(endpoint.ws.startsWith("ws://127.0.0.1:9222/devtools/browser/abc"));
+  assert.equal(endpoint.control, beside);
 });

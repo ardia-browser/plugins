@@ -529,7 +529,7 @@ async function cleanup(cdp: Cdp, run: Run, target: string | null, scriptId: unkn
 async function announceCaller(endpoint: Endpoint, signal: AbortSignal): Promise<void> {
   if (!endpoint.explicit) {
     const caller = currentCaller();
-    await announce(announcePath(endpoint.source), { name: caller.name, app: caller.app ?? null }, undefined, signal);
+    await announce(endpoint.control ?? announcePath(endpoint.source), { name: caller.name, app: caller.app ?? null }, undefined, signal);
   }
 }
 

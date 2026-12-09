@@ -499,7 +499,7 @@ export function controlSocket(state: AppTabState): string | null {
   const found = state.endpoint;
   const source = found?.source;
   if (typeof source !== "string") return null;
-  if (found?.explicit === false) return announcePath(source);
+  if (found?.explicit === false) return found.control ?? announcePath(source);
   const root = state.dataDir ? state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~") : null;
   if (root === null || !(source.startsWith("--port") || source.startsWith("ARDIA_PORT"))) return null;
   return path.join(root, SOCKET_FILE);

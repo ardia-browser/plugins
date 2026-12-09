@@ -2318,7 +2318,8 @@ Ardia).
    over one nothing accepts on (a crashed app's leftover) to the next; with none, the line names the first whose folder
    exists, so it names the folder of the Ardia that is installed. A folder named with
    `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands look in, even when it is that same folder.
-   `ardia browse` announces itself to the socket of the app that wrote the `ArdiaControl.json` it read, found the same way.
+   `ardia browse` asks the socket of the app that wrote the `ArdiaControl.json` it read, found the same way, for its DevTools
+   endpoint, and announces itself and drives Ardia's own tabs on the socket that answered.
    The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
    command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
    The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
