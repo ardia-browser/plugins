@@ -28,6 +28,7 @@ import {
   answerText,
   type Daemon,
   type DaemonAnswer,
+  type DaemonRequest,
   type DisplayRef,
   fencedTab,
   freshNonce,
@@ -69,6 +70,15 @@ const TRANSPORT_ERRORS = new Set([
 export type ServerOptions = { daemon: Daemon; version: string; log?: (line: string) => void };
 
 type TabProbe = { active: TabInfo | null; tabs: TabInfo[] } | null;
+
+function retargeted(request: DaemonRequest, command: string, picked: DaemonAnswer): DaemonRequest {
+  if (command !== "cdp") return request;
+  const args = request.argv.slice(1);
+  if (args.includes("--") || args.some((arg) => arg === "--target" || arg.startsWith("--target="))) return request;
+  const tab = parseActiveTab(picked);
+  if (tab === null || !/^[\w.-]{1,40}$/u.test(tab.id)) return request;
+  return { ...request, argv: [...request.argv, "--target", tab.id] };
+}
 
 export class McpServer {
   readonly daemon: Daemon;
@@ -185,7 +195,7 @@ export class McpServer {
         answer = await this.daemon.run(request, signal);
         if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
           const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
-          if (picked.exit === 0) answer = await this.daemon.run(request, signal);
+          if (picked.exit === 0) answer = await this.daemon.run(retargeted(request, call.command, picked), signal);
         }
       } else throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     } catch (error) {

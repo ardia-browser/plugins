@@ -1625,7 +1625,7 @@ height, scale and mobile on a tab the session opened and took off-screen.
 ### Raw CDP
 
 `ardia browse cdp <Domain.method> [--params <json>|-] [--param k=v]… [--param k:=json]… [--target browser|<tab>]
-[--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, result}` in
+[--session <sessionId>] [--timeout 30s]` (above 0 and up to 10m, checked before the daemon starts) sends one DevTools method and prints its result as JSON (`--json`: `{method, target, session, sessionId, result}` in
 `data`), or `✓ <method>` for an empty result. It goes to the session's tab, to the tab `--target` names (`t1`,
 `tab-…`, a label or a targetId, as `tab` takes them; attached without becoming the session's tab, and held for the
 call as a tab in use: `tab list` shows the session under `usedBy`, and the owner's `tab close` says `tab_in_use` until
@@ -1652,9 +1652,37 @@ tell, `--json` gives `data.session`: `attached` (a new raw session, the first on
 the last call), `reattached` (a fresh one replacing an earlier raw session, after a reconnect or after Ardia detached
 it; text mode also prints a `→ …off again` notice on stderr), or `shared` (an engine that refuses
 `attachToBrowserTarget`: browser calls then go on the daemon's own browser connection, as before). Effects outside
-the session itself, such as a navigation, a cookie or a download setting, aren't undone by a reconnect. Events
-aren't printed. A
-method name that isn't `Domain.method` is a usage error. Its result is page content (`--content-boundaries` wraps it).
+the session itself, such as a navigation, a cookie or a download setting, aren't undone by a reconnect. A
+method name that isn't `Domain.method` is a usage error. Its result is page content (`--content-boundaries` wraps it),
+an empty one included.
+
+Events: the daemon's DevTools connection forwards every event it receives (`Browser` in `ts/src/browse/cdp/browser.ts`
+no longer keeps to the `EVENTS` list); the session's own tab sessions still only act on `EVENTS`, and every event of a
+raw session, or of a child session it attached (`Target.attachedToTarget` on it, after `Target.setAutoAttach` with
+`flatten: true` or a `Target.attachToTarget`), goes to that raw session's buffer in `cdp/raw.ts`: the last 1,000 events,
+at most 8 MiB of params (one event's params over 1 MiB are kept as `{truncated, chars}`), with a count of the ones
+dropped. `--target browser` on an engine that refuses `attachToBrowserTarget` (`shared`) buffers the browser
+connection's own events. `cdp events [--target] [--session <id>] [--match <pattern>] [--limit 100] [--since <seq>]
+[--clear]` prints them oldest first, each with its `#seq` (`--json`: `{target, sessionId, events, matched, dropped,
+buffered, next}`); a pattern is `Domain.event`, `Domain.*`, `Domain`, a `*` glob, or several with commas; `--clear`
+removes what matched. `cdp wait <pattern> [--target] [--session <id>] [--since <seq>] [--timeout 10s]` returns the
+next matching event (with `--since`, also one already buffered after that `#seq`), and fails with `timeout`,
+`interrupted`, `reset` (a `cdp reset` ended it), `tab_detached` (Ardia detached the raw session), `tab_gone` or
+`connection_lost`; with no raw session on that target yet it fails at once with `no_data`. `cdp session [--target]`
+prints the raw session, its children (`sessionId`, `parent`, `targetId`, `type`, `url`) and the buffer;
+`cdp reset [--target]` detaches the raw session (`Target.detachFromTarget`, best effort), drops its children and
+empties the buffer. `--session <sessionId>` on a call sends it to that raw session or one of its children, after the
+same `FORBIDDEN_METHODS` check every command gets, and is refused (`not_found`) for any other session; it skips the
+borrowed-tab refusal because the session already had to be attached by name. A `--session` after `cdp` is the
+DevTools session; the browse session's `--session` goes before the command. Events, `cdp session` and `cdp wait`
+are page content too. Inside `script` and the REPL a page handle the script bound (`openTab`, `attachTab`,
+`attachActiveTab`) counts as naming the tab, so `cdp` there goes to it without `--target`; `page.cdp(method, params,
+{ sessionId, timeout, target, raw })` returns the result (`raw: true`: the whole `data`), `cdp(method, params,
+{ target: "browser" })` needs no tab, and `page.cdpEvents`, `page.waitForCdpEvent`, `page.cdpSession`,
+`page.cdpReset`, `page.console`, `page.errors`, `page.network`, `page.styles`, `page.issues`, `page.perf`,
+`page.a11y`, `page.vitals`, `page.cookies`, `page.storage`, `page.logpoint`, `page.trace`, `page.profiler` and
+`page.highlight` run the matching commands and return their `data`. Over MCP, `browser_act` with `cdp` on a session
+with no tab yet picks the active tab and retries with `--target <tab>`, so the retry isn't refused as `borrowed_tab`.
 Text mode prints the whole result, as `--json` does: it skips the output cap (`--max-output` doesn't cut it), because
 part of a JSON value is no use, and failing instead would come after a call that may have changed something, inviting
 a retry that repeats it. Ask for less with params when a result would be large. An answer over the daemon's 256 MiB

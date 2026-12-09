@@ -117,4 +117,9 @@ ardia call <name> --params '{"ids": ["tab-1"]}'      # or --params - to read the
   DevTools Protocol method to your session's tab, another tab, or the browser, and prints the result as JSON. It
   runs on its own DevTools session; domains it enables reset after 30 s idle (`--json`: `data.session` is
   `reattached`), so enable and use them back to back or in one `batch`. On a tab you took with `tab active`, name it
-  with `--target`.
+  with `--target`. Every event of that session is kept (the last 1,000): `ardia browse cdp events --match 'Log.*'`
+  prints them, `ardia browse cdp wait Page.loadEventFired` waits for the next one, `ardia browse cdp session` lists
+  the children it attached (iframes in another process, workers, after `Target.setAutoAttach` with `flatten:true`),
+  `--session <sessionId>` sends to one of them, and `ardia browse cdp reset` detaches it all. In a script or the
+  REPL: `page.cdp(method, params)`, `page.cdpEvents({ match })`, `page.waitForCdpEvent(pattern)`, and
+  `page.console()`, `page.network()`, `page.styles(sel)` and the other DevTools commands as `page.<command>()`.

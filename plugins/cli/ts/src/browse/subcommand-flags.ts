@@ -3,6 +3,12 @@ export const SUBCOMMAND_FLAGS: Readonly<Record<string, Readonly<Record<string, r
     trace: ["--duration", "--reload", "--out"],
     insight: ["--duration", "--reload", "--crux", "--trace"],
   },
+  cdp: {
+    events: ["--target", "--session", "--match", "--limit", "--since", "--clear"],
+    wait: ["--target", "--session", "--since", "--timeout"],
+    session: ["--target"],
+    reset: ["--target"],
+  },
   logpoint: {
     add: ["--condition", "--column"],
     list: [],

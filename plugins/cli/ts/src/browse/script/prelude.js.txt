@@ -652,6 +652,43 @@
   };
   const pageHandles = new WeakSet();
   const pageTargetIds = new WeakMap();
+  const devFlags = (options, table, label) => {
+    if (options === undefined || options === null) return [];
+    if (!plainObject(options)) throw new TypeError(`${label} takes an options object`);
+    const unknown = Object.keys(options).filter((key) => options[key] !== undefined && !Object.prototype.hasOwnProperty.call(table, key));
+    if (unknown.length > 0) throw new TypeError(`${label} doesn't take ${unknown.join(", ")}; it takes ${Object.keys(table).join(", ")}`);
+    const out = [];
+    for (const [key, flag] of Object.entries(table)) {
+      const value = options[key];
+      if (value === undefined || value === null || value === false) continue;
+      out.push(flag);
+      if (value === true) continue;
+      out.push(Array.isArray(value) ? value.map(String).join(",") : plainObject(value) ? JSON.stringify(value) : String(value));
+    }
+    return out;
+  };
+  const CDP_CALL_FLAGS = { sessionId: "--session", timeout: "--timeout", target: "--target" };
+  const CDP_EVENT_FLAGS = { match: "--match", sessionId: "--session", limit: "--limit", since: "--since", clear: "--clear", target: "--target" };
+  const CDP_WAIT_FLAGS = { sessionId: "--session", since: "--since", timeout: "--timeout", target: "--target" };
+  const CDP_TARGET_FLAGS = { target: "--target" };
+  const NETWORK_FLAGS = { filter: "--filter", type: "--type", method: "--method", status: "--status", clear: "--clear", reload: "--reload", content: "--content", abort: "--abort", body: "--body" };
+  const COOKIE_FLAGS = { url: "--url", domain: "--domain", path: "--path", httpOnly: "--httpOnly", secure: "--secure", sameSite: "--sameSite", expires: "--expires", curl: "--curl" };
+  const cdpArgv = (method, params, options) => {
+    if (typeof method !== "string" || !method) throw new TypeError("cdp() takes a DevTools method name first, like \"Page.getLayoutMetrics\"");
+    if (params !== undefined && params !== null && !plainObject(params)) throw new TypeError("cdp() takes the method's params as an object");
+    const opts = options === undefined || options === null ? {} : options;
+    if (!plainObject(opts)) throw new TypeError("cdp() takes { sessionId, timeout, target, raw } as its options");
+    const { raw: ignored, ...rest } = opts;
+    const argv = ["cdp", method];
+    if (params && Object.keys(params).length > 0) argv.push("--params", JSON.stringify(params));
+    return argv.concat(devFlags(rest, CDP_CALL_FLAGS, "cdp()"));
+  };
+  const cdpAnswer = (options) => (answer) => (plainObject(options) && options.raw === true ? answer.data : plainObject(answer.data) ? answer.data.result : undefined);
+  const subArgv = (given, fallback, label) => {
+    if (given === undefined || given === null) return fallback === null ? [] : [fallback];
+    if (typeof given === "string" || Array.isArray(given)) return words(given);
+    throw new TypeError(`${label} takes a subcommand string like ${JSON.stringify(fallback || "start")}`);
+  };
   const pageTrackers = new WeakMap();
   const managedTabs = new Map();
   const snapshotBaselines = new Map();
@@ -840,6 +877,53 @@
       upload: (selector, files) => pBrowse(["upload", selStr(selector, "page.upload()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
       setInputFiles: (selector, files) => pBrowse(["upload", selStr(selector, "page.setInputFiles()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
       setViewportSize: (size) => pBrowse("set", "viewport", String(coordOf(size && size.width, "width")), String(coordOf(size && size.height, "height"))).then(text),
+      cdp: async (method, params, options) => cdpAnswer(options)(await pBrowse(cdpArgv(method, params, options))),
+      cdpEvents: async (options) => (await pBrowse(["cdp", "events", ...devFlags(options, CDP_EVENT_FLAGS, "page.cdpEvents()")])).data,
+      waitForCdpEvent: async (pattern, options) => {
+        if (typeof pattern !== "string" || !pattern) throw new TypeError("page.waitForCdpEvent() takes an event name or pattern, like \"Page.loadEventFired\" or \"Network.*\"");
+        const answer = await pBrowse(["cdp", "wait", pattern, ...devFlags(options, CDP_WAIT_FLAGS, "page.waitForCdpEvent()")]);
+        return plainObject(answer.data) ? answer.data.event : undefined;
+      },
+      cdpSession: async (options) => (await pBrowse(["cdp", "session", ...devFlags(options, CDP_TARGET_FLAGS, "page.cdpSession()")])).data,
+      cdpReset: async (options) => (await pBrowse(["cdp", "reset", ...devFlags(options, CDP_TARGET_FLAGS, "page.cdpReset()")])).data,
+      console: async (options) => (await pBrowse(["console", ...devFlags(options, { clear: "--clear" }, "page.console()")])).data,
+      errors: async (options) => (await pBrowse(["errors", ...devFlags(options, { clear: "--clear", uncaught: "--uncaught" }, "page.errors()")])).data,
+      network: async (what, options) => {
+        const opts = plainObject(what) ? what : options;
+        const sub = plainObject(what) ? ["requests"] : subArgv(what, "requests", "page.network()");
+        return (await pBrowse(["network", ...sub, ...devFlags(opts, NETWORK_FLAGS, "page.network()")])).data;
+      },
+      styles: async (selector, options) => (await pBrowse(["styles", selStr(selector, "page.styles()"), ...devFlags(options, { property: "--property", all: "--all" }, "page.styles()")])).data,
+      issues: async (options) => (await pBrowse(["issues", ...devFlags(options, { kind: "--kind", clear: "--clear" }, "page.issues()")])).data,
+      perf: async (what, options) => {
+        const opts = plainObject(what) ? what : options;
+        const sub = plainObject(what) ? ["insight"] : subArgv(what, "insight", "page.perf()");
+        return (await pBrowse(["perf", ...sub, ...devFlags(opts, { duration: "--duration", reload: "--reload", out: "--out", crux: "--crux", trace: "--trace" }, "page.perf()")])).data;
+      },
+      a11y: async (what, options) => {
+        const opts = plainObject(what) ? what : options;
+        const url = typeof what === "string" && what ? [await pAbsolute(what)] : [];
+        return (await pBrowse(["a11y", ...url, ...devFlags(opts, { tags: "--tags", selector: "--selector" }, "page.a11y()")])).data;
+      },
+      vitals: async (url) => (await pBrowse(["vitals", ...(typeof url === "string" && url ? [await pAbsolute(url)] : [])])).data,
+      cookies: async (what, options) => {
+        const opts = plainObject(what) ? what : options;
+        const sub = plainObject(what) ? ["get"] : subArgv(what, "get", "page.cookies()");
+        return (await pBrowse(["cookies", ...sub, ...devFlags(opts, COOKIE_FLAGS, "page.cookies()")])).data;
+      },
+      storage: async (area, what) => {
+        const kind = area === undefined || area === null ? "local" : String(area);
+        if (kind !== "local" && kind !== "session") throw new TypeError("page.storage() takes \"local\" or \"session\" first");
+        return (await pBrowse(["storage", kind, ...subArgv(what, null, "page.storage()")])).data;
+      },
+      logpoint: async (what, options) => {
+        const opts = plainObject(what) ? what : options;
+        const sub = plainObject(what) ? ["list"] : subArgv(what, "list", "page.logpoint()");
+        return (await pBrowse(["logpoint", ...sub, ...devFlags(opts, { condition: "--condition", column: "--column" }, "page.logpoint()")])).data;
+      },
+      trace: async (what, options) => (await pBrowse(["trace", ...subArgv(what, "start", "page.trace()"), ...devFlags(options, { categories: "--categories" }, "page.trace()")])).data,
+      profiler: async (what, options) => (await pBrowse(["profiler", ...subArgv(what, "start", "page.profiler()"), ...devFlags(options, { categories: "--categories" }, "page.profiler()")])).data,
+      highlight: async (selector) => (await pBrowse(["highlight", selStr(selector, "page.highlight()")])).data,
       pdf: (options) => {
         const opts = typeof options === "string" ? { path: options } : plainObject(options) ? options : {};
         const argv = ["pdf"];
@@ -1987,9 +2071,10 @@
   }
   Object.defineProperty(globalThis, "state", { value: JSON.parse(config.state), writable: true, configurable: false, enumerable: false });
   const BUILTIN = new Set(Reflect.ownKeys(globalThis));
-  const SHADOWABLE = new Set(["snapshot", "display", "tabs"]);
+  const SHADOWABLE = new Set(["snapshot", "display", "tabs", "cdp"]);
   Object.defineProperty(globalThis, "snapshot", { value: snapshot, writable: true, configurable: true, enumerable: false });
   Object.defineProperty(globalThis, "display", { value: display, writable: true, configurable: true, enumerable: false });
+  Object.defineProperty(globalThis, "cdp", { value: (method, params, options) => page.cdp(method, params, options), writable: true, configurable: true, enumerable: false });
   Object.defineProperty(globalThis, "tabs", { get: () => [...managedTabs.values()], configurable: true, enumerable: false });
 
   const clean = (value) => {

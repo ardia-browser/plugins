@@ -1,6 +1,8 @@
-import { BrowseError, CdpError, Gated } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, Gated } from "../daemon-errors.ts";
 import type { State } from "../state/state.ts";
 import type { Browser, CdpResult } from "./browser.ts";
+import { Cancelled, currentSignal, later } from "./cancel.ts";
+import { timerMs } from "./link.ts";
 
 export const BROWSER = "browser";
 export const SESSION_GONE = ["Session with given id not found", "No session with given id", "no attached session has that sessionId"];
@@ -17,10 +19,35 @@ export const RESET_NOTICES: Readonly<Record<string, string>> = {
 
 export type RawStatus = "kept" | "shared" | "attached" | "reattached";
 
+export const EVENT_LIMIT = 1000;
+export const EVENT_CHARS = 8 * 1024 * 1024;
+export const EVENT_PARAMS_CHARS = 1024 * 1024;
+export const READ_LIMIT = 100;
+export const DETACH_TIMEOUT = 5;
+const EVENT_PATTERN = /^[A-Za-z0-9_.*-]+(,[A-Za-z0-9_.*-]+)*$/u;
+
+export type RawEvent = { seq: number; method: string; sessionId: string | null; params: unknown; chars: number };
+export type ChildSession = { sessionId: string; parent: string | null; targetId: string | null; type: string | null; url: string | null };
+export type EventQuery = { sessionId?: string | null; match?: string | null; limit?: number | null; clear?: boolean; since?: number | null };
+export type WaitOptions = { sessionId?: string | null; timeout?: number | null; since?: number | null; signal?: AbortSignal | null };
+
+type Waiter = { matches: (event: RawEvent) => boolean; resolve: (event: RawEvent) => void; reject: (error: Error) => void };
+
+class EventLog {
+  events: RawEvent[] = [];
+  chars = 0;
+  dropped = 0;
+  seq = 0;
+  readonly waiters = new Set<Waiter>();
+}
+
 class RawSessions {
   browser: Browser | null = null;
   sessions = new Map<string, string | null>();
   reset = new Map<string, string>();
+  readonly logs = new Map<string, EventLog>();
+  owners = new Map<string, string>();
+  children = new Map<string, Map<string, ChildSession>>();
 }
 
 const RAW = new WeakMap<State, RawSessions>();
@@ -34,13 +61,110 @@ function of(state: State): RawSessions {
   }
   if (!WATCHED.has(state)) {
     WATCHED.add(state);
-    state.listeners.push((page, method, params) => {
+    state.listeners.push((page, method, params, session) => {
       if (page !== null) return;
+      const sessionId = typeof session === "string" && session ? session : null;
       if (method === "Target.targetDestroyed") forgetTarget(state, typeof params["targetId"] === "string" ? params["targetId"] : null);
-      else if (method === "Target.detachedFromTarget") forgetSession(state, typeof params["sessionId"] === "string" ? params["sessionId"] : null);
+      if (sessionId === null) {
+        if (method === "Target.detachedFromTarget") forgetSession(state, typeof params["sessionId"] === "string" ? params["sessionId"] : null);
+        if (raw.browser === state.browser && raw.sessions.has(BROWSER) && raw.sessions.get(BROWSER) === null) record(raw, BROWSER, null, method, params);
+        return;
+      }
+      const key = raw.owners.get(sessionId);
+      if (key === undefined) return;
+      if (method === "Target.attachedToTarget") adoptChild(raw, key, sessionId, params);
+      else if (method === "Target.detachedFromTarget") dropChild(raw, key, typeof params["sessionId"] === "string" ? params["sessionId"] : null);
+      record(raw, key, sessionId, method, params);
     });
   }
   return raw;
+}
+
+function logOf(raw: RawSessions, key: string): EventLog {
+  let log = raw.logs.get(key);
+  if (log === undefined) {
+    log = new EventLog();
+    raw.logs.set(key, log);
+  }
+  return log;
+}
+
+function measured(params: unknown): [unknown, number] {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(params);
+  } catch {
+    text = undefined;
+  }
+  if (text === undefined) return [{ unreadable: true }, 20];
+  if (text.length > EVENT_PARAMS_CHARS) return [{ truncated: true, chars: text.length }, 40];
+  return [params, text.length];
+}
+
+function record(raw: RawSessions, key: string, sessionId: string | null, method: string, params: unknown): void {
+  const log = logOf(raw, key);
+  const [kept, chars] = measured(params);
+  log.seq += 1;
+  const event: RawEvent = { seq: log.seq, method, sessionId, params: kept, chars };
+  log.events.push(event);
+  log.chars += chars;
+  while (log.events.length > EVENT_LIMIT || (log.chars > EVENT_CHARS && log.events.length > 1)) {
+    const old = log.events.shift() as RawEvent;
+    log.chars -= old.chars;
+    log.dropped += 1;
+  }
+  for (const waiter of [...log.waiters]) {
+    if (!waiter.matches(event)) continue;
+    log.waiters.delete(waiter);
+    waiter.resolve(event);
+  }
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function adoptChild(raw: RawSessions, key: string, parent: string, params: Record<string, unknown>): void {
+  const child = text(params["sessionId"]);
+  if (child === null || raw.owners.has(child)) return;
+  const info = params["targetInfo"] !== null && typeof params["targetInfo"] === "object" ? (params["targetInfo"] as Record<string, unknown>) : {};
+  raw.owners.set(child, key);
+  let held = raw.children.get(key);
+  if (held === undefined) {
+    held = new Map();
+    raw.children.set(key, held);
+  }
+  held.set(child, { sessionId: child, parent, targetId: text(info["targetId"]), type: text(info["type"]), url: text(info["url"]) });
+}
+
+function dropChild(raw: RawSessions, key: string, child: string | null): void {
+  if (child === null) return;
+  const held = raw.children.get(key);
+  if (held === undefined || !held.has(child)) return;
+  for (const [sessionId, info] of [...held]) {
+    if (sessionId !== child && info.parent !== child) continue;
+    held.delete(sessionId);
+    raw.owners.delete(sessionId);
+    if (sessionId !== child) dropChild(raw, key, sessionId);
+  }
+}
+
+function dropOwned(raw: RawSessions, key: string): void {
+  for (const [sessionId, owner] of [...raw.owners]) if (owner === key) raw.owners.delete(sessionId);
+  raw.children.delete(key);
+}
+
+function failWaiters(raw: RawSessions, key: string, error: Error): void {
+  const log = raw.logs.get(key);
+  if (log === undefined) return;
+  const waiters = [...log.waiters];
+  log.waiters.clear();
+  for (const waiter of waiters) waiter.reject(error);
+}
+
+function detachedError(key: string): BrowseError {
+  const where = key === BROWSER ? "the browser" : "that tab";
+  return new BrowseError(`The raw DevTools session on ${where} was detached while cdp wait was waiting; run the cdp call that turns its domain on again`, null, "tab_detached");
 }
 
 export function rawSessionOf(state: State, key: string): string | null {
@@ -54,6 +178,8 @@ export function forgetSession(state: State, sessionId: string | null): void {
     if (held === sessionId) {
       raw.sessions.delete(key);
       raw.reset.set(key, "replaced");
+      dropOwned(raw, key);
+      failWaiters(raw, key, detachedError(key));
     }
   }
 }
@@ -61,8 +187,13 @@ export function forgetSession(state: State, sessionId: string | null): void {
 export function forgetTarget(state: State, targetId: string | null): void {
   const raw = RAW.get(state);
   if (raw === undefined || !targetId) return;
+  const held = raw.sessions.has(targetId) || raw.logs.has(targetId);
   raw.sessions.delete(targetId);
   raw.reset.delete(targetId);
+  if (!held) return;
+  dropOwned(raw, targetId);
+  failWaiters(raw, targetId, new BrowseError("The tab cdp wait was waiting on closed", null, "tab_gone"));
+  raw.logs.delete(targetId);
 }
 
 const ENVELOPE_GONE = ["Session with given id not found", "no attached session has that sessionId"];
@@ -108,6 +239,9 @@ export async function sessionFor(state: State, key: string): Promise<[string | n
     }
     raw.browser = state.browser;
     raw.sessions = new Map();
+    raw.owners = new Map();
+    raw.children = new Map();
+    for (const held of raw.logs.keys()) failWaiters(raw, held, new ConnectionLost());
   }
   if (raw.sessions.has(key)) {
     const session = raw.sessions.get(key) ?? null;
@@ -115,7 +249,9 @@ export async function sessionFor(state: State, key: string): Promise<[string | n
   }
   const session = await attach(state, key);
   raw.sessions.set(key, session);
+  logOf(raw, key);
   if (!session) return [null, "shared"];
+  raw.owners.set(session, key);
   const reason = raw.reset.get(key);
   raw.reset.delete(key);
   if (reason === undefined) return [session, "attached"];
@@ -137,4 +273,175 @@ export async function send(state: State, key: string, method: string, params: un
   forgetSession(state, session);
   [session, status] = await sessionFor(state, key);
   return [await call(state, method, params, session, timeout), status];
+}
+
+export function ownerOf(state: State, sessionId: string): string | null {
+  const raw = RAW.get(state);
+  if (raw === undefined || raw.browser !== state.browser) return null;
+  return raw.owners.get(sessionId) ?? null;
+}
+
+export async function sendToSession(state: State, sessionId: string, method: string, params: unknown, timeout: number): Promise<CdpResult> {
+  const raw = of(state);
+  const key = ownerOf(state, sessionId);
+  if (key === null) throw unknownSession(sessionId);
+  try {
+    return await call(state, method, params, sessionId, timeout);
+  } catch (error) {
+    if (error instanceof CdpError && sessionGone(error)) {
+      if (raw.sessions.get(key) === sessionId) forgetSession(state, sessionId);
+      else dropChild(raw, key, sessionId);
+    }
+    throw error;
+  }
+}
+
+export function unknownSession(sessionId: string): BrowseError {
+  return new BrowseError(
+    `cdp --session ${sessionId} isn't a DevTools session cdp attached: give the sessionId of a cdp session or of a child it attached ` +
+      "(Target.attachedToTarget after Target.setAutoAttach, or Target.attachToTarget), as `cdp session` lists them",
+    null,
+    "not_found",
+  );
+}
+
+export function eventMatcher(pattern: string | null | undefined): (method: string) => boolean {
+  if (pattern === null || pattern === undefined || pattern === "" || pattern === "*") return () => true;
+  if (!EVENT_PATTERN.test(pattern)) {
+    throw new BrowseError(`${pattern} isn't an event pattern; give Domain.event, Domain.* or Domain (commas between several)`, null, "usage");
+  }
+  const tests = pattern.split(",").map((one): ((method: string) => boolean) => {
+    if (!one.includes(".") && !one.includes("*")) return (method) => method.startsWith(`${one}.`);
+    if (!one.includes("*")) return (method) => method === one;
+    const source = one.split("*").map((part) => part.replace(/[.]/gu, "\\.")).join(".*");
+    const shape = new RegExp(`^${source}$`, "u");
+    return (method) => shape.test(method);
+  });
+  return (method) => tests.some((check) => check(method));
+}
+
+function plain(event: RawEvent): Record<string, unknown> {
+  return { seq: event.seq, method: event.method, sessionId: event.sessionId, params: event.params };
+}
+
+export function readEvents(state: State, key: string, query: EventQuery = {}): Record<string, unknown> {
+  const raw = RAW.get(state);
+  const matches = eventMatcher(query.match);
+  const sessionId = query.sessionId ?? null;
+  const since = query.since ?? null;
+  const limit = Math.max(1, Math.min(EVENT_LIMIT, query.limit ?? READ_LIMIT));
+  const log = raw?.logs.get(key);
+  const held = raw !== undefined && raw.browser === state.browser ? (raw.sessions.get(key) ?? null) : null;
+  if (log === undefined) return { target: key, sessionId: held, events: [], matched: 0, dropped: 0, buffered: 0, next: 0 };
+  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && (since === null || event.seq > since) && matches(event.method);
+  const matched = log.events.filter(wanted);
+  const shown = matched.slice(-limit).map(plain);
+  const dropped = log.dropped;
+  if (query.clear === true && matched.length > 0) {
+    log.events = log.events.filter((event) => !wanted(event));
+    log.chars = log.events.reduce((sum, event) => sum + event.chars, 0);
+  }
+  if (query.clear === true && sessionId === null && since === null && (query.match ?? "") === "") log.dropped = 0;
+  return { target: key, sessionId: held, events: shown, matched: matched.length, dropped, buffered: log.events.length, next: log.seq };
+}
+
+export function waitForEvent(state: State, key: string, pattern: string, options: WaitOptions = {}): Promise<Record<string, unknown>> {
+  const matches = eventMatcher(pattern);
+  const raw = of(state);
+  const sessionId = options.sessionId ?? null;
+  const since = options.since ?? null;
+  const signal = options.signal === undefined ? currentSignal() : options.signal;
+  const held = raw.browser === state.browser && raw.sessions.has(key);
+  if (!held) {
+    const where = key === BROWSER ? "--target browser" : "that tab";
+    return Promise.reject(
+      new BrowseError(`cdp wait has no DevTools session on ${where} to listen on yet: turn the domain on first, like \`ardia browse cdp Page.enable\``, null, "no_data"),
+    );
+  }
+  if (sessionId !== null && sessionId !== raw.sessions.get(key) && raw.owners.get(sessionId) !== key) return Promise.reject(unknownSession(sessionId));
+  const log = logOf(raw, key);
+  const wanted = (event: RawEvent) => (sessionId === null || event.sessionId === sessionId) && matches(event.method);
+  if (since !== null) {
+    const early = log.events.find((event) => event.seq > since && wanted(event));
+    if (early !== undefined) return Promise.resolve(plain(early));
+  }
+  const timeout = options.timeout ?? 10;
+  const lost = state.browser?.link?.whenLost() ?? null;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stopTimer = () => {};
+    let stopListening = () => {};
+    const finish = (error: Error | null, event: RawEvent | null) => {
+      if (settled) return;
+      settled = true;
+      log.waiters.delete(waiter);
+      stopTimer();
+      stopListening();
+      if (error !== null) reject(error);
+      else resolve(plain(event as RawEvent));
+    };
+    const waiter: Waiter = { matches: wanted, resolve: (event) => finish(null, event), reject: (error) => finish(error, null) };
+    log.waiters.add(waiter);
+    const ms = timerMs(timeout);
+    if (ms !== null) stopTimer = later(ms, () => finish(new BrowseError(`No ${pattern} event came in ${timeout}s`, null, "timeout"), null));
+    if (signal !== null) {
+      if (signal.aborted) {
+        finish(new Cancelled(), null);
+        return;
+      }
+      const stop = () => finish(new Cancelled(), null);
+      signal.addEventListener("abort", stop, { once: true });
+      stopListening = () => signal.removeEventListener("abort", stop);
+    }
+    lost?.then(() => finish(new ConnectionLost(), null));
+  });
+}
+
+export function sessionInfo(state: State, key: string): Record<string, unknown> {
+  const raw = RAW.get(state);
+  const current = raw !== undefined && raw.browser === state.browser;
+  const attached = current && raw.sessions.has(key);
+  const sessionId = attached ? (raw.sessions.get(key) ?? null) : null;
+  const log = raw?.logs.get(key);
+  const children = current ? [...(raw.children.get(key)?.values() ?? [])].map((child) => ({ ...child })) : [];
+  return {
+    target: key,
+    attached,
+    shared: attached && sessionId === null,
+    sessionId,
+    children,
+    buffered: log?.events.length ?? 0,
+    dropped: log?.dropped ?? 0,
+    next: log?.seq ?? 0,
+    waiting: log?.waiters.size ?? 0,
+  };
+}
+
+export async function resetSession(state: State, key: string): Promise<Record<string, unknown>> {
+  const raw = RAW.get(state);
+  if (raw === undefined) return { target: key, detached: false, sessionId: null, cleared: 0 };
+  const current = raw.browser === state.browser;
+  const sessionId = current ? (raw.sessions.get(key) ?? null) : null;
+  raw.sessions.delete(key);
+  raw.reset.delete(key);
+  dropOwned(raw, key);
+  failWaiters(raw, key, new BrowseError("cdp reset ended this cdp wait", null, "reset"));
+  const log = raw.logs.get(key);
+  const cleared = log?.events.length ?? 0;
+  if (log !== undefined) {
+    log.events = [];
+    log.chars = 0;
+    log.dropped = 0;
+  }
+  let detached = false;
+  const browser = state.browser;
+  if (sessionId !== null && current && browser !== null && browser.alive) {
+    try {
+      await browser.send("Target.detachFromTarget", { sessionId }, { timeout: DETACH_TIMEOUT, signal: null });
+      detached = true;
+    } catch (error) {
+      if (!(error instanceof CdpError) && !(error instanceof Gated) && !(error instanceof BrowseError)) throw error;
+    }
+  }
+  return { target: key, detached, sessionId, cleared };
 }

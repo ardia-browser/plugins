@@ -1,4 +1,4 @@
-import { CDP_FLAGS, cdpTarget } from "../commands/cdp.ts";
+import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
 import { parse } from "../commands/parse.ts";
 import type { State } from "../state/state.ts";
@@ -70,8 +70,10 @@ export function laneOf(name: string, words: readonly string[], state: State): La
   if (EXCLUSIVE.has(name)) return { kind: "exclusive" };
   if (name === "click" && words.some((word) => word === "--new-tab" || word.startsWith("--new-tab="))) return { kind: "exclusive" };
   if (name === "cdp") {
-    const target = parsedOrNull(() => cdpTarget(parse(words, CDP_FLAGS)[0]));
-    if (target === null) return parsedOrNull(() => parse(words, CDP_FLAGS)) === null ? { kind: "exclusive" } : primaryLane(state);
+    const parsed = parsedOrNull(() => parseCdp(words));
+    if (parsed === null) return { kind: "exclusive" };
+    const target = parsedOrNull(() => cdpTarget(parsed.options));
+    if (target === null) return parsed.options["session"] === undefined ? primaryLane(state) : { kind: "exclusive" };
     if (target === BROWSER_TARGET) return { kind: "exclusive" };
     return explicitLane(state, target);
   }

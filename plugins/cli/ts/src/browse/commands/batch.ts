@@ -53,7 +53,7 @@ const LAUNCH_HINTS: Readonly<Record<string, string>> = {
   "--download-path": "pass the path to `ardia browse download <sel> <path>` instead",
   "--headers": "run `ardia browse set headers <json>` instead",
 };
-const COMMAND_OWNS: Readonly<Record<string, readonly string[]>> = { diff: ["--full"], screenshot: ["--annotate", "--full"], stream: ["--port"] };
+const COMMAND_OWNS: Readonly<Record<string, readonly string[]>> = { cdp: ["--session"], diff: ["--full"], screenshot: ["--annotate", "--full"], stream: ["--port"] };
 const COMMAND_LAUNCH_NAMES: Readonly<Record<string, readonly string[]>> = { wait: ["--state"], "fill-otp": ["--profile"], open: ["--profile"], tab: ["--profile"] };
 const WAIT_VALUE_FLAGS = new Set(["--regex", "--flags", "--text", "-t", "--fn", "-f", "--url", "-u", "--load", "-l", "--state"]);
 const LINE_OPTIONS: Readonly<Record<string, string>> = {
@@ -288,7 +288,7 @@ export const VALUE_FLAGS_TAKEN: ReadonlySet<string> = new Set([
   "--fields", "--file", "--filter", "--fixture", "--flags", "--fn", "--format", "--from", "--headers", "--idle", "--index", "--init-script", "--item", "--kind", "--label", "--limit",
   "--links", "--llms", "--load", "--match", "--max-chars", "--method", "--name", "--nth", "--origin", "--out", "--output", "--param", "--params",
   "--password", "--password-selector", "--patch", "--path", "--payload", "--port", "--position", "--prefix", "--profile", "--property", "--regex", "--region", "--resource-type", "--role",
-  "--save", "--scale", "--scope", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--site", "--state", "--status", "--step",   "--submit-selector", "--tags", "--target", "--text", "--threshold", "--timeout", "--to", "--trace", "--type", "--url", "--username",
+  "--save", "--scale", "--scope", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--session", "--since", "--site", "--state", "--status", "--step",   "--submit-selector", "--tags", "--target", "--text", "--threshold", "--timeout", "--to", "--trace", "--type", "--url", "--username",
   "--username-selector", "--wait-until", "--where", "--with-screenshot", "--within",
 ]);
 export const SHORT_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {

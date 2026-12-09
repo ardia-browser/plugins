@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { libcLoaded, processBasicInfo } from "../../libc.ts";
 import { formatG } from "../../pylib/format.ts";
-import { Browser } from "../cdp/browser.ts";
+import { Browser, EVENTS } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { envelopeGone } from "../cdp/raw.ts";
 import { BrowseError, CdpError, ConnectionLost } from "../daemon-errors.ts";
@@ -106,6 +106,8 @@ export class ClaimSet {
     return [...this.held].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
   }
 }
+
+const PAGE_EVENTS: ReadonlySet<string> = new Set(EVENTS);
 
 function isPageInfo(info: Json): boolean {
   return info["type"] === "page" && PAGE_SCHEMES.some((scheme) => String(info["url"] ?? "").startsWith(scheme));
@@ -651,7 +653,11 @@ export class State extends Refs implements temptabs.TempTabState {
     const params = record(raw);
     if (typeof sessionId === "string" && sessionId) {
       const page = this.sessions.get(sessionId);
-      if (page === undefined) return;
+      if (page === undefined) {
+        for (const listener of [...this.listeners]) listener(null, method, params, sessionId);
+        return;
+      }
+      if (!PAGE_EVENTS.has(method)) return;
       if (page.oopifs.has(sessionId)) {
         page.onChildEvent(sessionId, method, params);
         return;
@@ -692,7 +698,7 @@ export class State extends Refs implements temptabs.TempTabState {
       if (owner !== undefined) owner.endSession(session);
       else rememberEnded(this.endedSessions, session);
     }
-    for (const listener of [...this.listeners]) listener(null, method, params);
+    for (const listener of [...this.listeners]) listener(null, method, params, null);
   }
 
   onPageEvent(page: Page, method: string, params: Json, session: string | null = null): void {

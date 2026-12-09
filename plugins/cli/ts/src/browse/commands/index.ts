@@ -131,7 +131,7 @@ export function unknownCommand(name: string): Usage {
 const HELP_WORDS = new Set(["--help", "-h"]);
 export const TAKES_SUBCOMMAND: ReadonlySet<string> = new Set([
   "network", "tab", "window", "storage", "cookies", "state", "set", "dialog", "diff", "record", "stream", "trace", "profiler", "react", "plugin",
-  "session", "notes", "flow", "auth", "perf", "logpoint", "keyboard", "mouse", "get", "is", "snapshot", "clipboard",
+  "session", "notes", "flow", "auth", "perf", "logpoint", "keyboard", "mouse", "get", "is", "snapshot", "clipboard", "cdp",
 ]);
 
 export function asksHelp(name: string, argv: readonly string[]): boolean {
