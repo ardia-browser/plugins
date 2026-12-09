@@ -2313,7 +2313,8 @@ Ardia).
    `LOCAL_PEERCRED` on macOS and `SO_PEERCRED` on Linux; its path may be 103 bytes on macOS and 107 on Linux.
    Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
    in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
-   profile and `ArdiaControl.json` stay in the folder above. The CLI tries the socket in `ardia-gpui` and then the one
+   profile and `ArdiaControl.json` stay in the folder above when it took over the old app's profile there (a fresh
+   install keeps them in `ardia-gpui/Chromium`, which `ardia browse` doesn't read yet). The CLI tries the socket in `ardia-gpui` and then the one
    beside the control file, for an Ardia that still binds it there, always both, starting with the first that holds
    anything, and passes over one nothing accepts on (a crashed app's leftover), a regular file or a symlink (without
    connecting through it) to the next. A refusal from an Ardia it reached ends the search. When none answers, the line

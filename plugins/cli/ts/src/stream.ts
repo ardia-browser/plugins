@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
 import { turnedAway } from "./connection.ts";
@@ -221,12 +222,29 @@ export class StreamConnection {
           reject(new Unreachable(`${NOT_REACHABLE} (Ardia didn't answer ${method} in ${formatG(timeout)} s)`, true));
         }, timeout * 1000);
       }
-      this.socket.write(line, (error) => {
-        if (error === undefined || error === null) return;
+      this.send(line, (error) => {
         if (!this.pending.delete(ident)) return;
         finish();
         reject(new Unreachable(`${NOT_REACHABLE} (the connection broke (${strerror(errnoOf(error))}))`, true));
       });
+    });
+  }
+
+  private send(line: Buffer, failed: (error: Error) => void): void {
+    let rest = line;
+    const fd = this.greeting ? socketFd(this.socket) : undefined;
+    if (fd !== undefined) {
+      try {
+        rest = rest.subarray(writeSync(fd, rest));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EPIPE" || code === "ECONNRESET") return;
+        if (code !== "EAGAIN" && code !== "EWOULDBLOCK") return failed(error as Error);
+      }
+      if (rest.length === 0) return;
+    }
+    this.socket.write(rest, (error) => {
+      if (error !== undefined && error !== null) failed(error);
     });
   }
 
