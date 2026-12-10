@@ -29,7 +29,27 @@ const KNOWN_CONTRIBUTES = new Set([
   "styles",
   "themes",
   "programs",
+  "siteSwitches",
+  "pageBar",
 ]);
+const KNOWN_SITE_SWITCH = new Set(["key", "title", "icon"]);
+const KNOWN_PAGE_BAR = new Set(["look", "when", "buttons"]);
+const KNOWN_PAGE_BAR_WHEN = new Set(["siteSwitch"]);
+const PAGE_BAR_BUTTONS = new Set([
+  "|",
+  "siteControls",
+  "address",
+  "copyLink",
+  "console",
+  "network",
+  "inspect",
+  "extensions",
+  "split",
+]);
+const SWITCH_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
+const SYMBOL_NAME = /^[a-z0-9](?:[a-z0-9.]{0,62}[a-z0-9])?$/u;
+const MAX_SITE_SWITCHES = 4;
+const MAX_PAGE_BAR_BUTTONS = 16;
 const KNOWN_PROGRAM = new Set(["name", "path", "claim", "example", "afterUpdate"]);
 const KNOWN_CAPS = new Set([
   "process",
@@ -85,6 +105,75 @@ const CONTRIBUTION_LIMITS: ReadonlyArray<readonly [string, number, boolean]> = [
 ];
 
 const DETAIL_CAPS = new Set(["process", "fs", "net", "scripts"]);
+
+function siteSwitchKeys(value: Value, problems: string[]): string[] {
+  if (!isList(value) || value.length > MAX_SITE_SWITCHES) {
+    problems.push(`contributes.siteSwitches must be a list of at most ${MAX_SITE_SWITCHES}`);
+    return [];
+  }
+  const keys: string[] = [];
+  value.forEach((entry, index) => {
+    const at = `contributes.siteSwitches[${index}]`;
+    if (!isDict(entry)) {
+      problems.push("contributes.siteSwitches must hold objects");
+      return;
+    }
+    const before = problems.length;
+    unknownKeys(entry, KNOWN_SITE_SWITCH, at, problems);
+    const key = entry.get("key");
+    const title = entry.get("title");
+    const icon = entry.get("icon");
+    if (typeof key !== "string" || !SWITCH_KEY.test(key)) {
+      problems.push(`${at}.key must be 1 to 64 letters, digits, dashes or underscores`);
+    } else if (keys.includes(key)) {
+      problems.push(`${at}.key ${key} is already used`);
+    }
+    if (!cleanText(title, 64) || !title) {
+      problems.push(`${at}.title must be 1 to 64 bytes`);
+    }
+    if (typeof icon !== "string" || !SYMBOL_NAME.test(icon) || icon.includes("..")) {
+      problems.push(`${at}.icon must be a symbol name like hammer or wrench.and.screwdriver`);
+    }
+    if (problems.length === before && typeof key === "string") keys.push(key);
+  });
+  return keys;
+}
+
+function checkPageBar(value: Value, switches: readonly string[], problems: string[]): void {
+  const at = "contributes.pageBar";
+  if (!isDict(value)) {
+    problems.push(`${at} must be an object`);
+    return;
+  }
+  unknownKeys(value, KNOWN_PAGE_BAR, at, problems);
+  const look = value.get("look");
+  if (look !== undefined && look !== "stripes") {
+    problems.push(`${at}.look must be stripes`);
+  }
+  const when = value.get("when");
+  let siteSwitch: Value | undefined;
+  if (isDict(when)) {
+    unknownKeys(when, KNOWN_PAGE_BAR_WHEN, `${at}.when`, problems);
+    siteSwitch = when.get("siteSwitch");
+  }
+  if (typeof siteSwitch !== "string" || !switches.includes(siteSwitch)) {
+    problems.push(`${at}.when.siteSwitch must name one of this plugin's siteSwitches`);
+  }
+  const buttons = value.get("buttons");
+  if (!isList(buttons) || buttons.length === 0 || buttons.length > MAX_PAGE_BAR_BUTTONS) {
+    problems.push(`${at}.buttons must be a list of 1 to ${MAX_PAGE_BAR_BUTTONS} buttons`);
+    return;
+  }
+  buttons.forEach((button, index) => {
+    if (typeof button !== "string" || !PAGE_BAR_BUTTONS.has(button)) {
+      problems.push(
+        `${at}.buttons[${index}] must be |, siteControls, address, copyLink, console, network, inspect, extensions or split`,
+      );
+    } else if (button !== "|" && buttons.slice(0, index).includes(button)) {
+      problems.push(`${at}.buttons[${index}] repeats ${button}`);
+    }
+  });
+}
 
 function hasControl(text: string): boolean {
   return UNSAFE_TEXT.test(text);
@@ -236,6 +325,11 @@ export function v3Problems(doc: JsonObject): string[] {
         }
         if (countsAsEntry && list.length > 0) hasContribution = true;
       }
+      const siteSwitches = contributes.get("siteSwitches");
+      const switchKeys = siteSwitches === undefined ? [] : siteSwitchKeys(siteSwitches, problems);
+      if (switchKeys.length > 0) hasContribution = true;
+      const pageBar = contributes.get("pageBar");
+      if (pageBar !== undefined) checkPageBar(pageBar, switchKeys, problems);
       const programs = contributes.get("programs");
       if (programs !== undefined) {
         if (!isList(programs) || programs.length > LIMITS.programs) {

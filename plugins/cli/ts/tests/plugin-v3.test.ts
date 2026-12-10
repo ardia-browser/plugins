@@ -25,6 +25,60 @@ describe("manifest v3 validation", () => {
     expect(manifestProblems({ data_dir: DATA }, doc)).toEqual([]);
   });
 
+  test("accepts site switches and a page bar as the plugin's only contribution", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "developer-mode",
+        name: "Developer Mode",
+        contributes: {
+          siteSwitches: [{ key: "on", title: "Developer Mode", icon: "hammer" }],
+          pageBar: {
+            look: "stripes",
+            when: { siteSwitch: "on" },
+            buttons: ["siteControls", "address", "copyLink", "|", "console", "network", "inspect", "|", "extensions", "split"],
+          },
+        },
+      }),
+    );
+    expect(manifestProblems({ data_dir: DATA }, doc)).toEqual([]);
+  });
+
+  test("says what to fix in broken site switches and page bars", () => {
+    const doc = parse(
+      JSON.stringify({
+        manifest: 3,
+        id: "developer-mode",
+        name: "Developer Mode",
+        contributes: {
+          siteSwitches: [
+            { key: "on", title: "On", icon: "hammer" },
+            { key: "on", title: "", icon: "Not An Icon", extra: 1 },
+          ],
+          pageBar: {
+            look: "glass",
+            when: { siteSwitch: "missing", localAddresses: "x" },
+            buttons: ["console", "bogus", "|", "|", "console"],
+          },
+        },
+      }),
+    );
+    const problems = manifestProblems({ data_dir: DATA }, doc);
+    for (const expected of [
+      "contributes.siteSwitches[1].extra isn't a key of contributes.siteSwitches[1]",
+      "contributes.siteSwitches[1].key on is already used",
+      "contributes.siteSwitches[1].title must be 1 to 64 bytes",
+      "contributes.siteSwitches[1].icon must be a symbol name like hammer or wrench.and.screwdriver",
+      "contributes.pageBar.look must be stripes",
+      "contributes.pageBar.when.localAddresses isn't a key of contributes.pageBar.when",
+      "contributes.pageBar.when.siteSwitch must name one of this plugin's siteSwitches",
+      "contributes.pageBar.buttons[1] must be |, siteControls, address, copyLink, console, network, inspect, extensions or split",
+      "contributes.pageBar.buttons[4] repeats console",
+    ]) {
+      expect(problems).toContain(expected);
+    }
+  });
+
   test("rejects missing capabilities.programs when contributes.programs is declared", () => {
     const doc = parse(
       JSON.stringify({
