@@ -5,7 +5,8 @@
 # stamped with one build id; a launcher that doesn't compile stops the build. --bun-only (or ARDIA_BUN_ONLY=1)
 # makes <out> the Bun executable itself with no launcher and no ardia-core.
 #
-#   plugins/cli/ts/scripts/build.sh [--version <version>] [--target bun-darwin-arm64|bun-darwin-x64] [--out <file>]
+#   plugins/cli/ts/scripts/build.sh [--version <version>] [--target bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline]
+#                                   [--out <file>]
 #                                   [--node-headers <dir>] [--bun-only]
 #
 # The version defaults to $ARDIA_CLI_VERSION, else 0.0.0.dev0; the target to the host's; the output to
@@ -37,8 +38,8 @@ done
 printf '%s\n' "$version" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}((-[a-z]{1,16}\.[0-9]{1,4})|(\.dev0))?$' \
   || { echo "build.sh: bad version: $version" >&2; exit 64; }
 case $target in
-  ''|bun-darwin-arm64|bun-darwin-x64) ;;
-  *) echo "build.sh: the target is bun-darwin-arm64 or bun-darwin-x64, got $target" >&2; exit 64 ;;
+  ''|bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline) ;;
+  *) echo "build.sh: the target is bun-darwin-arm64, bun-darwin-x64 or bun-linux-x64-baseline, got $target" >&2; exit 64 ;;
 esac
 bun=$(command -v bun 2>/dev/null || true)
 [ -n "$bun" ] || bun=$HOME/.bun/bin/bun
@@ -58,6 +59,7 @@ warnings="-std=c11 -Wall -Wextra -Werror"
 case $(uname -s) in
   Darwin)
     case $target in
+      bun-linux-*) echo "build.sh: $target builds on Linux" >&2; exit 64 ;;
       bun-darwin-x64) arch=x86_64 ;;
       bun-darwin-arm64) arch=arm64 ;;
       *) arch=$(uname -m) ;;
@@ -68,7 +70,10 @@ case $(uname -s) in
     thin_link=""
     thin_libs="" ;;
   Linux)
-    [ -z "$target" ] || { echo "build.sh: on Linux the target is the host's" >&2; exit 64; }
+    case $target in
+      ''|bun-linux-x64-baseline) ;;
+      *) echo "build.sh: on Linux the target is the host's or bun-linux-x64-baseline" >&2; exit 64 ;;
+    esac
     compiler=cc
     platform="-D_GNU_SOURCE -pthread"
     link="-shared -fPIC -Wl,--build-id=none"

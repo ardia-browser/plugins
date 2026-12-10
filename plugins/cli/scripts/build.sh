@@ -62,7 +62,9 @@ case $platform in
     esbuild_sha512=n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==
     ;;
   linux-x64)
-    bun_target=
+    # Bun's default linux-x64 runtime needs AVX2: on x86-64 CPUs without it (Celeron and Pentium Silver,
+    # Atom, pre-2013 Intel), where Ardia itself runs, ardia-core stops with SIGILL. The baseline runtime doesn't.
+    bun_target=bun-linux-x64-baseline
     esbuild_platform=linux-x64
     esbuild_sha256=9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6
     esbuild_sha512=4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==
