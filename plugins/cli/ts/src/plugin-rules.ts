@@ -251,7 +251,8 @@ export function manifestProblems(args: Args, manifest: JsonObject): string[] {
   const written = files.findSchema(where, SCHEMA).document;
   const schema = written ?? pluginSchema(where);
   const stated = manifestCeiling(written ?? schema);
-  const ceiling = stated > MANIFEST_V3 ? stated : MANIFEST_V3;
+  const declared = manifest.get("manifest");
+  const ceiling = typeof declared === "bigint" && declared >= MANIFEST_V3 && stated < MANIFEST_V3 ? MANIFEST_V3 : stated;
   const [doc, early] = currentManifest(manifest, ceiling);
   if (doc === undefined) return early;
   if (doc.get("manifest") === 3n) return [...new Set([...early, ...v3Problems(doc)])];
