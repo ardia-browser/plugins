@@ -113,3 +113,34 @@ describe("manifest v3 validation", () => {
     expect(problems).toContain("a plugin needs main, a dock, a slot or a contribution");
   });
 });
+
+describe("a plugin.schema.json an older Ardia left behind", () => {
+  const STALE_SCHEMA = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    if: { properties: { manifest: { const: 2 } }, required: ["manifest"] },
+    then: { properties: { manifest: { const: 2, description: "The manifest's version" } } },
+    else: { properties: { manifest: { type: "integer", minimum: 0, maximum: 1, description: "Version 1 manifests still load; Ardia reads them as version 2" } } },
+  };
+
+  function staleData(where: "config" | "config-schema"): string {
+    const data = fs.mkdtempSync(path.join(DATA, `stale-${where}-`));
+    fs.mkdirSync(path.join(data, where), { recursive: true });
+    fs.writeFileSync(path.join(data, where, "plugin.schema.json"), JSON.stringify(STALE_SCHEMA));
+    return data;
+  }
+
+  for (const where of ["config", "config-schema"] as const) {
+    test(`Command Line's manifest 3 still checks clean with a manifest 2 schema in ${where}/`, () => {
+      const doc = parse(fs.readFileSync(CLI_MANIFEST, "utf8"));
+      const problems = manifestProblems({ data_dir: staleData(where) }, doc);
+      expect(problems.filter((problem) => problem.includes("needs a newer Ardia"))).toEqual([]);
+      expect(problems).toEqual([]);
+    });
+
+    test(`a manifest 4 plugin is still refused with a manifest 2 schema in ${where}/`, () => {
+      const doc = parse(JSON.stringify({ manifest: 4, id: "later", name: "Later", main: "dist/main.js" }));
+      expect(manifestProblems({ data_dir: staleData(where) }, doc)).toEqual(["manifest 4 needs a newer Ardia (this one reads up to 3)"]);
+    });
+  }
+});
