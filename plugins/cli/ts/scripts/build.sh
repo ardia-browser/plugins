@@ -71,7 +71,8 @@ case $(uname -s) in
     thin_libs="" ;;
   Linux)
     case $target in
-      ''|bun-linux-x64-baseline) ;;
+      '') ;;
+      bun-linux-x64-baseline) [ "$(uname -m)" = x86_64 ] || { echo "build.sh: $target builds on x86_64" >&2; exit 64; } ;;
       *) echo "build.sh: on Linux the target is the host's or bun-linux-x64-baseline" >&2; exit 64 ;;
     esac
     compiler=cc
