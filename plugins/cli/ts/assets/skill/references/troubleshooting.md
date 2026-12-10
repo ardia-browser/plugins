@@ -151,6 +151,7 @@ next line is `remedy: <command>` (`--json`: `remedy`): run it. Other codes are t
 | `frame_gone` | the frame the session acts in went away | `ardia browse frame main` |
 | `keychain_refused` | the macOS Keychain refused the change; the profile was kept |  |
 | `navigation_failed` | the page didn't load; the message says why |  |
+| `no_frame` | the tab isn't drawing frames (its window is covered, minimized or on another desktop), so Ardia couldn't copy its page; bring Ardia's window on screen |  |
 | `no_match` | nothing matches the selector or name | `ardia browse snapshot -i` |
 | `no_session_tab` | the session has no tab yet: open one or pick the user's | `ardia browse tab active` |
 | `no_tab` | that tab isn't there | `ardia browse tab list` |
