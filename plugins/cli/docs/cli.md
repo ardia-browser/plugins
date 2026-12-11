@@ -1616,10 +1616,10 @@ ardia-browser/ardia #5922 (first in v0.2.50-nightly.3) the engine's token policy
 change downloads or permissions for every profile, private ones included. They fail with exit 1,
 `code: "policy_refused"` and `data.reason` `on the browser target`, and the message says Ardia blocks the method on
 purpose, that updating Ardia won't allow it, and `Instead:` what to do (`NOT_YET` in `ts/src/browse/daemon-errors.ts`:
-for `download`, `read --links … --list` and `read --http --raw` for a public file, otherwise ask the user to download
-it; for `wait --download`, ask the user to download the file; for `set permission`, ask the user to allow it when the
-site asks). The reasons `with browserContextId` and `on a token connection` read the same way
-(`ON_PURPOSE_REASONS`). An Ardia from 0.2.49 until #5922 allows these commands, and one older than 0.2.49 refuses
+for `download`, `read --links … --list` prints a link's full URL and `read --http --raw` fetches a public text or JSON
+file (a binary body fails with `binary_body`), otherwise ask the user to download it; for `wait --download`, ask the
+user to download the file; for `set permission`, ask the user to allow it when the site asks). The reasons
+`with browserContextId` and `on a token connection` read the same way (`ON_PURPOSE_REASONS`). An Ardia from 0.2.49 until #5922 allows these commands, and one older than 0.2.49 refuses
 them with no reason and the update message above.
 
 | Command | Needs |
