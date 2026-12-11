@@ -1,10 +1,10 @@
-import { pyLen } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { INTERACTIVE, type Node } from "./tree.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export function renderedLen(text: string): number {
-  return pyLen(neutralize(redact(stripLoneSurrogates(text))));
+  return codePointCount(neutralize(redact(stripLoneSurrogates(text))));
 }
 
 export type Tier = 1 | 2 | 3;

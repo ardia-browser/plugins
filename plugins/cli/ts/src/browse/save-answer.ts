@@ -1,12 +1,12 @@
 import { type JsonObject, type Value } from "../json.ts";
-import { loads } from "../pyjson.ts";
-import { pyStrip } from "../pylib/str.ts";
 import type { Secrets } from "../redact.ts";
 import type { Call } from "../telemetry.ts";
 import { cleanMetrics, exitOf, outputChars, textOf } from "./answer.ts";
 import { PythonCrash } from "./errors.ts";
 import { AS_TEXT, BodyDamaged, content, isJsonText, save, savedBody, savedBodyLine, savedLine, savedSummary, savesAsCsv, writeFailure } from "./outfile.ts";
 import type { Printer } from "./output.ts";
+import { loadJson } from "../util/json-decode.ts";
+import { trimSpace } from "../util/space.ts";
 
 type Outcome = { status: number | bigint; crash?: PythonCrash | undefined };
 
@@ -44,7 +44,7 @@ function saveBody(path: string, body: Uint8Array, out: string, printer: Printer,
   call.metrics.set("read_binary_saved", true);
   let data: JsonObject = new Map();
   try {
-    const payload = loads(out);
+    const payload = loadJson(out);
     const given = payload instanceof Map ? payload.get("data") : undefined;
     if (given instanceof Map) data = given;
   } catch {}
@@ -86,7 +86,7 @@ export function saveAnswer(answer: JsonObject, secrets: Secrets, printer: Printe
   if (body !== null) return saveBody(path, body, out, printer, call, exit);
   let payload: Value;
   try {
-    payload = loads(out);
+    payload = loadJson(out);
   } catch {
     printer.out(out);
     return { status: exit };
@@ -100,7 +100,7 @@ export function saveAnswer(answer: JsonObject, secrets: Secrets, printer: Printe
   const data: JsonObject = given instanceof Map ? given : new Map();
   const [text, summary] = content(command, data, path);
   if (savesAsCsv(command, data, path)) call.metrics.set("saved_as_csv", true);
-  if (!pyStrip(text)) {
+  if (!trimSpace(text)) {
     printer.err(`✗ ${command} returned nothing to save, so ${path} wasn't written\n`);
     return { status: 1 };
   }

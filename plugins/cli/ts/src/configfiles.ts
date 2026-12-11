@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { installedDataDir } from "./control.ts";
 import { envSet, expandUser, home, join, LINUX, purePath } from "./paths.ts";
-import { utf8 } from "./pystr.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 export const MAX_FILE = 1024 * 1024;
 

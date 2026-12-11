@@ -1,8 +1,8 @@
 import { flag } from "../metrics.ts";
-import { isSpace, strip } from "../../py.ts";
-import { decimalValue } from "../../pylib/unicode.ts";
 import { Usage } from "../daemon-errors.ts";
 import { closest } from "../suggest.ts";
+import { trimSpace } from "../../util/space.ts";
+import { decimalValue } from "../../util/unicode.ts";
 
 export type Kind = "bool" | "value" | "multi";
 export type Flags = Readonly<Record<string, Kind>>;
@@ -130,7 +130,7 @@ export function need(positionals: readonly string[], count: number, usage: strin
 }
 
 export function normalizeUrl(given: string): string {
-  const url = strip(given, isSpace);
+  const url = trimSpace(given);
   const match = SCHEME.exec(url);
   if (match && KNOWN_SCHEMES.includes((match[1] as string).toLowerCase())) return url;
   if (LOOPBACK.test(digitsAsZero(url))) return `http://${url}`;

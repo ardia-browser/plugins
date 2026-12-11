@@ -1,8 +1,9 @@
-import { equalsFalse, equalsTrue, pyStr, truthy } from "../../pylib/plain.ts";
-import { headPoints, joinedWords, pyLen, pyRstrip, pyStrip } from "../../pylib/str.ts";
 import { maskedUrl } from "../changes/urls.ts";
 import { flag } from "../metrics.ts";
 import { FRAME_HANDLE, FRAME_SRC, type Node } from "./tree.ts";
+import { equalsFalse, equalsTrue, plainStr, truthy } from "../../util/plain-values.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { joinedWords, trimSpace, trimSpaceEnd } from "../../util/space.ts";
 
 export const SHOWN_NAME = 100;
 export const DISABLED_RUN: Readonly<Record<string, number>> = { option: 6, link: 6, menuitem: 6, treeitem: 6, button: 12, radio: 12, checkbox: 12, switch: 12, tab: 12 };
@@ -15,7 +16,6 @@ export const NEAR_CHARS = 60;
 export const FRAME_SRC_SHOWN = 80;
 const CHECKABLE = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
 
-export const pyStripped = pyStrip;
 export const squashed = joinedWords;
 const head = headPoints;
 
@@ -25,8 +25,8 @@ export function attrs(node: Node, urls: boolean, listing = false): string[] {
   const props = node.props;
   if (props.size === 0 && !node.ref && !(urls && node.url)) return NO_ATTRS;
   const out: string[] = [];
-  if (truthy(props.get("inputType"))) out.push(`type=${pyStr(props.get("inputType"))}`);
-  if (node.role === "heading" && props.get("level") !== undefined && props.get("level") !== null) out.push(`level=${pyStr(props.get("level"))}`);
+  if (truthy(props.get("inputType"))) out.push(`type=${plainStr(props.get("inputType"))}`);
+  if (node.role === "heading" && props.get("level") !== undefined && props.get("level") !== null) out.push(`level=${plainStr(props.get("level"))}`);
   if (props.has("checked") && CHECKABLE.has(node.role)) {
     const checked = props.get("checked");
     out.push(`checked=${checked === "mixed" ? "mixed" : equalsTrue(checked) || checked === "true" ? "true" : "false"}`);
@@ -55,7 +55,7 @@ export function frameSrc(src: string): string {
   const masked = maskedUrl(src);
   const origin = BRACKETED_ORIGIN.exec(masked)?.[0] ?? "";
   const flat = origin + masked.slice(origin.length).replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
-  return pyLen(flat) <= FRAME_SRC_SHOWN ? flat : `${head(flat, FRAME_SRC_SHOWN - 1)}…`;
+  return codePointCount(flat) <= FRAME_SRC_SHOWN ? flat : `${head(flat, FRAME_SRC_SHOWN - 1)}…`;
 }
 
 export function quoted(text: string): string {
@@ -64,9 +64,9 @@ export function quoted(text: string): string {
 }
 
 export function shownName(name: string): string {
-  if (name.length <= SHOWN_NAME || pyLen(name) <= SHOWN_NAME) return name;
+  if (name.length <= SHOWN_NAME || codePointCount(name) <= SHOWN_NAME) return name;
   flag("names_clipped", true);
-  return `${pyRstrip(head(name, SHOWN_NAME - 1))}…`;
+  return `${trimSpaceEnd(head(name, SHOWN_NAME - 1))}…`;
 }
 
 export function line(node: Node, depth: number, urls: boolean, near?: string | null, note?: string | null, listing = false): string {
@@ -94,7 +94,7 @@ function* nearCandidates(root: Node, skip: Node, budget: { left: number }): Gene
 }
 
 export function nearbyLabel(node: Node, parents: ReadonlyMap<Node, Node>, repeated: ReadonlySet<string> = new Set()): string | null {
-  const own = pyStripped(node.name);
+  const own = trimSpace(node.name);
   let current = node;
   for (let level = 0; level < NEAR_LEVELS; level += 1) {
     const parent = parents.get(current);
@@ -102,14 +102,14 @@ export function nearbyLabel(node: Node, parents: ReadonlyMap<Node, Node>, repeat
     let best: [number, string] | undefined;
     for (const candidate of nearCandidates(parent, node, { left: NEAR_SCAN })) {
       const text = squashed(candidate.name);
-      if (!text || text === own || pyLen(text) < 2 || repeated.has(text)) continue;
+      if (!text || text === own || codePointCount(text) < 2 || repeated.has(text)) continue;
       const rank = NEAR_ROLES[candidate.role] as number;
       if (best === undefined || rank < best[0]) best = [rank, text];
       if (rank === 0) break;
     }
     if (best !== undefined) {
       const text = best[1];
-      return pyLen(text) <= NEAR_CHARS ? text : `${pyRstrip(head(text, NEAR_CHARS - 1))}…`;
+      return codePointCount(text) <= NEAR_CHARS ? text : `${trimSpaceEnd(head(text, NEAR_CHARS - 1))}…`;
     }
     current = parent;
   }
@@ -118,11 +118,11 @@ export function nearbyLabel(node: Node, parents: ReadonlyMap<Node, Node>, repeat
 
 export function labelsForRepeats(nodes: readonly Node[], rows: readonly Row[]): Map<Node, string> {
   const seen = new Map<string, number>();
-  const keyOf = (node: Node) => JSON.stringify([node.role, pyStripped(node.name)]);
+  const keyOf = (node: Node) => JSON.stringify([node.role, trimSpace(node.name)]);
   for (const [, node] of rows) seen.set(keyOf(node), (seen.get(keyOf(node)) ?? 0) + 1);
   const wanted = new Set<Node>();
   for (const [, node] of rows) {
-    if (!UNLABELED_ROLES.has(node.role) && (!pyStripped(node.name) || (seen.get(keyOf(node)) as number) > 1)) wanted.add(node);
+    if (!UNLABELED_ROLES.has(node.role) && (!trimSpace(node.name) || (seen.get(keyOf(node)) as number) > 1)) wanted.add(node);
   }
   if (wanted.size === 0) return new Map();
   const repeated = new Set<string>();
@@ -179,7 +179,7 @@ function disabled(node: Node): boolean {
 
 function spanLabel(node: Node): string {
   const text = squashed(node.name || node.value);
-  return pyLen(text) <= 40 ? text : `${head(text, 39)}…`;
+  return codePointCount(text) <= 40 ? text : `${head(text, 39)}…`;
 }
 
 function runSpan(nodes: readonly Node[]): string {
@@ -274,8 +274,8 @@ export function renderRows(nodes: readonly Node[], options: RenderOptions = {}, 
     const known = kept.get(node);
     if (known !== undefined) return known;
     let keep: boolean;
-    if (node.role === "StaticText") keep = Boolean(pyStripped(node.name));
-    else keep = Boolean(node.ref) || Boolean(pyStripped(node.name)) || node.children.some(keepCompact);
+    if (node.role === "StaticText") keep = Boolean(trimSpace(node.name));
+    else keep = Boolean(node.ref) || Boolean(trimSpace(node.name)) || node.children.some(keepCompact);
     kept.set(node, keep);
     return keep;
   };
@@ -284,9 +284,9 @@ export function renderRows(nodes: readonly Node[], options: RenderOptions = {}, 
       for (const child of node.children) emit(child, level, parentName);
       return;
     }
-    if (node.role === "StaticText" && parentName && pyStripped(node.name) === pyStripped(parentName)) return;
+    if (node.role === "StaticText" && parentName && trimSpace(node.name) === trimSpace(parentName)) return;
     if (compact && !keepCompact(node)) return;
-    if (node.role === "StaticText" && !pyStripped(node.name)) return;
+    if (node.role === "StaticText" && !trimSpace(node.name)) return;
     if (depth !== null && level > depth) return;
     const note = notes.get(node) ?? null;
     rows.push({ text: line(node, level, urls, null, note, true), node, level, note });

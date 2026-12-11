@@ -6,9 +6,9 @@ import { flock } from "../libc.ts";
 import { daemonTools, defaultSocket, Stopped } from "./daemon.ts";
 import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
-import { spawnErrorText } from "../pyerr.ts";
 import { systemdQuote } from "../hooks/agent.ts";
 import { checkLinuxHelper, cuaHome, driverEnv, linuxHome, Refused, runTool, type Speaker } from "./driver.ts";
+import { spawnErrorText } from "../util/os-errors.ts";
 
 export type RouteName = "desktop" | "agent-display";
 export type RouteKind = "x11" | "wlroots" | "gnome_helper" | "wayland" | "agent_display";

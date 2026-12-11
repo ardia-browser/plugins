@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { dumps, parseText, type Value } from "../../src/json.ts";
-import { PyException } from "../../src/pylib/str.ts";
 import { IdnaFailure } from "../../src/urlmatch/idna.ts";
 import { NotAnAddress } from "../../src/urlmatch/ip.ts";
 import { PatternError } from "../../src/urlmatch/urlmatch.ts";
 import { ScriptError } from "../../src/scripts/userscript.ts";
 import { FUNCTIONS } from "./functions.ts";
+import { TypedError } from "../../src/util/exceptions.ts";
 
 export function toValue(value: unknown): Value {
   if (value === null || value === undefined) return null;
@@ -29,7 +29,7 @@ function failure(error: unknown): Value {
   if (error instanceof ScriptError) return new Map([["error", `ScriptError: ${error.message}`]]);
   if (error instanceof IdnaFailure) return new Map([["error", "UnicodeError"]]);
   if (error instanceof NotAnAddress) return new Map([["error", "AddressValueError"]]);
-  if (error instanceof PyException) return new Map([["error", error.type.startsWith("Unicode") ? "UnicodeError" : `${error.type}: ${error.message}`]]);
+  if (error instanceof TypedError) return new Map([["error", error.type.startsWith("Unicode") ? "UnicodeError" : `${error.type}: ${error.message}`]]);
   if (error instanceof Error) return new Map([["error", `TS:${error.name}: ${error.message}`]]);
   return new Map([["error", `TS:${String(error)}`]]);
 }

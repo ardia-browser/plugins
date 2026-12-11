@@ -4,10 +4,10 @@ import { COMMANDS, OVERVIEW } from "../../src/browse/help-text.ts";
 import { renderAt as renderRootHelp } from "../../src/help.ts";
 import { TAGGED_CODES } from "../../src/browse/remedies.ts";
 import { SKILL_FILES } from "../../src/skill-files.ts";
-import { codePointCount } from "../../src/pystr.ts";
 import type { Body, Comparable } from "./compare.ts";
 import type { Py } from "./pyjson.ts";
 import { stripEnvelopeRemedies } from "../remedy-strip.ts";
+import { codePointCount } from "../../src/util/codepoints.ts";
 
 const FROZEN = join(import.meta.dir, "fixtures", "frozen");
 const TS_ONLY_METRICS = ["remedy_shown", "did_you_mean"];

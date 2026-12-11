@@ -2,8 +2,8 @@ import { osCrash } from "./crash.ts";
 import { constants } from "node:os";
 import type { Served } from "./argparse-cli.ts";
 import { exceptionLine, inert, jsonSafe, reportCrash, stdoutFlushFailed, toStderr, writeAll, writeAsPythonBuffers } from "./printable.ts";
-import { utf8 } from "./pystr.ts";
 import { Call, finish } from "./telemetry.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 const BROKEN_PIPE = new Set(["EPIPE", "ESHUTDOWN"].map((name) => (constants.errno as Record<string, number>)[name]));
 

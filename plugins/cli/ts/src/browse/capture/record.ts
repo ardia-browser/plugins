@@ -1,6 +1,4 @@
 import { type GroupChild, spawnGroup } from "../../proc/group.ts";
-import { codePoints } from "../../pystr.ts";
-import { pyStrip } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, sleep } from "../cdp/cancel.ts";
 import { navigate } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
@@ -13,6 +11,8 @@ import type { Page } from "../state/page.ts";
 import { Screencast } from "./screencast.ts";
 import { activate, captureOf, releaseClaim } from "./store.ts";
 import { recordInteractions } from "../commands/record.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { trimSpace } from "../../util/space.ts";
 
 export const FRAME_RATE = 25;
 export const ENCODER_WAIT = 60;
@@ -168,7 +168,7 @@ export async function closeEncoder(encoder: Encoder): Promise<void> {
   }
   if ((await encoder.group.closed) !== 0) {
     const said = codePoints(Buffer.concat(encoder.stderr).toString("utf8")).slice(-STDERR_TAIL).join("");
-    throw new BrowseError(`ffmpeg failed: ${pyStrip(said)}`);
+    throw new BrowseError(`ffmpeg failed: ${trimSpace(said)}`);
   }
 }
 

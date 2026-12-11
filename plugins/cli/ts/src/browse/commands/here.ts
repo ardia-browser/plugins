@@ -1,4 +1,3 @@
-import { pyLen } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
@@ -10,6 +9,7 @@ import { parse } from "./parse.ts";
 import { cmdRead } from "./read-page.ts";
 import { cmdSnapshot } from "./snapshot.ts";
 import { cmdTab } from "./tabs.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export const HERE_USAGE = "Usage: ardia browse here [--read] [--all]";
 
@@ -20,7 +20,7 @@ export async function cmdHere(ctx: Ctx, argv: string[]): Promise<Result> {
   flag("here", true);
   const reading = Boolean(options["read"]);
   if (reading) flag("here_read", true);
-  const reserve = reading || !tab.text ? 0 : pyLen(`${neutralize(redact(stripLoneSurrogates(tab.text)))}\n`);
+  const reserve = reading || !tab.text ? 0 : codePointCount(`${neutralize(redact(stripLoneSurrogates(tab.text)))}\n`);
   const subOptions = reserve > 0 ? { ...ctx.options, snapshot_reserve: reserve } : ctx.options;
   const sub = new Ctx(ctx.state, subOptions, ctx.cwd, ctx.env, ctx.stdin, reading ? "read" : "snapshot");
   const body = reading ? await cmdRead(sub, []) : await cmdSnapshot(sub, ["-i", ...(options["all"] ? ["--all"] : [])]);

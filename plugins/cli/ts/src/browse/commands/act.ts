@@ -3,9 +3,6 @@ import fs from "node:fs";
 import { opaqueSlot } from "../opaque.ts";
 import os from "node:os";
 import path from "node:path";
-import { formatG, groupThousands } from "../../pylib/format.ts";
-import { joinedWords, pyFloat, pyLen } from "../../pylib/str.ts";
-import { shlexQuote } from "../../pylib/shlex.ts";
 import { click, hover, mouseClickAt, type Position, tap, TOUCH_OFF } from "../act/pointer.ts";
 import { drag, listAfter, listBefore } from "../act/drag.ts";
 import { uploadFiles } from "../act/upload.ts";
@@ -37,6 +34,10 @@ import { hooks, register } from "./index.ts";
 import { leadingSelector, need, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
 import { resolveWithin, WITHIN_FLAG } from "./find-act.ts";
 import { tracksBorrowedNav } from "./borrowed.ts";
+import { formatG, groupThousands, parseFloatText } from "../../util/numbers.ts";
+import { joinedWords } from "../../util/space.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { quoteShellWord } from "../../util/shell-words.ts";
 
 export const APPEAR_WAIT = 3.0;
 const CHECKS_PRESENCE = new Set(["is"]);
@@ -140,7 +141,7 @@ export function consentNote(ctx: Ctx, given: Result): Result {
 function finiteCoord(raw: string, label: string): number {
   let n: number;
   try {
-    n = pyFloat(raw);
+    n = parseFloatText(raw);
   } catch {
     throw new Usage(`${label} must be a finite number`);
   }
@@ -319,7 +320,7 @@ async function cmdFill(ctx: Ctx, argv: string[]): Promise<Result> {
     const best = uniqueMatch(text, found) ? text : (found[0] as Item).text;
     result = withText(
       result,
-      `${result.text}\n→ ${found.length} suggestion${found.length !== 1 ? "s" : ""} showing, none picked. ` + `To pick one: ardia browse select ${selector} ${shlexQuote(best)}`,
+      `${result.text}\n→ ${found.length} suggestion${found.length !== 1 ? "s" : ""} showing, none picked. ` + `To pick one: ardia browse select ${selector} ${quoteShellWord(best)}`,
       { suggestions: found.map((item) => item.text) },
     );
   }
@@ -681,7 +682,7 @@ async function cmdKeyboard(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, report] = await observe(
     ctx,
     page,
-    () => expectInput(page, frame, () => input.gesture("keyboard type", () => keyboard.typeText(text, humanize)), { keydown: pyLen(text) }, "The typing"),
+    () => expectInput(page, frame, () => input.gesture("keyboard type", () => keyboard.typeText(text, humanize)), { keydown: codePointCount(text) }, "The typing"),
     [null, frame],
   );
   return attach(new Result({ typed: true }), report);
@@ -802,7 +803,7 @@ async function cmdUpload(ctx: Ctx, argv: string[]): Promise<Result> {
 async function cmdScroll(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, { "--selector": "value", "--no-humanize": "bool" }, { "-s": "--selector" });
   const direction = args.length > 0 ? (args[0] as string) : "down";
-  const amount = args.length > 1 ? pyFloat(args[1] as string) : SCROLL_DEFAULT;
+  const amount = args.length > 1 ? parseFloatText(args[1] as string) : SCROLL_DEFAULT;
   let page = await ctx.state.page();
   let element: Element | null = null;
   if (options["selector"]) [page, element] = await resolve(ctx, options["selector"] as string);
@@ -856,8 +857,8 @@ async function cmdMouse(ctx: Ctx, argv: string[]): Promise<Result> {
   }
   if (action === "wheel") {
     need(args, 2, "mouse wheel <dy> [dx]");
-    const dy = pyFloat(args[1] as string);
-    const dx = args.length > 2 ? pyFloat(args[2] as string) : 0;
+    const dy = parseFloatText(args[1] as string);
+    const dx = args.length > 2 ? parseFloatText(args[2] as string) : 0;
     const [x, y] = mouse.position;
     const over = await overFrame(page, x, y);
     const wheel = { type: "mouseWheel", x: Math.trunc(x), y: Math.trunc(y), deltaX: dx, deltaY: dy };

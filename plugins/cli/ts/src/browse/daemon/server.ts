@@ -9,8 +9,6 @@ import { allowedFlags, commandName } from "../args.ts";
 import { cleanMetrics, outputChars } from "../answer.ts";
 import { AUTO_LOCK, AUTO_REGISTRY, EVICT_TOKEN, readRegistry, reservationHolds, withRegistry, writeRegistry } from "../session.ts";
 import { codeOf, uid } from "../../paths.ts";
-import { formatG, roundHalfEven } from "../../pylib/format.ts";
-import { PyException } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, Unreachable } from "../daemon-errors.ts";
 import { type Endpoint, EndpointError, resolve, resolveInstance } from "../endpoint.ts";
@@ -42,6 +40,8 @@ import { appCall, appTabMap, resetControlPool } from "../state/apptabs.ts";
 import { heldAppTabs, recentlyUsed, shouldScan, TabHolds } from "./holds.ts";
 import { Call, finishThin, reportException } from "../../telemetry.ts";
 import { buildStamp, cliVersion, isDevBuild } from "../../version.ts";
+import { formatG, roundHalfEven } from "../../util/numbers.ts";
+import { TypedError } from "../../util/exceptions.ts";
 
 let commandsReady: Promise<void> | null = null;
 function ensureCommands(): Promise<void> {
@@ -1214,7 +1214,7 @@ export class Daemon {
       }
       log.exception(`command ${name} crashed`, thrown);
       reportException(thrown, "browse_daemon", { dataRoot: this.config.dataRoot, testEndpoint: Boolean(this.config.ws || this.config.port) });
-      const type = thrown instanceof PyException ? thrown.type : thrown instanceof Error ? thrown.name : "Error";
+      const type = thrown instanceof TypedError ? thrown.type : thrown instanceof Error ? thrown.name : "Error";
       const said = thrown instanceof Error ? thrown.message : String(thrown);
       return render(options, null, new BrowseError(`${name} failed: ${type}: ${said}`), name);
     }

@@ -1,6 +1,7 @@
-import { headPoints, pyStrip } from "../../pylib/str.ts";
-import { get, isDict, pyStr, truthy } from "../../pylib/plain.ts";
 import { redact } from "../../redact.ts";
+import { headPoints } from "../../util/codepoints.ts";
+import { trimSpace } from "../../util/space.ts";
+import { isRecord, ownValue, plainStr, truthy } from "../../util/plain-values.ts";
 
 export const INTERACTIVE = new Set([
   "button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox", "option", "menuitem", "menuitemcheckbox", "menuitemradio",
@@ -50,9 +51,9 @@ export function ancestryOf(node: Node): number[] {
 
 export function axValue(item: unknown): string {
   if (!truthy(item)) return "";
-  const value = get(item, "value");
+  const value = ownValue(item, "value");
   if (value === null || value === undefined) return "";
-  return pyStr(value);
+  return plainStr(value);
 }
 
 export function clipped(text: string): string {
@@ -64,9 +65,9 @@ export function nodeProps(raw: AxNode): Props {
   const list = raw.properties;
   if (!truthy(list) || !Array.isArray(list)) return props;
   for (const prop of list) {
-    const name = get(prop, "name");
-    const holder = get(prop, "value");
-    props.set(name === undefined ? null : (name as string | null), truthy(holder) ? (get(holder, "value") ?? null) : null);
+    const name = ownValue(prop, "name");
+    const holder = ownValue(prop, "value");
+    props.set(name === undefined ? null : (name as string | null), truthy(holder) ? (ownValue(holder, "value") ?? null) : null);
   }
   return props;
 }
@@ -79,7 +80,7 @@ function backendOf(raw: AxNode): number | null {
 function valueField(raw: AxNode, role: string): Node {
   const props = nodeProps(raw);
   props.set("inputType", VALUE_FIELDS[role]);
-  return new Node("textbox", clipped(pyStrip(axValue(raw.name))), clipped(axValue(raw.value)), props, backendOf(raw));
+  return new Node("textbox", clipped(trimSpace(axValue(raw.name))), clipped(axValue(raw.value)), props, backendOf(raw));
 }
 
 export function buildTree(axNodes: readonly AxNode[], scopeBackend: number | null = null): Node[] {
@@ -109,7 +110,7 @@ export function buildTree(axNodes: readonly AxNode[], scopeBackend: number | nul
       }
     }
     if (truthy(raw.ignored) || SKIPPED.has(role)) return children;
-    const name = role !== "StaticText" ? pyStrip(axValue(raw.name)) : axValue(raw.name);
+    const name = role !== "StaticText" ? trimSpace(axValue(raw.name)) : axValue(raw.name);
     const props = nodeProps(raw);
     const shownRole = Object.hasOwn(ROLE_NAMES, role) ? (ROLE_NAMES[role] as string) : role;
     const node = new Node(shownRole, clipped(name), clipped(axValue(raw.value)), props, backendOf(raw), children);
@@ -163,5 +164,5 @@ export function walkInContext(nodes: readonly Node[], context: Context = []): [N
 }
 
 export function isAxList(value: unknown): value is AxNode[] {
-  return Array.isArray(value) && value.every(isDict);
+  return Array.isArray(value) && value.every(isRecord);
 }

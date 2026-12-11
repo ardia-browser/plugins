@@ -12,7 +12,7 @@ import { sameDocument } from "../../src/browse/read/readurl.ts";
 import { addSecret, clearSecrets } from "../../src/redact.ts";
 import { readHttp, readLocal } from "../../src/browse/read/pages.ts";
 import type { Value } from "../../src/json.ts";
-import { loads } from "../../src/pyjson.ts";
+import { loadJson } from "../../src/util/json-decode.ts";
 
 const ZIP = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0xd3, 0xb2, 0x76, 0x5d, 0xff, 0xfe, 0x80, 0x0a, 0x0d, 0x22, 0x5c]);
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
@@ -283,7 +283,7 @@ describe("a read with a failed page keeps its JSON payload (plugins#73)", () => 
     const answer = new Map<string, Value>([["exit", 1n], ["out", out], ["err", ""]]);
     codeJsonAnswer(answer, "read");
     expect(answer.get("out")).toBe(out);
-    const parsed = loads(answer.get("out") as string) as Map<string, Value>;
+    const parsed = loadJson(answer.get("out") as string) as Map<string, Value>;
     expect(parsed.get("success")).toBe(true);
   });
 

@@ -1,8 +1,8 @@
-import { pyLen } from "../../pylib/str.ts";
 import { Usage } from "../daemon-errors.ts";
 import { parentsOf } from "./budget.ts";
 import { quoted, shownName } from "./render.ts";
 import type { Line } from "./take.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export const CONTEXT_LINES = 3;
 export const MAX_MATCHES = 50;
@@ -96,15 +96,15 @@ export function fitFound(lines: readonly Line[], query: string, found: Found, ro
   for (let keep = found.matches.length; keep >= 0; keep -= 1) {
     const matches = found.matches.slice(0, keep);
     const trimmed: Found = { blocks: blocksOf(lines, matches), matches, more: found.more + found.matches.length - keep };
-    if (keep === 0 || pyLen(foundText(lines, query, trimmed)) <= room) return trimmed;
+    if (keep === 0 || codePointCount(foundText(lines, query, trimmed)) <= room) return trimmed;
   }
   return found;
 }
 
 export function foundWithin(lines: readonly Line[], query: string, found: Found, room: number | null): string {
   const text = foundText(lines, query, found);
-  if (room === null || pyLen(text) <= room) return text;
+  if (room === null || codePointCount(text) <= room) return text;
   const count = found.matches.length + found.more;
   const short = `snapshot find ${quoted(query)}: ${count === 0 ? "no" : count} match${count === 1 ? "" : "es"}`;
-  return pyLen(short) <= room ? short : "";
+  return codePointCount(short) <= room ? short : "";
 }

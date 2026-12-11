@@ -1,7 +1,7 @@
-import { codePoints } from "../../pystr.ts";
 import { literalOk } from "../flowurl.ts";
 import { type Action, candidateArgv, fingerprintArgv } from "./actions.ts";
 import { type Descriptor, fingerprintOf, intentOf, rankCandidates } from "./locators.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const MAX_EVENTS = 500;
 export const MAX_VALUE = 2000;

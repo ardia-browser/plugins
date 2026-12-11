@@ -1,8 +1,8 @@
 import type { JsonObject, Value } from "../json.ts";
-import { pyEqual } from "./pyvalue.ts";
 import { entriesFor, entryValue, isGeneration, recordId } from "./records.ts";
 import { EXTENSION, GENERATION, generationText, loads, type Outcome, STATUS_TIMEOUT_MS, Store } from "./store.ts";
 import { closeFd, listNames, openDir, readFile, StoreError, writeAtomic } from "./store-fs.ts";
+import { truthy, valuesEqual } from "../util/values.ts";
 
 export { StoreError };
 
@@ -16,7 +16,7 @@ export function consistent(store: Store, records: JsonObject[]): boolean {
   try {
     const manifest = loads(readFile(fd, "manifest.json"));
     const expected = records.flatMap((meta) => entriesFor(meta)).map(entryValue);
-    if (!(manifest instanceof Map) || !pyEqual(manifest.get("content_scripts") ?? null, expected)) return false;
+    if (!(manifest instanceof Map) || !valuesEqual(manifest.get("content_scripts") ?? null, expected)) return false;
     const jsFd = openDir(fd, "js", false);
     try {
       const names = listNames(jsFd).sort();
@@ -85,15 +85,6 @@ export async function waitStatus(store: Store, generation: bigint, alive: () => 
     if (performance.now() >= deadline) return ["timeout", null];
     await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS));
   }
-}
-
-export function truthy(value: Value | undefined): boolean {
-  if (value === undefined || value === null || value === false) return false;
-  if (typeof value === "bigint") return value !== 0n;
-  if (typeof value === "string" || Array.isArray(value)) return value.length > 0;
-  if (value instanceof Map) return value.size > 0;
-  if (value === true) return true;
-  return value.value !== 0;
 }
 
 export async function repairIfPresent(dataRoot: string, stopped: () => boolean): Promise<string | null> {

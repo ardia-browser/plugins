@@ -1,8 +1,8 @@
 import { isIP } from "node:net";
-import { formatG } from "../../pylib/format.ts";
 import { Cancelled, checkCancelled, currentSignal, later, untilCancelled } from "./cancel.ts";
 import { ATTACH_METHODS, checkMethod, ForbiddenCommand } from "./guard.ts";
-import { pyText, pyTruthy } from "./pyvalue.ts";
+import { formatG } from "../../util/numbers.ts";
+import { jsonStr, truthy } from "../../util/plain-values.ts";
 
 export type Message = Record<string, unknown>;
 export type Command = { method?: unknown; params?: unknown; sessionId?: unknown };
@@ -46,7 +46,7 @@ export class CommandTimeout extends CdpFailure {
     readonly timeout: number,
     readonly sent = true,
   ) {
-    super(`${pyText(method)} got no answer in ${formatG(timeout)}s`);
+    super(`${jsonStr(method)} got no answer in ${formatG(timeout)}s`);
   }
 }
 
@@ -61,8 +61,8 @@ export class CommandFailed extends CdpFailure {
     const fields = isObject(error) ? error : null;
     const code = fields === null ? 0 : Object.hasOwn(fields, "code") ? fields["code"] : 0;
     const said = fields === null ? null : fields["message"];
-    const detail = pyTruthy(said) ? said : "";
-    super(pyTruthy(detail) ? pyText(detail) : `${pyText(method)} failed`);
+    const detail = truthy(said) ? said : "";
+    super(truthy(detail) ? jsonStr(detail) : `${jsonStr(method)} failed`);
     this.code = code;
     this.detail = detail;
   }
@@ -522,7 +522,7 @@ export class CdpLink {
   }
 
   private dispatch(method: string, message: Message): void {
-    const params = pyTruthy(message["params"]) ? message["params"] : {};
+    const params = truthy(message["params"]) ? message["params"] : {};
     const session = message["sessionId"] ?? null;
     for (const callback of [...(this.handlers.get(method) ?? []), ...this.listeners]) {
       try {

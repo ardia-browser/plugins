@@ -1,9 +1,9 @@
-import { HTMLParser } from "../../pylib/htmlparser.ts";
-import { pyStrip } from "../../pylib/str.ts";
-import { urljoin, urlsplit, urlunsplit } from "../../pylib/urllib.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { type HopGuard, hopGuard, type Resolver } from "./netguard.ts";
 import { collapseSpaces, extractHtml, llmsCandidates, llmsHrefs, llmsLinks, MARKDOWN_TYPES, postProcess, sameDocument } from "./readurl.ts";
+import { HTMLParser } from "../../util/html.ts";
+import { trimSpace } from "../../util/space.ts";
+import { urljoin, urlsplit, urlunsplit } from "../../util/url.ts";
 
 export const ARD_PATH = "/.well-known/ard.json";
 export const MARKDOWN_ACCEPT = "text/markdown, text/x-markdown;q=0.95, text/plain;q=0.5, text/html;q=0.3";
@@ -23,7 +23,7 @@ export function rawText(html: string): string {
   let buffer: string[] = [];
   let skip = 0;
   const flush = () => {
-    const text = pyStrip(collapseSpaces(buffer.join("")));
+    const text = trimSpace(collapseSpaces(buffer.join("")));
     if (text) lines.push(text);
     buffer = [];
   };

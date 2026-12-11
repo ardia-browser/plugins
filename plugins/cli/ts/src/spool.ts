@@ -28,8 +28,8 @@ import {
   writePrivate,
 } from "./privatefs.ts";
 import type { Target } from "./telemetry.ts";
-import { isDecimal, utf8 } from "./pystr.ts";
 import { FLUSH_ARGUMENT } from "./flush-argument.ts";
+import { isDecimal, utf8 } from "./util/codepoints.ts";
 
 export const FOLDER = "Telemetry";
 export const SPOOL = "cli-queue.jsonl";

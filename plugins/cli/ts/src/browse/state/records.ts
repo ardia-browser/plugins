@@ -1,5 +1,5 @@
 import { floatRepr, quote } from "../../json.ts";
-import { codePoints } from "../../pystr.ts";
+import { codePointCount, codePoints } from "../../util/codepoints.ts";
 
 export const CONSOLE_LIMIT = 1000;
 export const ERROR_LIMIT = 500;
@@ -17,22 +17,18 @@ export function record(value: unknown): Json {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
 }
 
-export function pyLength(text: string): number {
-  return codePoints(text).length;
-}
-
 function sizeOf(value: unknown): number {
   if (value === null || value === undefined) return 4;
   if (typeof value === "boolean") return value ? 4 : 5;
-  if (typeof value === "string") return pyLength(quote(value, false));
+  if (typeof value === "string") return codePointCount(quote(value, false));
   if (typeof value === "number") return Number.isInteger(value) ? String(value).length : floatRepr(value).length;
   if (typeof value === "bigint") return String(value).length;
   if (Array.isArray(value)) return 2 + value.reduce((sum: number, item) => sum + sizeOf(item), 0) + Math.max(0, value.length - 1) * 2;
   if (typeof value === "object") {
     const entries = Object.entries(value as Json);
-    return 2 + entries.reduce((sum, [key, item]) => sum + pyLength(quote(key, false)) + 2 + sizeOf(item), 0) + Math.max(0, entries.length - 1) * 2;
+    return 2 + entries.reduce((sum, [key, item]) => sum + codePointCount(quote(key, false)) + 2 + sizeOf(item), 0) + Math.max(0, entries.length - 1) * 2;
   }
-  return pyLength(quote(String(value), false));
+  return codePointCount(quote(String(value), false));
 }
 
 export function recordSize(item: unknown): number {
@@ -54,7 +50,7 @@ export function clipHeaders(headers: unknown): Json {
   for (const [name, value] of Object.entries(record(headers))) {
     if (CREDENTIAL_HEADERS.has(name.trim().toLowerCase())) continue;
     const kept = clip(String(value), HEADER_VALUE_LIMIT) as string;
-    used += pyLength(name) + pyLength(kept);
+    used += codePointCount(name) + codePointCount(kept);
     if (used > HEADERS_LIMIT) {
       out["…"] = "more headers omitted";
       break;

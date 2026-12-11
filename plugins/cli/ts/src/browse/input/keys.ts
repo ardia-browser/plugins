@@ -1,7 +1,7 @@
-import { isSpace, strip } from "../../py.ts";
-import { pyLen } from "../../pylib/str.ts";
 import { Usage } from "../daemon-errors.ts";
 import { CHAR_TO_KEY_INFO } from "./human.ts";
+import { trimSpace } from "../../util/space.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export const RELEASE_TIMEOUT = 2.0;
 export const MODIFIER_BITS: Readonly<Record<string, number>> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
@@ -53,7 +53,7 @@ export const EDITING_SHORTCUTS: ReadonlyMap<string, string> = new Map([
 ]);
 
 export function humanizeDefault(env: Readonly<Record<string, string | undefined>>): boolean {
-  const on = (name: string) => !["", "0", "false", "no", "off"].includes(strip(env[name] ?? "", isSpace).toLowerCase());
+  const on = (name: string) => !["", "0", "false", "no", "off"].includes(trimSpace(env[name] ?? "").toLowerCase());
   return on("AGENT_BROWSER_HUMANIZE") && !on("AGENT_BROWSER_NO_HUMANIZE");
 }
 
@@ -67,7 +67,7 @@ export function parseKey(name: string): KeySpec {
     const [key, code, keycode] = MODIFIER_KEYS[modifier] as readonly [string, string, number];
     return [key, code, keycode, null];
   }
-  if (pyLen(name) === 1) {
+  if (codePointCount(name) === 1) {
     const [key, code, keycode] = CHAR_TO_KEY_INFO.get(name) ?? [name, "", 0];
     return [key, code, keycode, name];
   }

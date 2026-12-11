@@ -1,8 +1,5 @@
 import fs from "node:fs";
 import tls from "node:tls";
-import { groupThousands } from "../../pylib/format.ts";
-import { pyStrip } from "../../pylib/str.ts";
-import { urljoin, urlsplit } from "../../pylib/urllib.ts";
 import { Cancelled, currentSignal, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
@@ -12,6 +9,9 @@ import { type FastResult, type Fetcher, fastRead, type Probe } from "./fastpath.
 import { type HopGuard, UnsafeAddress, UrlCredentials } from "./netguard.ts";
 import { textFromBytes } from "./pdftext.ts";
 import { extractHtml, llmsCandidates, llmsHrefs, llmsLinks, MARKDOWN_TYPES, MAX_BODY, postProcess, sameDocument } from "./readurl.ts";
+import { groupThousands } from "../../util/numbers.ts";
+import { trimSpace } from "../../util/space.ts";
+import { urljoin, urlsplit } from "../../util/url.ts";
 
 export const ACCEPT = "text/markdown, text/plain;q=0.9, text/html;q=0.8, */*;q=0.5";
 export const USER_AGENT = "ardia-browse-read/1";
@@ -128,7 +128,7 @@ export class AutoPdf extends BrowseError {
 }
 
 function kindOf(headers: Headers): string {
-  return pyStrip((headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
+  return trimSpace((headers.get("content-type") ?? "").split(";")[0] as string).toLowerCase();
 }
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);

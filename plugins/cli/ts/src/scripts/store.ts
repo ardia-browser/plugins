@@ -1,16 +1,15 @@
 import fs from "node:fs";
 import { dumps, type JsonObject, parse, type Value } from "../json.ts";
 import { errnoOf, realpath, strerror } from "../paths.ts";
-import { compareText } from "../pylib/str.ts";
-import { utf8 } from "../pystr.ts";
 import type { Build } from "./build.ts";
 import { Interrupted } from "./output.ts";
-import { getOr, pyCompare, pyEqual, Uncomparable } from "./pyvalue.ts";
 import { entriesFor, entryValue, isGeneration, MAX_MANIFEST, manifestValue, metaValue, now, readIntText, recordId, validateManifest } from "./records.ts";
 import {
   closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, removeTree, renameIn, StoreError, stagingDir, swap, tokenHex, tryLock, writeAtomic, writeFile,
 } from "./store-fs.ts";
 import { fileName } from "./userscript.ts";
+import { compareText, utf8 } from "../util/codepoints.ts";
+import { compareValues, getOr, Uncomparable, valuesEqual } from "../util/values.ts";
 
 export { StoreError } from "./store-fs.ts";
 export { OsError } from "./store-fs.ts";
@@ -51,7 +50,7 @@ function readInt(dir: number | null, name: string): bigint {
 
 function byInstall(left: JsonObject, right: JsonObject): number {
   try {
-    return pyCompare(getOr(left, "installed_at", 0n), getOr(right, "installed_at", 0n)) || pyCompare(recordId(left), recordId(right));
+    return compareValues(getOr(left, "installed_at", 0n), getOr(right, "installed_at", 0n)) || compareValues(recordId(left), recordId(right));
   } catch (error) {
     if (error instanceof Uncomparable) throw new StoreError("an installed script's meta.json has an installed_at that isn't a number; reinstall it");
     throw error;
@@ -132,7 +131,7 @@ export class Store {
     } finally {
       closeFd(fd);
     }
-    return meta instanceof Map && pyEqual(meta.get("id"), name) ? meta : null;
+    return meta instanceof Map && valuesEqual(meta.get("id"), name) ? meta : null;
   }
 
   installed(): JsonObject[] {
@@ -151,7 +150,7 @@ export class Store {
 
   find(name: string): JsonObject | undefined {
     const scripts = this.installed();
-    return scripts.find((meta) => pyEqual(meta.get("name"), name)) ?? scripts.find((meta) => recordId(meta) === name);
+    return scripts.find((meta) => valuesEqual(meta.get("name"), name)) ?? scripts.find((meta) => recordId(meta) === name);
   }
 
   status(): JsonObject | null {

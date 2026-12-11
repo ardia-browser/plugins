@@ -1,8 +1,9 @@
-import { pyLen, pyRstrip, headPoints } from "../../pylib/str.ts";
 import { maskedUrl } from "../changes/urls.ts";
 import type { Page } from "../state/page.ts";
 import type { State } from "../state/state.ts";
 import { type Listed, quoted } from "./render.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { trimSpaceEnd } from "../../util/space.ts";
 
 export const DIFF_SCOPE = "interactive";
 export const DIFF_SCOPES: ReadonlySet<string> = new Set([DIFF_SCOPE, `${DIFF_SCOPE} fold`]);
@@ -121,7 +122,7 @@ export function changesOf(before: readonly Listed[], after: readonly Listed[]): 
 function shownTitle(title: string): string {
   const flat = title.replace(/\s+/gu, " ").trim();
   if (!flat) return "this page";
-  return quoted(pyLen(flat) <= SHOWN_TITLE ? flat : `${pyRstrip(headPoints(flat, SHOWN_TITLE - 1))}…`);
+  return quoted(codePointCount(flat) <= SHOWN_TITLE ? flat : `${trimSpaceEnd(headPoints(flat, SHOWN_TITLE - 1))}…`);
 }
 
 function ago(commands: number): string {
@@ -161,7 +162,7 @@ export function diffAgainst(before: ShownSnapshot, after: readonly Listed[], ful
   for (const [was, now] of changes.changed) lines.push(`~ ${plain(now)} (was: ${was.key})`);
   for (const entry of changes.removed) lines.push(`- ${plain(entry)}`);
   const text = lines.join("\n");
-  if (pyLen(text) >= pyLen(fullText)) return null;
+  if (codePointCount(text) >= codePointCount(fullText)) return null;
   return {
     text,
     data: {

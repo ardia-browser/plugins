@@ -1,8 +1,9 @@
 import { Float, type JsonObject, type Value } from "../json.ts";
-import { pyInt, pyStrip } from "../pylib/str.ts";
-import { isDigitCode } from "../pylib/unicode.ts";
 import { checkGlob, checkMatch, type ManifestEntry, manifestEntries, META_FIELDS, type Meta, metaId, metaWorld, newMeta, ScriptError } from "./userscript.ts";
 import { StoreError } from "./store-fs.ts";
+import { parseIntText } from "../util/numbers.ts";
+import { trimSpace } from "../util/space.ts";
+import { isDigitCode } from "../util/unicode.ts";
 
 export const EXTENSION_NAME = "Ardia Scripts";
 export const EXTENSION_DESCRIPTION = "Userscripts installed with the ardia command.";
@@ -122,9 +123,9 @@ export function validateManifest(entries: ManifestEntry[], jsFiles: Set<string>)
 }
 
 export function readIntText(data: Buffer | null): bigint {
-  const text = pyStrip(new TextDecoder("utf-8", { ignoreBOM: true }).decode(data ?? Buffer.alloc(0)));
+  const text = trimSpace(new TextDecoder("utf-8", { ignoreBOM: true }).decode(data ?? Buffer.alloc(0)));
   if (text === "" || ![...text].every((char) => isDigitCode(char.codePointAt(0) as number))) return 0n;
-  return pyInt(text);
+  return parseIntText(text);
 }
 
 export function isGeneration(value: Value | undefined): value is bigint {

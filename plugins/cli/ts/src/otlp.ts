@@ -1,9 +1,9 @@
 import { now, parseIso } from "./clock.ts";
 import { dumps, Float, type JsonObject, object, type Value } from "./json.ts";
-import { plain } from "./pystr.ts";
 import { systemInfo } from "./system-info.ts";
 import { BROWSE_ALIASES, BROWSE_KNOWN } from "./telemetry-tables.ts";
 import { cliVersion } from "./version.ts";
+import { plain } from "./util/codepoints.ts";
 
 const EVENTS_SCOPE = "ardia.analytics";
 const SERVICE_NAME = "ardia-cli";

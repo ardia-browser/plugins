@@ -1,6 +1,6 @@
 import { LIMITS, NAME, UNSAFE_TEXT, VERSION } from "./app-manifest/pluginChecks.ts";
 import type { JsonObject, Value } from "./json.ts";
-import { isDict, isList } from "./pyvalue.ts";
+import { isDict, isList } from "./util/values.ts";
 
 const ID_V3 = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const ENTRY_EXTS = new Set(["ts", "tsx", "js", "jsx", "mjs"]);

@@ -1,7 +1,8 @@
 import { dumps, Float, type JsonObject, quote, type Value } from "../../json.ts";
-import { isSpace, strip } from "../../py.ts";
-import { codePoints } from "../../pystr.ts";
-import { MAX_INT_DIGITS, PyException } from "../../pylib/str.ts";
+import { trimSpace } from "../../util/space.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { MAX_INT_DIGITS } from "../../util/numbers.ts";
+import { TypedError } from "../../util/exceptions.ts";
 
 export const MAX_STDIN_PARAMS = 1024 * 1024;
 export const MAX_PARAMS_DEPTH = 64;
@@ -126,7 +127,7 @@ class Scanner {
     }
     const digits = literal.startsWith("-") ? literal.length - 1 : literal.length;
     if (digits > MAX_INT_DIGITS && !this.strict) {
-      throw new PyException(
+      throw new TypedError(
         "ValueError",
         `Exceeds the limit (${MAX_INT_DIGITS} digits) for integer string conversion: value has ${digits} digits; use sys.set_int_max_str_digits() to increase the limit`,
       );
@@ -269,7 +270,7 @@ function checked(value: Value, what: string, depth: number): void {
 }
 
 export function strictJson(text: string, what: string, depth = 0): Value {
-  if (strip(text, isSpace) === "") {
+  if (trimSpace(text) === "") {
     throw new ParamsError(`${what} is empty; give a JSON object, like {}`);
   }
   const points = codePoints(text);
@@ -300,8 +301,8 @@ export function pyLoads(text: string): Value {
     if (rest !== points.length) scanner.fail("Extra data", rest);
     return parsed;
   } catch (error) {
-    if (error instanceof TooDeep) throw new PyException("RecursionError", "maximum recursion depth exceeded while decoding a JSON document");
-    if (error instanceof DecodeError) throw new PyException("JSONDecodeError", error.describe());
+    if (error instanceof TooDeep) throw new TypedError("RecursionError", "maximum recursion depth exceeded while decoding a JSON document");
+    if (error instanceof DecodeError) throw new TypedError("JSONDecodeError", error.describe());
     throw error;
   }
 }

@@ -1,6 +1,6 @@
-import { isSpace, strip } from "../py.ts";
-import { formatG } from "../pylib/format.ts";
-import { PyException } from "../pylib/str.ts";
+import { trimSpace } from "../util/space.ts";
+import { formatG } from "../util/numbers.ts";
+import { TypedError } from "../util/exceptions.ts";
 
 export const POLICY_REFUSAL = "isn't allowed for the ardia command";
 
@@ -82,8 +82,8 @@ export function refusalReason(text: string, method: string): string {
   const refusal = text.indexOf(POLICY_REFUSAL);
   const said = refusal < 0 ? text : text.slice(0, refusal);
   if (!said.includes(method)) return "";
-  if (method === "") throw new PyException("ValueError", "empty separator");
-  return strip(said.slice(said.lastIndexOf(method) + method.length), isSpace);
+  if (method === "") throw new TypedError("ValueError", "empty separator");
+  return trimSpace(said.slice(said.lastIndexOf(method) + method.length));
 }
 
 const DOWNLOAD_INSTEAD =

@@ -1,8 +1,4 @@
-import { formatG } from "../../pylib/format.ts";
-import { pyLen } from "../../pylib/str.ts";
-import { reprStr } from "../../py.ts";
 import { redact } from "../../redact.ts";
-import { hostnameOf, urlsplit } from "../../pylib/urllib.ts";
 import { type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -24,6 +20,9 @@ import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./b
 import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
 import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
+import { formatG } from "../../util/numbers.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 const DROPPED_CONNECTION = /ERR_(EMPTY_RESPONSE|CONNECTION_(RESET|CLOSED|REFUSED|TIMED_OUT)|TIMED_OUT|HTTP2_PROTOCOL_ERROR|SSL_PROTOCOL_ERROR|QUIC_PROTOCOL_ERROR)/u;
 const FAILED_HOSTS_KEPT = 50;
@@ -726,7 +725,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       if (options["with_snapshot"]) {
         flag("open_with_snapshot", true);
         if (here !== null && (state.current !== here || !state.targetInfos.has(here))) throw new BrowseError("The tab you picked closed before it could be snapshotted", { targetId: here }, "tab_gone");
-        const reserve = pyLen(`${neutralize(redact(stripLoneSurrogates(text)))}\n\n`);
+        const reserve = codePointCount(`${neutralize(redact(stripLoneSurrogates(text)))}\n\n`);
         const snapCtx = new Ctx(state, { ...ctx.options, snapshot_reserve: reserve }, ctx.cwd, ctx.env, ctx.stdin, ctx.command);
         const { cmdSnapshot } = await import("./snapshot.ts");
         snap = await cmdSnapshot(snapCtx, ["-i", "--fold"]);
@@ -737,7 +736,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       if (read !== null) {
         if (read.readDelta !== null) {
           const beforeRead = snap?.text ? `${text}\n\n${snap.text}\n\n` : `${text}\n\n`;
-          const beforeReadLen = pyLen(neutralize(redact(stripLoneSurrogates(beforeRead))));
+          const beforeReadLen = codePointCount(neutralize(redact(stripLoneSurrogates(beforeRead))));
           const rawCap = read.readDelta.cap;
           let delta = read.readDelta;
           if (rawCap > 0 && !ctx.options["json"] && !ctx.options["out_only"]) {

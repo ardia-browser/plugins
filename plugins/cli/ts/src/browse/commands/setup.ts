@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { PyException, reprText } from "../../pylib/str.ts";
 import { shield } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, Gated } from "../daemon-errors.ts";
 import { REACT_HOOK } from "../js/index.ts";
@@ -10,6 +9,8 @@ import type { State } from "../state/state.ts";
 import type { Ctx } from "./ctx.ts";
 import { startConsole } from "../capture/console.ts";
 import { addInitScript } from "./pagejs.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { reprText } from "../../util/repr.ts";
 
 export const INSTANT_MOTION_RATE = 1000;
 
@@ -233,12 +234,12 @@ const PY_ERRORS: Readonly<Record<string, [string, number]>> = {
 
 export const MAX_INIT_SCRIPT = 4 * 1024 * 1024;
 
-function osError(error: unknown, file: string): PyException {
+function osError(error: unknown, file: string): TypedError {
   const code = String((error as { code?: unknown }).code ?? "");
   const [type, errno] = PY_ERRORS[code] ?? ["OSError", Number((error as { errno?: unknown }).errno ?? 5)];
   const why = (error as Error).message.replace(/^[A-Z]+: /u, "").split(",")[0] ?? "error";
   const said = code === "ENOENT" ? "No such file or directory" : code === "EACCES" || code === "EPERM" ? "Permission denied" : code === "EISDIR" ? "Is a directory" : why;
-  return new PyException(type, `[Errno ${Math.abs(errno)}] ${said}: ${reprText(file)}`);
+  return new TypedError(type, `[Errno ${Math.abs(errno)}] ${said}: ${reprText(file)}`);
 }
 
 export function decodeScript(bytes: Uint8Array, file: string): string {
@@ -246,7 +247,7 @@ export function decodeScript(bytes: Uint8Array, file: string): string {
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    throw new PyException("UnicodeDecodeError", `'utf-8' codec can't decode the file ${reprText(file)}: invalid UTF-8`);
+    throw new TypedError("UnicodeDecodeError", `'utf-8' codec can't decode the file ${reprText(file)}: invalid UTF-8`);
   }
   return text.replace(/\r\n?/gu, "\n");
 }
@@ -281,7 +282,7 @@ export async function readScript(file: string): Promise<string> {
   }
   try {
     const info = await handle.stat();
-    if (info.isDirectory()) throw new PyException("IsADirectoryError", `[Errno 21] Is a directory: ${reprText(file)}`);
+    if (info.isDirectory()) throw new TypedError("IsADirectoryError", `[Errno 21] Is a directory: ${reprText(file)}`);
     if (!info.isFile()) throw new BrowseError(`--init-script ${file} isn't a regular file (a pipe, socket or device can't be read as a script)`, null, "bad_init_script");
     return await readCapped(handle, file);
   } finally {

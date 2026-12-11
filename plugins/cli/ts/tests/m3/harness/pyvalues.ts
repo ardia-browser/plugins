@@ -1,5 +1,5 @@
 import { Float, type Value } from "../../../src/json.ts";
-import { loads } from "../../../src/pyjson.ts";
+import { loadJson } from "../../../src/util/json-decode.ts";
 
 export class PyFloat {
   constructor(readonly value: number) {}
@@ -23,7 +23,7 @@ function plain(value: Value): Json {
 }
 
 export function pyLoads(text: string): Json {
-  return plain(loads(text));
+  return plain(loadJson(text));
 }
 
 export function isRecord(value: unknown): value is JsonRecord {

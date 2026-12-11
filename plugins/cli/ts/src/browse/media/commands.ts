@@ -3,8 +3,6 @@ import path from "node:path";
 import { Float, floatRepr } from "../../json.ts";
 import { errnoOf, strerror } from "../../paths.ts";
 import { pythonOsError } from "../../printable.ts";
-import { pyFloatOrUndefined, reprText } from "../../pylib/str.ts";
-import { roundHalfEven } from "../../pylib/format.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
 import { need, parse, SELECTOR_ALIAS, SELECTOR_FLAG } from "../commands/parse.ts";
@@ -12,7 +10,6 @@ import { resolve } from "../commands/shared.ts";
 import { BrowseError, CdpError, Gated, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { pyError, pyFloat } from "../pyerror.ts";
 import { type Element, type Page, quiet } from "../state/page.ts";
 import { type Json, record } from "../state/records.ts";
 import { captureOf, rememberShotBytes } from "../capture/store.ts";
@@ -25,6 +22,9 @@ import { refNumber } from "../state/refs.ts";
 import { defaultPath } from "./paths.ts";
 import { type Comparison, comparePngs, decodePng, encodePng } from "./png.ts";
 import { clipScale, type CoordinateFrame, frameLines, frameOf, imageSize, type Mark, markOf, marksText, parseRegion, parseScale, type Region } from "./marks.ts";
+import { roundHalfEven, tryParseFloat } from "../../util/numbers.ts";
+import { reprText } from "../../util/repr.ts";
+import { namedError, rawFloat } from "../errors.ts";
 
 export const mediaPairing: { withSnapshot: ((ctx: Ctx, file: string | null) => Promise<Result>) | null } = { withSnapshot: null };
 
@@ -35,7 +35,7 @@ type Viewport = Json;
 function osError(error: unknown, file: string): unknown {
   const errno = errnoOf(error);
   if (!errno) return error;
-  return pyError(pythonOsError(errno), `[Errno ${errno}] ${strerror(errno)}: ${reprText(file)}`);
+  return namedError(pythonOsError(errno), `[Errno ${errno}] ${strerror(errno)}: ${reprText(file)}`);
 }
 
 export function writeBytes(file: string, data: Uint8Array): void {
@@ -55,8 +55,8 @@ export function makeParents(file: string): void {
 }
 
 function pyFloatArg(text: string): number {
-  const value = pyFloatOrUndefined(text);
-  if (value === undefined) throw pyError("ValueError", `could not convert string to float: ${reprText(text)}`);
+  const value = tryParseFloat(text);
+  if (value === undefined) throw namedError("ValueError", `could not convert string to float: ${reprText(text)}`);
   return value;
 }
 
@@ -370,8 +370,8 @@ export async function cmdScreenshot(ctx: Ctx, argv: string[]): Promise<Result> {
     await page.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: element.backendId }, { session: page.sessionFor(element.frame) });
     const [box, [ox, oy], vp] = await Promise.all([rect(page, element), frameOffset(page, element.frame), viewportOf(page)]);
     clip = {
-      x: pyFloat(num(box["x"]) + ox + num(vp["scrollX"])),
-      y: pyFloat(num(box["y"]) + oy + num(vp["scrollY"])),
+      x: rawFloat(num(box["x"]) + ox + num(vp["scrollX"])),
+      y: rawFloat(num(box["y"]) + oy + num(vp["scrollY"])),
       width: Math.max(1, num(box["width"])),
       height: Math.max(1, num(box["height"])),
       scale: 1,
@@ -505,7 +505,7 @@ async function framedScreenshot(ctx: Ctx, want: Framed): Promise<Result> {
     else area = want.region ?? { x: 0, y: 0, width: layout.viewport.width, height: layout.viewport.height };
   }
   const scaleForClip = clipScale(want.scale, layout.dpr);
-  let clip: Clip = { x: pyFloat(area.x + layout.scrollX), y: pyFloat(area.y + layout.scrollY), width: area.width, height: area.height, scale: scaleForClip };
+  let clip: Clip = { x: rawFloat(area.x + layout.scrollX), y: rawFloat(area.y + layout.scrollY), width: area.width, height: area.height, scale: scaleForClip };
   let rows: Annotation[] | null = null;
   const fast = want.marks || want.annotate;
   const captureShot = (fullClip: Clip | null = null) =>

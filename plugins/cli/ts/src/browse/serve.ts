@@ -1,7 +1,5 @@
 import { closeSync, writeSync } from "node:fs";
 import { dumps, Float, type JsonObject, object, type Value } from "../json.ts";
-import { truthy as pyTruthy } from "../py.ts";
-import { codePoints, joinCodePoints } from "../pystr.ts";
 import { interrupted, interruptSubscription } from "../control.ts";
 import { routedCaller } from "../routed.ts";
 import { type Call, shareable } from "../telemetry.ts";
@@ -11,7 +9,6 @@ import { answerDeadline } from "./deadline.ts";
 import { BrowseError, builtinCrash, PythonCrash, unreachable } from "./errors.ts";
 import { Absent, CONNECT_WAIT_MS, connect, exchange, Interrupted, type Link, Stalled } from "./exchange.ts";
 import { encodeError } from "./output.ts";
-import { loadAnswer } from "./pyjson.ts";
 import type { Secrets } from "../redact.ts";
 import { agentEnv, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, rootOf, sessionKey, sessionName, sessionOwner, splitUrl, urlsWithSecrets } from "./request.ts";
 import { closeDir } from "../privatefs.ts";
@@ -24,6 +21,9 @@ import { TAKES_OUT } from "./tables.ts";
 import { liveSessions, readStdinNote, readStdinUrls, runLocal, scriptSource, servesHere } from "./local.ts";
 import { answerOf, checkCdpFlags, checkCdpParams, daemonErrors, expandScriptPath, localAnswer, readCdpStdin, readsNamedUrls } from "./local-answer.ts";
 import { Result } from "./daemon/render.ts";
+import { truthy as pyTruthy } from "../util/values.ts";
+import { codePoints, joinCodePoints } from "../util/codepoints.ts";
+import { loadAnswer } from "./answer-json.ts";
 
 export const ANSWER_JSON_DEPTH = 9995;
 const MAX_REQUEST = 16 * 1024 * 1024;

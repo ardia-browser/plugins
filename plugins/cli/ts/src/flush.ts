@@ -3,10 +3,10 @@ import { dumps, Float, type JsonObject, object, parse, TELEMETRY_JSON_DEPTH, typ
 import { logsRequest } from "./otlp.ts";
 import { cleanEvent } from "./telemetry-schema.ts";
 import { close, closeDir, type Dir, readPrivate, takeLock, takeLockRetrying, unlinkQuietly, writePrivate } from "./privatefs.ts";
-import { truthy } from "./py.ts";
-import { utf8 } from "./pystr.ts";
 import { FLUSH_INTERVAL_S, FLUSH_STATE, MAX_EVENTS, newest, openFolder, readLines, SPOOL, SPOOL_LOCK, writeLines } from "./spool.ts";
 import { consentedInstall, LOGS_URL, loopbackUrl } from "./telemetry.ts";
+import { truthy } from "./util/values.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 const INGEST_KEY_HEADER = "X-Ardia-Key";
 const CLI_INGEST_KEY = "ak_cli_67adb8ebc49841125eda860e";

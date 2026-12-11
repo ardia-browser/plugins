@@ -1,10 +1,6 @@
 import fs from "node:fs";
 import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import path from "node:path";
-import { isSpace, strip } from "../../py.ts";
-import { groupThousands } from "../../pylib/format.ts";
-import { pyLen, splitlines } from "../../pylib/str.ts";
-import { shlexSplit } from "../../pylib/shlex.ts";
 import { codeLine } from "./batch-line.ts";
 import { opaqueSlot } from "../opaque.ts";
 import { redact, redactJson } from "../../redact.ts";
@@ -38,6 +34,10 @@ import { applyReadDelta, textArgs } from "./read-page.ts";
 import { parseReadUrls } from "./read-urls.ts";
 import { wantsShow } from "./core.ts";
 import { cmdTab } from "./tabs.ts";
+import { splitlines, trimSpace } from "../../util/space.ts";
+import { groupThousands } from "../../util/numbers.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { splitShellWords } from "../../util/shell-words.ts";
 
 export const BATCH_DEFAULT_CAP = OUTPUT_CAP;
 const NESTED_BATCH = "batch can't run inside batch";
@@ -72,7 +72,7 @@ export const DIALOG_BAIL = "not run: a JavaScript dialog is open and --bail stop
 const PLAIN_WORD = /^[\p{L}\p{N}_@#.:/=+,-]+$/u;
 
 function truthy(value: string): boolean {
-  return !["", "0", "false", "no", "off"].includes(strip(value, isSpace).toLowerCase());
+  return !["", "0", "false", "no", "off"].includes(trimSpace(value).toLowerCase());
 }
 
 function keyOf(name: string): string {
@@ -140,7 +140,7 @@ export function batchLineOptions(item: readonly string[]): [string[], Record<str
   for (const [key, value] of found) if (Object.hasOwn(LINE_OPTIONS, key)) line[LINE_OPTIONS[key] as string] = value;
   if (found.get("no_humanize")) line["humanize"] = false;
   if (line["max_output"] !== undefined && line["max_output"] !== null) {
-    const text = strip(String(line["max_output"]), isSpace).replaceAll("_", "");
+    const text = trimSpace(String(line["max_output"])).replaceAll("_", "");
     if (!/^[+-]?[0-9]+$/u.test(text)) throw new Usage(`--max-output takes a number of characters, not ${String(line["max_output"])}`);
     line["max_output"] = Number(text);
   }
@@ -240,7 +240,7 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
     const data = pyValue(result.data ?? {});
     [text, summary] = content(name === "repl" ? "script" : name, data instanceof Map ? data : new Map(), target);
   }
-  if (!strip(text, isSpace)) return [`✗ ${name} returned nothing to save, so ${target} wasn't written`, false];
+  if (!trimSpace(text)) return [`✗ ${name} returned nothing to save, so ${target} wasn't written`, false];
   let saved: string;
   try {
     saved = saveText(ctx.path(target), text);
@@ -250,7 +250,7 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
   }
   flag("saved_to_file", true);
   flag("batch_line_saved", true);
-  return [`✓ Saved to ${saved} (${groupThousands(String(pyLen(text)))} characters): ${summary}`, true];
+  return [`✓ Saved to ${saved} (${groupThousands(String(codePointCount(text)))} characters): ${summary}`, true];
 }
 
 type Outcome = { command: unknown; success: boolean; result: unknown; error: string | null; code?: string | null; text?: string | null; remedy?: string; healed?: string[]; matches?: string[] };
@@ -281,7 +281,7 @@ function failedSummary(outcome: Outcome): string {
 
 function saveBatch(ctx: Ctx, target: string, text: string, outcomes: Outcome[]): string {
   const failed = outcomes.filter((outcome) => !outcome.success).map(failedSummary);
-  if (!strip(text, isSpace)) return [`✗ The batch printed nothing, so ${target} wasn't written`, ...failed].join("\n");
+  if (!trimSpace(text)) return [`✗ The batch printed nothing, so ${target} wasn't written`, ...failed].join("\n");
   let saved: string;
   try {
     saved = saveText(ctx.path(target), text);
@@ -292,14 +292,14 @@ function saveBatch(ctx: Ctx, target: string, text: string, outcomes: Outcome[]):
   flag("saved_to_file", true);
   flag("batch_saved", true);
   const lines = outcomes.filter((outcome) => outcome.success).length;
-  return [`✓ Saved the output of ${lines} of ${outcomes.length} lines to ${saved} (${groupThousands(String(pyLen(text)))} characters)`, ...failed].join("\n");
+  return [`✓ Saved the output of ${lines} of ${outcomes.length} lines to ${saved} (${groupThousands(String(codePointCount(text)))} characters)`, ...failed].join("\n");
 }
 
 function valueOnly(text: string | null | undefined): boolean {
-  const lines = (text || "").split("\n").filter((line) => strip(line, isSpace));
-  if (lines.length < 2 || !(lines[0] as string).startsWith("✓") || strip(lines[1] as string, isSpace) !== "changes:") return false;
+  const lines = (text || "").split("\n").filter((line) => trimSpace(line));
+  if (lines.length < 2 || !(lines[0] as string).startsWith("✓") || trimSpace(lines[1] as string) !== "changes:") return false;
   const rest = lines.slice(2).filter((line) => !line.startsWith(NOTHING_ELSE));
-  return rest.length > 0 && rest.every((line) => VALUE_ONLY_LINE.test(strip(line, isSpace)));
+  return rest.length > 0 && rest.every((line) => VALUE_ONLY_LINE.test(trimSpace(line)));
 }
 
 function quoteWord(word: string): string {
@@ -311,14 +311,14 @@ const FIELD_DIFF_LINE = /^[+~] \s*(textbox|combobox|checkbox|radio|spinbutton|sl
 
 export function trimSupersededChanges(text: string, hasRead: boolean, hasSnapshot: boolean, hasForm: boolean): string {
   const lines = text.split("\n");
-  const at = lines.findIndex((line) => strip(line, isSpace) === "changes:");
+  const at = lines.findIndex((line) => trimSpace(line) === "changes:");
   if (at < 0) return text;
   const head = lines.slice(0, at);
   const kept: string[] = [];
   let inText = false;
   for (let index = at + 1; index < lines.length; index += 1) {
     const raw = lines[index] as string;
-    const trimmed = strip(raw, isSpace);
+    const trimmed = trimSpace(raw);
     if (inText) {
       if (raw.startsWith("  ")) continue;
       inText = false;
@@ -332,7 +332,7 @@ export function trimSupersededChanges(text: string, hasRead: boolean, hasSnapsho
     if (hasForm && FIELD_DIFF_LINE.test(trimmed)) continue;
     kept.push(raw);
   }
-  const rest = kept.filter((line) => strip(line, isSpace) !== "");
+  const rest = kept.filter((line) => trimSpace(line) !== "");
   if (rest.length === 0) return head.join("\n").replace(/\n+$/u, "");
   return [...head, "changes:", ...kept].join("\n");
 }
@@ -505,7 +505,7 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
   for (const index of succeeded.slice(0, -1)) {
     const outcome = outcomes[index] as Outcome;
     const command = outcome.command;
-    const words = Array.isArray(command) ? (command as string[]) : shlexSplit(String(command));
+    const words = Array.isArray(command) ? (command as string[]) : splitShellWords(String(command));
     let name = words[0] ?? "";
     if (words[0] === "find" && words.length >= 4) name = (["role", "text", "label", "placeholder", "alt", "title", "testid"].includes(words[1] as string) ? words[3] : words[2]) as string;
     if (COMPACTED_COMMANDS.has(name) && valueOnly(outcome.text)) {
@@ -521,7 +521,7 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
     for (let next = index + 1; next < outcomes.length; next += 1) {
       const follow = outcomes[next] as Outcome;
       if (!follow.success) break;
-      const fWords = Array.isArray(follow.command) ? (follow.command as string[]) : shlexSplit(String(follow.command));
+      const fWords = Array.isArray(follow.command) ? (follow.command as string[]) : splitShellWords(String(follow.command));
       const fName = canonical(fWords[0] ?? "");
       if (!PASS_THROUGH_INSPECT.has(fName)) break;
       const scopedFlag = fWords.some((w) => w === "-s" || w === "--selector" || w.startsWith("--selector="));
@@ -532,7 +532,7 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
       if (fName === "read") {
         const fullRead = inspectMatchesAllowlist(fWords, READ_FULL_FLAGS, INSPECT_VALUE_FLAGS);
         const isDelta = Boolean(follow.text && (follow.text.includes("unchanged since last read") || follow.text.includes("unchanged lines omitted")));
-        const fitsCap = batchCap <= 0 || pyLen(outcomes.map((o) => (o.success ? o.text : failedText(o)) || "").join("\n\n")) <= batchCap;
+        const fitsCap = batchCap <= 0 || codePointCount(outcomes.map((o) => (o.success ? o.text : failedText(o)) || "").join("\n\n")) <= batchCap;
         if (fullRead && !isDelta && !followData?.["truncated"] && fitsCap) hasRead = true;
       } else if (fName === "snapshot") {
         if (inspectMatchesAllowlist(fWords, SNAPSHOT_FULL_FLAGS, INSPECT_VALUE_FLAGS) && !followData?.["fit"] && !followData?.["modal"]) hasSnapshot = true;
@@ -645,7 +645,7 @@ function parsedLine(line: string): string[] {
     } catch {
       throw new Usage(`A batch command must be a JSON array of strings or a command line: ${line}`);
     }
-  } else item = codeLine(line) ?? shlexSplit(line);
+  } else item = codeLine(line) ?? splitShellWords(line);
   if (!Array.isArray(item) || !item.every((part) => typeof part === "string")) throw new Usage(`A batch command must be a JSON array of strings or a command line: ${line}`);
   return item as string[];
 }
@@ -684,10 +684,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   const healNav = !options["no_heal_nav"];
   const liveAtStart: ReadonlySet<string> = new Set(healNav && ctx.state.refs instanceof Map ? ctx.state.refs.keys() : []);
   const origins: NavOrigins = new Map();
-  const lines = args.length > 0 ? args : splitlines(ctx.stdin || "").filter((line) => strip(line, isSpace) && !strip(line, isSpace).startsWith("#"));
+  const lines = args.length > 0 ? args : splitlines(ctx.stdin || "").filter((line) => trimSpace(line) && !trimSpace(line).startsWith("#"));
   const runs = lines.map((line, index) => {
     try {
-      return parsedLine(strip(line, isSpace));
+      return parsedLine(trimSpace(line));
     } catch (error) {
       failedStep(index, "", error instanceof BrowseError ? error.code : null);
       throw error;
@@ -1324,7 +1324,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   if (notices.length > 0) result.notice = notices.join("\n");
   const shown = ctx.state.pendingShown;
   ctx.state.pendingShown = null;
-  if (shown !== null && !savedWhole && !(batchCap > 0 && pyLen(text) > batchCap)) commitShown(ctx.state, shown);
+  if (shown !== null && !savedWhole && !(batchCap > 0 && codePointCount(text) > batchCap)) commitShown(ctx.state, shown);
   result.batch = outcomes;
   if (outcomes.some((outcome) => !outcome.success)) result.failed = true;
   return result;

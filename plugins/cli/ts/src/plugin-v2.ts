@@ -1,6 +1,6 @@
 import { checkManifest } from "./app-manifest/pluginManifest.ts";
 import { Float, type JsonObject, type Value } from "./json.ts";
-import { isDict, isList } from "./pyvalue.ts";
+import { isDict, isList } from "./util/values.ts";
 
 export function plain(value: Value): unknown {
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;

@@ -1,4 +1,4 @@
-export { pyError, pyIntArg } from "../pyerror.ts";
+export { intArg } from "../errors.ts";
 import type { Element, Page } from "../state/page.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
 import { newTab } from "./core.ts";

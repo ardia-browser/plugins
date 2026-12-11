@@ -2,11 +2,11 @@ import { mkdirSync } from "node:fs";
 import { dumps, Float, type JsonObject, parse, TELEMETRY_JSON_DEPTH, type Value } from "./json.ts";
 import { join } from "./paths.ts";
 import { close, closeDir, type Dir, openPrivate, readPrivate, takeLockRetrying, writePrivate } from "./privatefs.ts";
-import { iterateOrEmpty } from "./py.ts";
-import { utf8 } from "./pystr.ts";
 import { cliHome } from "./usage.ts";
 import { envSet } from "./paths.ts";
 import { isDevBuild } from "./version.ts";
+import { iterateOrEmpty } from "./util/values.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 export const FOLDER = "Usage";
 const STATE = "usage.json";

@@ -2,7 +2,6 @@ import { type GroupChild, spawnGroup } from "../../proc/group.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pyStrip } from "../../pylib/str.ts";
 import { currentSignal, later, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { PDFTEXT_FETCH, PDFTEXT_JXA } from "../js/index.ts";
@@ -11,6 +10,7 @@ import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
 import { monotonic } from "../state/wait.ts";
+import { trimSpace } from "../../util/space.ts";
 
 export const MAX_BYTES = 40 * 1024 * 1024;
 export const EXTRACT_TIMEOUT = 120;
@@ -21,7 +21,7 @@ export const limits = { textBytes: 32 * 1024 * 1024 };
 class TextTooLong extends Error {}
 
 export function isPdfType(kind: unknown): boolean {
-  return pyStrip(String(kind ?? "").split(";")[0] as string).toLowerCase() === "application/pdf";
+  return trimSpace(String(kind ?? "").split(";")[0] as string).toLowerCase() === "application/pdf";
 }
 
 export async function pageIsPdf(page: Page, frame: string | null = null, timeout: number | null = null): Promise<boolean> {
@@ -143,8 +143,8 @@ export async function textFromBytes(data: Uint8Array, deadline: number | null = 
   const pages = stdout.replace(/\n+$/u, "").split("\f");
   const text = pages
     .map((page, index) => [index + 1, page] as const)
-    .filter(([, page]) => pyStrip(page))
-    .map(([number, page]) => `[page ${number} of ${pages.length}]\n${pyStrip(page)}`)
+    .filter(([, page]) => trimSpace(page))
+    .map(([number, page]) => `[page ${number} of ${pages.length}]\n${trimSpace(page)}`)
     .join("\n\n");
   return text || NO_TEXT;
 }

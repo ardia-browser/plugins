@@ -2,11 +2,11 @@ import type { Io } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import { ConfigError, type Places } from "./config-files.ts";
 import { dumps, Float, type JsonObject, type Value } from "./json.ts";
-import { loads } from "./pyjson.ts";
-import { PyOSError } from "./pyos.ts";
-import { search } from "./pyregex.ts";
-import { isDict, isFinite, isList, isNumber, isStr, lessOrEqual, show } from "./pyvalue.ts";
 import { didYouMean, formatPath, type Path, Problem, validate } from "./schema-check.ts";
+import { loadJson } from "./util/json-decode.ts";
+import { OsError } from "./util/os-errors.ts";
+import { searchPattern } from "./util/regex.ts";
+import { isDict, isFiniteNumber, isList, isNumber, isStr, lessOrEqual, show } from "./util/values.ts";
 
 const CHANNEL = "\\s*(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\s*";
 const ALPHA = "\\s*(?:0|1|0?\\.[0-9]+|1\\.0+)\\s*";
@@ -22,7 +22,7 @@ const BUILT_IN_LOOK_JSON =
 let builtInLook: JsonObject | undefined;
 
 function builtIn(): JsonObject {
-  builtInLook ??= loads(BUILT_IN_LOOK_JSON) as JsonObject;
+  builtInLook ??= loadJson(BUILT_IN_LOOK_JSON) as JsonObject;
   return builtInLook;
 }
 
@@ -34,7 +34,7 @@ function numberRange(role: string, spec: Value | undefined): [Value, Value] | un
 }
 
 function isColour(value: Value | undefined): boolean {
-  return typeof value === "string" && search(COLOUR, false, value);
+  return typeof value === "string" && searchPattern(COLOUR, false, value);
 }
 
 function roleKind(sample: Value | undefined): string | undefined {
@@ -45,7 +45,7 @@ function roleKind(sample: Value | undefined): string | undefined {
 }
 
 function inRange(value: Value, span: [Value, Value] | undefined): boolean {
-  if (!isNumber(value) || !isFinite(value)) return false;
+  if (!isNumber(value) || !isFiniteNumber(value)) return false;
   return span === undefined || (lessOrEqual(span[0] as bigint, value) && lessOrEqual(value, span[1] as bigint));
 }
 
@@ -88,7 +88,7 @@ function patternOf(spec: Value | undefined): string | undefined {
 }
 
 function matches(pattern: string | undefined, value: Value | undefined): boolean {
-  return typeof value === "string" && (pattern === undefined || search(pattern, false, value));
+  return typeof value === "string" && (pattern === undefined || searchPattern(pattern, false, value));
 }
 
 export function unknownKey(name: string, noun: string, key: string, known: string[]): string {
@@ -197,7 +197,7 @@ export function checkThemeFile(where: Places, path: string, schema: JsonObject |
   try {
     document = files.readJson(path, where.show(path));
   } catch (error) {
-    if (error instanceof PyOSError && error.notFound) return [new Problem([], "doesn't exist")];
+    if (error instanceof OsError && error.notFound) return [new Problem([], "doesn't exist")];
     if (error instanceof ConfigError) return [new Problem([], error.message)];
     throw error;
   }

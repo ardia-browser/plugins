@@ -1,6 +1,4 @@
 import { dumps } from "../../json.ts";
-import { groupThousands } from "../../pylib/format.ts";
-import { headPoints, joinedWords, pyLen } from "../../pylib/str.ts";
 import { withSignal } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, Usage } from "../daemon-errors.ts";
 import { pyValue, Result } from "../daemon/render.ts";
@@ -14,6 +12,9 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
+import { groupThousands } from "../../util/numbers.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { joinedWords } from "../../util/space.ts";
 
 export const MAX_FIELDS = 200;
 export const SHOWN_VALUE = 120;
@@ -185,7 +186,7 @@ function roleOf(facts: Record<string, unknown>): string {
 
 function shownValue(text: string): string {
   const flat = joinedWords(text);
-  return pyLen(flat) <= SHOWN_VALUE ? flat : `${headPoints(flat, SHOWN_VALUE - 1)}…`;
+  return codePointCount(flat) <= SHOWN_VALUE ? flat : `${headPoints(flat, SHOWN_VALUE - 1)}…`;
 }
 
 export const SECRET_INVALID = "invalid";

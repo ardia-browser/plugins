@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { pyLen } from "../src/pylib/str.ts";
 import { CdpError } from "../src/browse/daemon-errors.ts";
 import { type BudgetRow, droppedRefs, fit, fitHeaders, fitWithNotice, isBare, parentsOf, roomAfter, tierOf } from "../src/browse/snapshot/budget.ts";
 import { collect, collectedIdentity, sameIdentity, verifyIdentity } from "../src/browse/snapshot/collect.ts";
@@ -21,6 +20,7 @@ import type { Line } from "../src/browse/snapshot/take.ts";
 import { type AxNode, buildTree, Node, walk } from "../src/browse/snapshot/tree.ts";
 import { boxOfQuad, clipToImage, pngSize } from "../src/browse/media/paired.ts";
 import { isBareRef, isRefId, parseRef, refNumber } from "../src/browse/state/refs.ts";
+import { codePointCount } from "../src/util/codepoints.ts";
 
 function node(role: string, name = "", children: Node[] = [], ref: string | null = null, hints: string[] | null = null): Node {
   return new Node(role, name, "", new Map(), ref ? Number(ref.replace(/\D/gu, "")) : null, children, ref, hints, null, "F");
@@ -51,10 +51,10 @@ test("a budget keeps every control before any context or text, and never cuts a 
   const lines = linesOf(page());
   const rows = rowsOf(lines);
   const all = lines.map((line) => line.text).join("\n");
-  const limit = Math.floor(pyLen(all) / 2);
+  const limit = Math.floor(codePointCount(all) / 2);
   const fitted = fit(rows, limit);
   expect(fitted.trimmed).toBe(true);
-  expect(pyLen(fitted.text) <= limit).toBe(true);
+  expect(codePointCount(fitted.text) <= limit).toBe(true);
   expect(fitted.shown[0]).toBe(fitted.total[0]);
   expect(fitted.shown[2] < fitted.total[2]).toBe(true);
   for (const kept of fitted.text.split("\n")) expect(lines.some((line) => line.text === kept)).toBe(true);
@@ -67,7 +67,7 @@ test("a budget keeps every control before any context or text, and never cuts a 
 test("a tight budget drops controls cleanly, keeps no bare wrapper alone, and the dropped refs are named", () => {
   const rows = rowsOf(linesOf(page()));
   const fitted = fit(rows, 200);
-  expect(pyLen(fitted.text) <= 200).toBe(true);
+  expect(codePointCount(fitted.text) <= 200).toBe(true);
   const kept = rows.filter((_, index) => fitted.kept[index]);
   const parents = parentsOf(rows);
   rows.forEach((row, index) => {
@@ -84,12 +84,12 @@ test("the notice and the reserved header fit inside the cap together", () => {
   for (const limit of [400, 1000, 2500]) {
     const fitted = fitWithNotice(rows, limit, 120);
     const body = fitted.notice === null ? fitted.text : `${fitted.text}\n${fitted.notice}`;
-    expect(pyLen(body) + 120 <= limit).toBe(true);
+    expect(codePointCount(body) + 120 <= limit).toBe(true);
     expect(fitted.notice?.startsWith(`[fit to ${limit} chars, controls first: `)).toBe(true);
   }
   const tight = fitWithNotice(rows, 180, 120);
   expect(tight.notice).toBe("[fit to 180 chars; --full for all]");
-  expect(pyLen(`${tight.text}\n${tight.notice}`) + 120 <= 180).toBe(true);
+  expect(codePointCount(`${tight.text}\n${tight.notice}`) + 120 <= 180).toBe(true);
   const roomy = fitWithNotice(rows, 1_000_000);
   expect(roomy.notice).toBe(null);
   expect(fitWithNotice(rows, 0).trimmed).toBe(false);
@@ -316,7 +316,7 @@ test("find over the cap drops whole blocks from the end and says how many matche
   const found = search(lines, "Buy");
   const spread = search(lines, QUERY);
   expect(spread.blocks.length).toBe(2);
-  const one = fitFound(lines, QUERY, spread, pyLen(foundText(lines, QUERY, { blocks: spread.blocks.slice(0, 1), matches: spread.blocks[0]?.matches ?? [], more: 1 })));
+  const one = fitFound(lines, QUERY, spread, codePointCount(foundText(lines, QUERY, { blocks: spread.blocks.slice(0, 1), matches: spread.blocks[0]?.matches ?? [], more: 1 })));
   expect(one.blocks.length).toBe(1);
   expect(one.more).toBe(1);
   const text = foundText(lines, QUERY, one);
@@ -324,7 +324,7 @@ test("find over the cap drops whole blocks from the end and says how many matche
   expect(shownLines(one).size).toBe(7);
   const some = fitFound(lines, "Buy", found, 600);
   expect(some.matches.length > 0 && some.matches.length < found.matches.length).toBe(true);
-  expect(pyLen(foundText(lines, "Buy", some)) <= 600).toBe(true);
+  expect(codePointCount(foundText(lines, "Buy", some)) <= 600).toBe(true);
   expect(some.blocks.at(-1)?.matches.at(-1)).toBe(some.matches.at(-1));
   const none = fitFound(lines, "Buy", found, 10);
   expect(none.blocks.length).toBe(0);
@@ -367,8 +367,8 @@ test("the paired line is measured as it will print, shortened when the path does
   expect(pairedLine("a.png", shown)).toBe("✓ Screenshot saved to a.png (1280×800 px, 0 ref boxes in image pixels)");
   expect(pairedLine("a.png", shown, "short")).toBe("✓ Screenshot saved (1280×800 px, 0 ref boxes in image pixels)");
   const line = pairedLine("a.png", shown);
-  expect(pyLen(line) < 100).toBe(true);
-  expect(pairedChoice("a.png", 100, shown)).toEqual({ form: "full", room: pyLen(line) + 1 });
+  expect(codePointCount(line) < 100).toBe(true);
+  expect(pairedChoice("a.png", 100, shown)).toEqual({ form: "full", room: codePointCount(line) + 1 });
   const long = `${"deep/".repeat(60)}shot.png`;
   expect(pairedChoice(long, 200, shown).form).toBe("short");
   expect(pairedChoice(long, 50, shown)).toEqual({ form: null, room: 0 });
@@ -434,7 +434,7 @@ test("a --diff report fits by whole lines, gives only the surviving lines' refs,
   const lines = Array.from({ length: 30 }, (_, index) => ({ text: `+ button "Row ${index}" [ref=e${index + 1}]`, refs: [`e${index + 1}`] }));
   const fitted = fitReport(lines, 200);
   expect(fitted.trimmed).toBe(true);
-  expect(pyLen(fitted.text) <= 200).toBe(true);
+  expect(codePointCount(fitted.text) <= 200).toBe(true);
   expect(fitted.text.split("\n").at(-1)).toMatch(/^\[\d+ more change lines past the cap; --full lists them\]$/u);
   const kept = fitted.text.split("\n").length - 2;
   expect([...fitted.exposed]).toEqual(lines.slice(0, kept).map((line) => line.refs[0] as string));
@@ -480,7 +480,7 @@ test("an unsettled forced frame read is a changed document, not a pass on the ol
 test("the paired line is sized for the plural, so one box becoming none never outgrows its room", () => {
   const base = { width: 800, height: 600, stable: true };
   const room = pairedChoice("p.png", 100, { ...base, boxes: new Array(Math.max(1, 2)) }).room;
-  for (const count of [0, 1]) expect(pyLen(pairedLine("p.png", { ...base, boxes: new Array(count) })) + 1 <= room).toBe(true);
+  for (const count of [0, 1]) expect(codePointCount(pairedLine("p.png", { ...base, boxes: new Array(count) })) + 1 <= room).toBe(true);
 });
 
 test("snapshot -i --diff registers no ref the fitted report left out, even one folded out of the -i lines", () => {

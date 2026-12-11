@@ -2,20 +2,21 @@ import fs from "node:fs";
 import { interrupted } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { errnoOf } from "../paths.ts";
-import { pyStrip, reprText } from "../pylib/str.ts";
-import { isWordCode } from "../pylib/unicode.ts";
-import { utf8 } from "../pystr.ts";
 import type { ScriptsArgs } from "./args.ts";
 import { build, type Build } from "./build.ts";
 import { dataRoot, EndpointError, explicitDataRoot, requireControl } from "../control-file.ts";
-import { describe, profileLines, pyStr } from "./describe.ts";
+import { describe, profileLines } from "./describe.ts";
 import { BrokenPipe, Interrupted, type Say } from "./output.ts";
-import { pyEqual } from "./pyvalue.ts";
 import { recordId } from "./records.ts";
 import { OsError, Store } from "./store.ts";
-import { repairIfPresent, truthy, waitStatus } from "./store-repair.ts";
+import { repairIfPresent, waitStatus } from "./store-repair.ts";
 import { StoreError } from "./store-fs.ts";
 import { checkMatch, ScriptError, slug } from "./userscript.ts";
+import { trimSpace } from "../util/space.ts";
+import { reprText, strOf } from "../util/repr.ts";
+import { isWordCode } from "../util/unicode.ts";
+import { utf8 } from "../util/codepoints.ts";
+import { truthy, valuesEqual } from "../util/values.ts";
 
 export const UNKNOWN_EXIT = 3;
 const EEXIST = 17;
@@ -33,7 +34,7 @@ function isAlnum(point: number): boolean {
 }
 
 export function runNew(args: ScriptsArgs, out: Say): number {
-  const name = pyStrip(args.name as string);
+  const name = trimSpace(args.name as string);
   if (!name || name.includes("\n")) {
     out.complain("ardia scripts new: give the script a name");
     return 1;
@@ -131,13 +132,13 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
       } else {
         const found = store.find(args.name as string);
         if (found === undefined) {
-          const names = store.installed().map((meta) => pyStr(meta.has("name") ? meta.get("name") : recordId(meta))).join(", ") || "none";
+          const names = store.installed().map((meta) => strOf(meta.has("name") ? meta.get("name") : recordId(meta))).join(", ") || "none";
           out.complain(`ardia scripts: no installed script is named ${reprText(args.name as string)} (installed: ${names})`);
           return { status: 1 };
         }
         const [record, made] = store.apply(undefined, recordId(found));
         generation = made;
-        summary = `uninstalled ${pyStr((record as JsonObject).get("name"))} (${recordId(record as JsonObject)})`;
+        summary = `uninstalled ${strOf((record as JsonObject).get("name"))} (${recordId(record as JsonObject)})`;
       }
       removedAll = !store.extensionPresent();
     } finally {
@@ -168,7 +169,7 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
     return { status: UNKNOWN_EXIT };
   }
   if (outcome === "superseded") {
-    out.say(`a newer change (generation ${pyStr(status?.get("generation"))}) replaced this one; Ardia reported that one:`);
+    out.say(`a newer change (generation ${strOf(status?.get("generation"))}) replaced this one; Ardia reported that one:`);
     removedAll = false;
   }
   return { status: printProfiles(out, status, removedAll) };
@@ -231,16 +232,16 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
   if (scripts.length === 0) out.say("no scripts installed");
   for (const record of scripts) {
     out.say(describe(record));
-    out.say(`  source: ${pyStr(record.get("source_file"))}`);
+    out.say(`  source: ${strOf(record.get("source_file"))}`);
   }
   if (generation) {
     const reported = (status ? status.get("generation") : null) ?? null;
-    if (pyEqual(reported, generation)) {
+    if (valuesEqual(reported, generation)) {
       const [lines] = profileLines(status, removed);
       out.say(`generation ${generation}, reported by Ardia:`);
       for (const line of lines) out.say(`  ${line}`);
     } else {
-      const shown = truthy(reported) ? ` (it last reported ${pyStr(reported)})` : "";
+      const shown = truthy(reported) ? ` (it last reported ${strOf(reported)})` : "";
       out.say(`generation ${generation}, not reported by Ardia yet${shown}`);
     }
   }

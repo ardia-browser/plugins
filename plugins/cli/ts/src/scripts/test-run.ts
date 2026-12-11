@@ -3,7 +3,6 @@ import fs from "node:fs";
 import { Cancelled } from "../browse/cdp/cancel.ts";
 import { ATTACH_METHODS } from "../browse/cdp/guard.ts";
 import { CdpFailure, CdpLink, ConnectionLost } from "../browse/cdp/link.ts";
-import { pyText, pyTruthy } from "../browse/cdp/pyvalue.ts";
 import { announce, pairedSocket } from "../browse/daemon/announce.ts";
 import { type Endpoint, EndpointError, unreachableMessage } from "../browse/endpoint.ts";
 import { currentCaller } from "../caller.ts";
@@ -11,13 +10,14 @@ import { NOT_REACHABLE } from "../control.ts";
 import { dumps, Float, type Value } from "../json.ts";
 import path from "node:path";
 import { baseName, expandUser, purePath } from "../paths.ts";
-import { osErrorText } from "../pyerr.ts";
-import { splitlines } from "../pylib/str.ts";
 import { redact } from "../redact.ts";
 import { JS as MATCHER } from "../urlmatch/urlmatch.ts";
 import type { Build } from "./build.ts";
 import { SourceMap } from "./sourcemap.ts";
 import { metaId, metaWorld, rules } from "./userscript.ts";
+import { jsonStr, truthy } from "../util/plain-values.ts";
+import { osErrorText } from "../util/os-errors.ts";
+import { splitlines } from "../util/space.ts";
 
 const CONNECT_TIMEOUT = 10;
 const RUN_TIMEOUT = 30;
@@ -93,7 +93,7 @@ function list(value: unknown): unknown[] {
 }
 
 function orElse(value: unknown, fallback: unknown): unknown {
-  return pyTruthy(value) ? value : fallback;
+  return truthy(value) ? value : fallback;
 }
 
 export function toValue(value: unknown): Value {
@@ -121,28 +121,28 @@ function preview(data: Plain): string {
     const prop = plain(raw);
     let value: unknown = Object.hasOwn(prop, "value") ? prop["value"] : Object.hasOwn(prop, "type") ? prop["type"] : "?";
     if (prop["type"] === "string") value = jsonText(value, false);
-    items.push(data["subtype"] === "array" ? pyText(value) : `${pyText(prop["name"])}: ${pyText(value)}`);
+    items.push(data["subtype"] === "array" ? jsonStr(value) : `${jsonStr(prop["name"])}: ${jsonStr(value)}`);
   }
-  if (pyTruthy(data["overflow"])) items.push("…");
+  if (truthy(data["overflow"])) items.push("…");
   if (data["subtype"] === "array") return `[${items.join(", ")}]`;
   const subtype = data["subtype"];
   const description = data["description"];
   if (data["type"] === "object" && (subtype === undefined || subtype === null || subtype === "") && (description === "Object" || description === undefined || description === null)) {
     return `{${items.join(", ")}}`;
   }
-  const head = pyText(orElse(description, Object.hasOwn(data, "type") ? data["type"] : "?"));
+  const head = jsonStr(orElse(description, Object.hasOwn(data, "type") ? data["type"] : "?"));
   return items.length > 0 ? `${head} {${items.join(", ")}}` : head;
 }
 
 export function describe(arg: Plain): string {
-  if (pyTruthy(arg["preview"])) return preview(plain(arg["preview"]));
+  if (truthy(arg["preview"])) return preview(plain(arg["preview"]));
   if (Object.hasOwn(arg, "value")) {
     const value = arg["value"];
     return typeof value === "string" ? value : jsonText(value, true);
   }
-  if (Object.hasOwn(arg, "unserializableValue")) return pyText(arg["unserializableValue"]);
+  if (Object.hasOwn(arg, "unserializableValue")) return jsonStr(arg["unserializableValue"]);
   if (arg["type"] === "undefined") return "undefined";
-  return pyText(orElse(arg["description"], orElse(arg["className"], Object.hasOwn(arg, "type") ? arg["type"] : "?")));
+  return jsonStr(orElse(arg["description"], orElse(arg["className"], Object.hasOwn(arg, "type") ? arg["type"] : "?")));
 }
 
 function lineCount(text: string): number {
@@ -182,7 +182,7 @@ export class Report {
 
   get ok(): boolean {
     if (this.error || !this.ran || this.exceptions.length > 0 || this.unsettled) return false;
-    return this.expect === null || (!pyTruthy(this.expect.error) && pyTruthy(this.expect.truthy));
+    return this.expect === null || (!truthy(this.expect.error) && truthy(this.expect.truthy));
   }
 
   toValue(): Value {
@@ -288,8 +288,8 @@ class Run {
     if (method === "Runtime.consoleAPICalled") this.onConsole(params, session);
     else if (method === "Runtime.exceptionThrown") this.onException(plain(orElse(params["exceptionDetails"], {})), session);
     else if (method === "Page.loadEventFired" && session === this.topSession) this.loaded.set();
-    else if (method === "Target.attachedToTarget" && pyTruthy(session) && pyTruthy(params["sessionId"]) && params["sessionId"] !== this.topSession) {
-      void this.setupChild(params["sessionId"] as string, pyTruthy(params["waitingForDebugger"]));
+    else if (method === "Target.attachedToTarget" && truthy(session) && truthy(params["sessionId"]) && params["sessionId"] !== this.topSession) {
+      void this.setupChild(params["sessionId"] as string, truthy(params["waitingForDebugger"]));
     }
   }
 
@@ -298,8 +298,8 @@ class Run {
     if (args.length > 0 && (args[0] as Plain)["value"] === this.mark) {
       const values = args.slice(1, 5).map((arg) => arg["value"]);
       const [state, href, top, detail] = [values[0] ?? null, values[1] ?? null, values[2] ?? null, values[3] ?? null];
-      this.report.frames.push({ url: href, top: pyTruthy(top), state, detail: orElse(detail, null) });
-      if (pyTruthy(top) && (state === "done" || state === "skip")) this.topSettled.set();
+      this.report.frames.push({ url: href, top: truthy(top), state, detail: orElse(detail, null) });
+      if (truthy(top) && (state === "done" || state === "skip")) this.topSettled.set();
       return;
     }
     const frames = list(orElse(plain(orElse(params["stackTrace"], {}))["callFrames"], []));
@@ -309,7 +309,7 @@ class Run {
       return;
     }
     const type = Object.hasOwn(params, "type") ? params["type"] : "log";
-    const level = typeof type === "string" && Object.hasOwn(LEVELS, type) ? (LEVELS[type] as string) : pyText(type);
+    const level = typeof type === "string" && Object.hasOwn(LEVELS, type) ? (LEVELS[type] as string) : jsonStr(type);
     this.report.console.push({
       level,
       text: clip(this.mapText(args.map(describe).join(" "))),
@@ -322,10 +322,10 @@ class Run {
     const exception = plain(orElse(details["exception"], {}));
     const description = orElse(exception["description"], exception["value"]);
     const text = orElse(details["text"], "Uncaught");
-    const message = pyTruthy(description) && (text === "Uncaught" || text === "Uncaught (in promise)") ? `${pyText(text)} ${pyText(description)}` : orElse(description, text);
+    const message = truthy(description) && (text === "Uncaught" || text === "Uncaught (in promise)") ? `${jsonStr(text)} ${jsonStr(description)}` : orElse(description, text);
     const frames = list(orElse(plain(orElse(details["stackTrace"], {}))["callFrames"], []));
     const frame = this.ours(frames);
-    const messageText = pyText(message);
+    const messageText = jsonStr(message);
     const ours = frame !== null || details["url"] === this.sourceUrl || messageText.includes(this.sourceUrl);
     const entry: ErrorEntry = { text: clip(this.mapText(messageText)), frame: this.frameOf(session) };
     if (frame !== null) entry.at = this.mapped(numberOr(frame["lineNumber"]), numberOr(frame["columnNumber"]));
@@ -459,13 +459,13 @@ async function evaluate(cdp: Cdp, session: string, expression: string): Promise<
   if (Object.hasOwn(result, "exceptionDetails")) {
     const details = plain(result["exceptionDetails"]);
     const exception = plain(orElse(details["exception"], {}));
-    return { error: clip(pyText(orElse(exception["description"], orElse(details["text"], "threw")))) };
+    return { error: clip(jsonStr(orElse(exception["description"], orElse(details["text"], "threw")))) };
   }
   const raw = plain(orElse(result["result"], {}))["value"];
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { error: "the expression's value couldn't be read" };
   const value = raw as Plain;
-  const outcome: Expect = { truthy: pyTruthy(value["truthy"]), value: value["value"] ?? null };
-  if (pyTruthy(value["undefined"])) outcome.undefined = true;
+  const outcome: Expect = { truthy: truthy(value["truthy"]), value: value["value"] ?? null };
+  if (truthy(value["undefined"])) outcome.undefined = true;
   return outcome;
 }
 
@@ -475,7 +475,7 @@ async function listen(cdp: Cdp, session: string, expression: string | null, wait
   while (expression !== null) {
     outcome = await evaluate(cdp, session, expression);
     outcome.expression = expression;
-    if ((!pyTruthy(outcome.error) && pyTruthy(outcome.truthy)) || now() >= deadline) break;
+    if ((!truthy(outcome.error) && truthy(outcome.truthy)) || now() >= deadline) break;
     await sleepOrLost(cdp, EXPECT_POLL);
   }
   const remaining = deadline - now();
@@ -508,7 +508,7 @@ async function cleanup(cdp: Cdp, run: Run, target: string | null, scriptId: unkn
       report.kept = target;
       return;
     }
-    if (pyTruthy(scriptId) && run.topSession) {
+    if (truthy(scriptId) && run.topSession) {
       try {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }, run.topSession, CLEANUP_TIMEOUT, null);
       } catch {}
@@ -571,8 +571,8 @@ export async function runTest(build: Build, url: string, endpoint: Endpoint, opt
       scriptId = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: run.source }, session))["identifier"] ?? null;
       if (!build.meta.noframes) await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, session);
       const navigated = await cdp.send("Page.navigate", { url }, session, RUN_TIMEOUT);
-      if (pyTruthy(navigated["errorText"])) {
-        report.error = `couldn't open ${url}: ${pyText(navigated["errorText"])}`;
+      if (truthy(navigated["errorText"])) {
+        report.error = `couldn't open ${url}: ${jsonStr(navigated["errorText"])}`;
         return report;
       }
       await settle(run, cdp);
@@ -612,7 +612,7 @@ export function formatReport(report: Report): string {
   const sub = report.frames.filter((frame) => !frame.top);
   if (top.length > 0) {
     const last = top[top.length - 1] as Frame;
-    if (last.state === "skip") lines.push(`top frame: skipped (${pyText(last.detail)})`);
+    if (last.state === "skip") lines.push(`top frame: skipped (${jsonStr(last.detail)})`);
     else if (last.state === "start") lines.push(`top frame: ran at ${report.runAt}, but its first pass never finished`);
     else lines.push(`top frame: ran at ${report.runAt}`);
   } else if (!report.error) lines.push("top frame: the script never ran");
@@ -631,10 +631,10 @@ export function formatReport(report: Report): string {
     lines.push(`page error (not from the script): ${first}`);
   }
   if (report.expect !== null) {
-    if (pyTruthy(report.expect.error)) lines.push(`expect: ${report.expect.expression} threw ${report.expect.error}`);
+    if (truthy(report.expect.error)) lines.push(`expect: ${report.expect.expression} threw ${report.expect.error}`);
     else {
       const value = report.expect.undefined ? "undefined" : jsonText(report.expect.value ?? null, false);
-      lines.push(`expect: ${report.expect.expression} -> ${clip(value)} (${pyTruthy(report.expect.truthy) ? "truthy" : "falsy"})`);
+      lines.push(`expect: ${report.expect.expression} -> ${clip(value)} (${truthy(report.expect.truthy) ? "truthy" : "falsy"})`);
     }
   }
   if (report.screenshot) lines.push(`screenshot: ${report.screenshot}`);

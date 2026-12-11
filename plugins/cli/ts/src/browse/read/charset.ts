@@ -1,5 +1,5 @@
 import CODECS from "./codecs.gen.json" with { type: "json" };
-import { pyError } from "../pyerror.ts";
+import { namedError } from "../errors.ts";
 
 type Registry = { names: Record<string, string>; text: Record<string, boolean>; tables: Record<string, string> };
 const REGISTRY = CODECS as Registry;
@@ -52,8 +52,8 @@ export function codecOf(name: string): string {
   const lowered = name.replace(/[A-Z]/gu, (char) => char.toLowerCase()).replaceAll(" ", "_").replaceAll("-", "_");
   const key = normalizeEncoding(lowered);
   const codec = REGISTRY.names[key] ?? REGISTRY.names[key.replaceAll(".", "_")];
-  if (codec === undefined) throw pyError("LookupError", `unknown encoding: ${name}`);
-  if (REGISTRY.text[codec] === false) throw pyError("LookupError", `'${name}' is not a text encoding; use codecs.decode() to handle arbitrary codecs`);
+  if (codec === undefined) throw namedError("LookupError", `unknown encoding: ${name}`);
+  if (REGISTRY.text[codec] === false) throw namedError("LookupError", `'${name}' is not a text encoding; use codecs.decode() to handle arbitrary codecs`);
   return codec;
 }
 
@@ -95,8 +95,8 @@ export const APPROXIMATE = new Set([...Object.keys(WHATWG), "unicode-escape", "p
 
 export function decode(bytes: Uint8Array, charset: string): string {
   const codec = codecOf(charset);
-  if (codec === "idna") throw pyError("UnicodeError", "Unsupported error handling: replace");
-  if (codec === "undefined") throw pyError("UnicodeError", "undefined encoding");
+  if (codec === "idna") throw namedError("UnicodeError", "Unsupported error handling: replace");
+  if (codec === "undefined") throw namedError("UnicodeError", "undefined encoding");
   const table = REGISTRY.tables[codec];
   if (table !== undefined) return decodeTable(bytes, table);
   if (codec === "utf-8") return textDecoder("utf-8", { ignoreBOM: true }).decode(bytes);

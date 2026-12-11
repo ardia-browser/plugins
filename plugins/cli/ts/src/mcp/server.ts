@@ -1,7 +1,4 @@
 import { codeLine } from "../browse/commands/batch-line.ts";
-import { shlexSplit } from "../pylib/shlex.ts";
-import { splitlines } from "../pylib/str.ts";
-import { isSpace, strip } from "../py.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -53,6 +50,8 @@ import {
   TOOLS,
 } from "./tools.ts";
 import { canonical } from "../browse/engine/command.ts";
+import { splitShellWords } from "../util/shell-words.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const DEFAULT_PROTOCOL = "2025-03-26";
@@ -89,7 +88,7 @@ function picks(word: string): boolean {
 
 function lineWords(line: string): string[] | null {
   try {
-    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? shlexSplit(line));
+    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? splitShellWords(line));
     return Array.isArray(item) && item.every((word) => typeof word === "string") ? (item as string[]) : null;
   } catch {
     return null;
@@ -124,7 +123,7 @@ function batchLines(args: readonly string[], stdin: string | null): string[] {
     else if (!arg.startsWith("-")) lines.push(arg);
   }
   for (const line of splitlines(stdin ?? "")) {
-    const trimmed = strip(line, isSpace);
+    const trimmed = trimSpace(line);
     if (trimmed && !trimmed.startsWith("#")) lines.push(trimmed);
   }
   return lines;

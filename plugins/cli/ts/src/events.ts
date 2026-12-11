@@ -1,4 +1,4 @@
-import { didYouMean } from "./pylib/close.ts";
+import { didYouMean } from "./util/diff.ts";
 
 export const EVENTS = [
   "window.opened",

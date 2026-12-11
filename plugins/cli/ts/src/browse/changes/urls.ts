@@ -1,7 +1,8 @@
-import { headPoints, PyException, pyLen } from "../../pylib/str.ts";
-import { decimalValue, isWordCode } from "../../pylib/unicode.ts";
-import { hostnameOf, parseQsl, portOf, type SplitResult, unquote, urlsplit } from "../../pylib/urllib.ts";
 import { redact } from "../../redact.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { decimalValue, isWordCode } from "../../util/unicode.ts";
+import { hostnameOf, parseQsl, portOf, type SplitResult, unquote, urlsplit } from "../../util/url.ts";
 
 export const MAX_PATH = 200;
 const SAFE_KEY = /^[A-Za-z0-9_.[\]-]{1,40}$/;
@@ -11,7 +12,7 @@ function splitOrNull(url: string): SplitResult | null {
   try {
     return urlsplit(url);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return null;
+    if (error instanceof TypedError && error.type === "ValueError") return null;
     throw error;
   }
 }
@@ -20,7 +21,7 @@ function portOrError(netloc: string): number | null | undefined {
   try {
     return portOf(netloc);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return undefined;
+    if (error instanceof TypedError && error.type === "ValueError") return undefined;
     throw error;
   }
 }
@@ -32,7 +33,7 @@ function hasDigit(text: string): boolean {
 
 export function secretLike(segment: string): boolean {
   if (segment.includes(":") || segment.toLowerCase().includes("%3a")) return true;
-  return pyLen(segment) >= 20 && hasDigit(segment) && /[A-Za-z]/.test(segment);
+  return codePointCount(segment) >= 20 && hasDigit(segment) && /[A-Za-z]/.test(segment);
 }
 
 export function cleanUrl(input: string): string {
@@ -47,7 +48,7 @@ export function cleanUrl(input: string): string {
   if (host.includes(":")) host = `[${host}]`;
   const netloc = host + (port !== null ? `:${port}` : "");
   let path = (parts.path || "/").split("/").map((segment) => (secretLike(segment) ? "…" : segment)).join("/");
-  if (pyLen(path) > MAX_PATH) path = `${headPoints(path, MAX_PATH)}…`;
+  if (codePointCount(path) > MAX_PATH) path = `${headPoints(path, MAX_PATH)}…`;
   const keys = parseQsl(parts.query, true).map(([name, value]) => (SAFE_KEY.test(name) ? name : "…") + (value ? "=…" : ""));
   return `${scheme}://${netloc}${path}` + (keys.length ? `?${keys.join("&")}` : "");
 }

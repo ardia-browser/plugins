@@ -1,6 +1,3 @@
-import { fixed } from "../../py.ts";
-import { formatG } from "../../pylib/format.ts";
-import { rng } from "../../pylib/random.ts";
 import { shield, sleep } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown } from "../daemon-errors.ts";
 import { roundCoordinate } from "../input/human.ts";
@@ -24,6 +21,8 @@ import { canUseNativeInput, nativeKey, nativeMouseClick, nativeMouseMove, native
 import { monotonic } from "../state/wait.ts";
 import { asRecord, clickStateChanged, type Counts, expectInput, mouseButton, overFrame, poll, rect, viewport, type Viewport } from "./common.ts";
 import { type Blocker, blockerPhrase, type CoverAt, findBlocker, noteObstruction, type Obstruction } from "./obstruction.ts";
+import { fixed, formatG } from "../../util/numbers.ts";
+import { rng } from "../../util/mersenne.ts";
 
 export const CLEANUP_TIMEOUT = 2.0;
 export const LAYOUT_WAIT = 2.0;

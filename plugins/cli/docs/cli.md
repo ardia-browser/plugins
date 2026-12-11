@@ -42,7 +42,9 @@ Code: `plugins/cli` (`ts`, the TypeScript program run by Bun; `install.sh`, `bui
 macOS (Apple silicon) and Linux (x86_64). Its sources are `ts/src`, the files it ships inside the program (the agent
 skill, the plugin schema, `served.txt`) are `ts/assets`, and its dev dependencies are pinned in `ts/bun.lock`. It
 started as a port of a Python CLI, which plugins#94 removed; where this page says it does something "as Python does",
-that is CPython 3.13 behaviour the program reproduces on purpose (`ts/src/pylib`, `py*.ts`).
+that is CPython 3.13 behaviour the program reproduces on purpose, in the shared modules under `ts/src/util`
+(text and code points, `repr`, number parsing and `%g`, Unicode tables, JSON decoding, `urllib.parse`, `shlex`,
+`difflib`, `html.parser` and MT19937).
 
 ## Commands
 

@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { libcLoaded, processBasicInfo } from "../../libc.ts";
-import { formatG } from "../../pylib/format.ts";
 import { Browser, EVENTS } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { envelopeGone } from "../cdp/raw.ts";
@@ -22,6 +21,7 @@ import { fullyUnquoted, maskedUrl } from "../changes/urls.ts";
 import { capText, dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_STORE_TITLE, SIGNAL_STORE_URL, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
+import { formatG } from "../../util/numbers.ts";
 
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u;
 

@@ -1,8 +1,12 @@
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { failed, type Listing, type Rendered, rendered } from "./listing.ts";
 import { shown } from "./printable.ts";
-import { dict, equalsInt, fixed, getOrNull, isInt, isNumber, iterateOrEmpty, number, PythonError, right, strOf, truthy } from "./py.ts";
 import { flatGroups, flatTabs, groupLine, pretty, SECTIONS, shownOf, tabLine, walk } from "./render.ts";
+import { dict, equalsInt, getOrNull, isInt, isNumber, iterateOrEmpty, number, truthy } from "./util/values.ts";
+import { fixed } from "./util/numbers.ts";
+import { PythonError } from "./util/exceptions.ts";
+import { alignRight } from "./util/codepoints.ts";
+import { strOf } from "./util/repr.ts";
 
 type Heat = [boolean, number, number];
 
@@ -35,11 +39,11 @@ function usageLine(tab: JsonObject): string {
   const cpuValue = getOrNull(tab, "cpu");
   const cpu = isNumber(cpuValue) ? fixed(number(cpuValue), 1) : "-";
   const memory = megabytes(getOrNull(tab, "memory"));
-  return `${right(pid, 7)}  ${right(cpu, 6)}  ${right(memory, 8)}  ${tabLine(tab, "")}`;
+  return `${alignRight(pid, 7)}  ${alignRight(cpu, 6)}  ${alignRight(memory, 8)}  ${tabLine(tab, "")}`;
 }
 
 function printUsage(out: string[], found: JsonObject[]): void {
-  out.push(`${right("PID", 7)}  ${right("CPU%", 6)}  ${right("MEMORY", 8)}    TAB`);
+  out.push(`${alignRight("PID", 7)}  ${alignRight("CPU%", 6)}  ${alignRight("MEMORY", 8)}    TAB`);
   for (const tab of found) out.push(usageLine(tab));
   const anyPid = found.some((tab) => tab.has("pid") && isInt(tab.get("pid")));
   const anyMemory = found.some((tab) => tab.has("memory") && tab.get("memory") !== null);

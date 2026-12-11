@@ -1,9 +1,3 @@
-import { formatG } from "../../pylib/format.ts";
-import { PyException } from "../../pylib/str.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
-import { isWordCode } from "../../pylib/unicode.ts";
-import { isSpace, strip } from "../../py.ts";
-import { codePoints } from "../../pystr.ts";
 import type { CdpResult } from "../cdp/browser.ts";
 import { BrowseError, CdpError, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
@@ -19,14 +13,19 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
 import { raceDialog, refuseIfDialog } from "../changes/dialogs.ts";
+import { formatG } from "../../util/numbers.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
+import { isWordCode } from "../../util/unicode.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const EVAL_TIMEOUT = 60.0;
 export const ISOLATED_EVAL = "function (source) { return (0, eval)(source); }";
-const S = `[${PY_SPACE_CLASS}]`;
-const UNQUOTED_ATTRIBUTE = new RegExp(`\\[[^\\]"'=]+=[^\\]"']*[${PY_SPACE_CLASS}/:.,;][^\\]"']*\\]`, "u");
+const S = `[${SPACE_CLASS}]`;
+const UNQUOTED_ATTRIBUTE = new RegExp(`\\[[^\\]"'=]+=[^\\]"']*[${SPACE_CLASS}/:.,;][^\\]"']*\\]`, "u");
 const SELECTOR_CALL = new RegExp(`\\b(querySelectorAll|querySelector|closest|matches)\\(${S}*(['"])((?:\\\\.|(?!\\2).)*)\\2`, "gu");
 const UNQUOTED_VALUE = new RegExp(
-  `\\[${S}*([^${PY_SPACE_CLASS}~|^$*!=\\]"']+)${S}*([~|^$*]?=)${S}*([^"'\\\\\\]${PY_SPACE_CLASS}][^\\]]*?)(${S}+[iIsS])?${S}*\\]`,
+  `\\[${S}*([^${SPACE_CLASS}~|^$*!=\\]"']+)${S}*([~|^$*]?=)${S}*([^"'\\\\\\]${SPACE_CLASS}][^\\]]*?)(${S}+[iIsS])?${S}*\\]`,
   "gu",
 );
 const FETCHING = new RegExp(`\\bfetch${S}*\\(|\\bXMLHttpRequest\\b|\\bnew${S}+DOMParser\\b|\\bwindow\\.open${S}*\\(`, "u");
@@ -57,7 +56,7 @@ export function quoteSelectorLiterals(script: string): [string, string[]] {
   const fixed = script.replace(SELECTOR_CALL, (whole: string, name: string, quote: string, selector: string) => {
     const inner = quote === '"' ? "'" : '"';
     const repaired = selector.replace(UNQUOTED_VALUE, (part: string, attribute: string, op: string, value: string, mode: string | undefined) => {
-      const bare = strip(value, isSpace);
+      const bare = trimSpace(value);
       if (plainValue(bare)) return part;
       return `[${attribute}${op}${inner}${bare}${inner}${mode ?? ""}]`;
     });
@@ -175,17 +174,17 @@ export async function cmdEval(ctx: Ctx, argv: string[]): Promise<Result> {
 function decodeBase64(text: string): string {
   const data = text.replace(/[^A-Za-z0-9+/]/gu, "");
   if (data.length % 4 === 1) {
-    throw new PyException("Error", `Invalid base64-encoded string: number of data characters (${data.length}) cannot be 1 more than a multiple of 4`);
+    throw new TypedError("Error", `Invalid base64-encoded string: number of data characters (${data.length}) cannot be 1 more than a multiple of 4`);
   }
   const padded = text.replace(/[^A-Za-z0-9+/=]/gu, "");
   const needed = (4 - (data.length % 4)) % 4;
   const tail = padded.slice(padded.search(/=|$/u));
-  if (needed > 0 && tail.length < needed) throw new PyException("Error", "Incorrect padding");
+  if (needed > 0 && tail.length < needed) throw new TypedError("Error", "Incorrect padding");
   const bytes = Buffer.from(data, "base64");
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new PyException("UnicodeDecodeError", "'utf-8' codec can't decode the script's bytes: invalid UTF-8");
+    throw new TypedError("UnicodeDecodeError", "'utf-8' codec can't decode the script's bytes: invalid UTF-8");
   }
 }
 

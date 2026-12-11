@@ -4,11 +4,11 @@ import { installedDataDir } from "../control.ts";
 import { type JsonObject, type Value } from "../json.ts";
 import { abspath, currentDir, envSet, home, join, LINUX, purePath, xdgDir } from "../paths.ts";
 import { dumpsXml, type PlistValue } from "../plist.ts";
-import { reprStr } from "../py.ts";
-import { pySplitlines, pyStrip } from "../pystrings.ts";
 import { run, RunTimedOut } from "../proc/group.ts";
 import { cliHome } from "../usage.ts";
 import { HooksError } from "./model.ts";
+import { reprText } from "../util/repr.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
 
 export const LABEL = "dev.ardia.hooks";
 export const SERVICE = `${LABEL}.service`;
@@ -133,8 +133,8 @@ export async function agentState(tool: Tool = launchctl): Promise<JsonObject> {
   }
   if (result.returncode !== 0) return new Map<string, Value>([["loaded", false]]);
   const state: JsonObject = new Map<string, Value>([["loaded", true]]);
-  for (const line of pySplitlines(result.stdout)) {
-    const stripped = pyStrip(line);
+  for (const line of splitlines(result.stdout)) {
+    const stripped = trimSpace(line);
     const at = stripped.indexOf(" = ");
     if (at < 0) continue;
     const key = stripped.slice(0, at);
@@ -146,7 +146,7 @@ export async function agentState(tool: Tool = launchctl): Promise<JsonObject> {
 }
 
 export function systemdText(value: string): string {
-  if ([...value].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) throw new HooksError(`${reprStr(value)} has control characters, which a systemd unit can't hold`);
+  if ([...value].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) throw new HooksError(`${reprText(value)} has control characters, which a systemd unit can't hold`);
   return value.replace(/%/g, "%%");
 }
 
@@ -193,8 +193,8 @@ export async function serviceState(tool: Tool = systemctl): Promise<JsonObject> 
   }
   if (result.returncode !== 0) return new Map<string, Value>([["loaded", null]]);
   const values = new Map<string, string>();
-  for (const line of pySplitlines(result.stdout)) {
-    const stripped = pyStrip(line);
+  for (const line of splitlines(result.stdout)) {
+    const stripped = trimSpace(line);
     const at = stripped.indexOf("=");
     if (at >= 0) values.set(stripped.slice(0, at), stripped.slice(at + 1));
   }
