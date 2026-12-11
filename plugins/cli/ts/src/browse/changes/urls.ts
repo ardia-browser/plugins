@@ -52,12 +52,33 @@ export function cleanUrl(input: string): string {
   return `${scheme}://${netloc}${path}` + (keys.length ? `?${keys.join("&")}` : "");
 }
 
+export const UNQUOTE_ROUNDS = 3;
+
+export function fullyUnquoted(text: string): string {
+  let out = text;
+  for (let round = 0; round < UNQUOTE_ROUNDS && out.includes("%"); round += 1) {
+    const next = unquote(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function hidesSensitiveAssignment(text: string): boolean {
+  return fullyUnquoted(text)
+    .split(/[&;?#]/u)
+    .some((pair) => {
+      const at = pair.indexOf("=");
+      return at >= 0 && pair.slice(at + 1) !== "" && SENSITIVE_KEY.test(pair.slice(0, at));
+    });
+}
+
 export function maskedPair(part: string): string {
   const at = part.indexOf("=");
-  if (at < 0) return part;
+  if (at < 0) return hidesSensitiveAssignment(part) ? "…" : part;
   const name = part.slice(0, at);
   const value = part.slice(at + 1);
-  if (value && SENSITIVE_KEY.test(unquote(name))) return `${name}=…`;
+  if (value && (SENSITIVE_KEY.test(fullyUnquoted(name)) || hidesSensitiveAssignment(value))) return `${name}=…`;
   return part;
 }
 
@@ -70,9 +91,10 @@ export function maskedUrl(input: string): string {
   if (netloc.includes(":")) netloc = `[${netloc}]`;
   const port = portOf(parts.netloc);
   if (port !== null) netloc += `:${port}`;
+  const path = parts.path.split("/").map((segment) => segment.split(";").map((part, at) => (at === 0 ? part : maskedPair(part))).join(";")).join("/");
   const query = parts.query.split("&").filter((part) => part).map(maskedPair).join("&");
-  const fragment = parts.fragment.includes("=") ? "…" : parts.fragment;
-  return `${parts.scheme}://${netloc}${parts.path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
+  const fragment = fullyUnquoted(parts.fragment).includes("=") ? "…" : parts.fragment;
+  return `${parts.scheme}://${netloc}${path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
 }
 
 export function stripInlineRefs(text: string): string {

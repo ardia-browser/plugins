@@ -16,6 +16,10 @@ export const MAX_SCOPES = 20;
 
 export type Props = Map<string | null, unknown>;
 
+export const CHILD_FRAME = "ardiaChildFrame";
+export const FRAME_HANDLE = "ardiaFrameHandle";
+export const FRAME_SRC = "ardiaFrameSrc";
+
 export class Node {
   constructor(
     public role: string,

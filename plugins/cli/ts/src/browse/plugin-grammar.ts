@@ -100,7 +100,7 @@ function positionalRefusal(name: string, positionals: readonly string[]): string
   return undefined;
 }
 
-const HELP_WORDS = ["help", "--help", "-h"];
+const HELP_WORDS = ["help", "--help", "-h", "--help-all"];
 const VERSION_WORDS = ["--version", "-V"];
 
 function answeredByTheClient(rest: readonly string[]): boolean {

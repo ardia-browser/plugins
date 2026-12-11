@@ -69,12 +69,6 @@ export const REFUSAL_HINTS: Readonly<Record<string, string>> = {
   "on a tab that isn't off-screen": "Ardia sets a viewport only on a tab it has taken off-screen, which `ardia browse set viewport <w> <h>` does for a tab this session opened and never showed",
 };
 
-// A refusal's reason says which engine gave it. The two sets below are the reasons this code knows; a reason in neither
-// makes no claim about updating, so an engine's new reason is never taken for an old engine's limit.
-//
-// An engine before 0.2.49 gave these (a tab, an address or an option that only an update gets past), and the message
-// says an update fixes them. The engine since #5922 (ac_cli_token_policy.cc) still gives `on that target` and
-// `while a private window is open`, so they are not here: no update lifts them.
 export const OLDER_ENGINE_REASONS: ReadonlySet<string> = new Set([
   "to that target",
   "to that URL",
@@ -82,9 +76,6 @@ export const OLDER_ENGINE_REASONS: ReadonlySet<string> = new Set([
   "with that option",
   "on a tab that isn't off-screen",
 ]);
-// What the current engine refuses on purpose: a call that would act on every profile, private ones too, not only the
-// tab the command drives (spec/control-socket.md, "Private stays private on the token connection too"). No update
-// lifts these, so the message says it is on purpose and what to do instead.
 export const ON_PURPOSE_REASONS: ReadonlySet<string> = new Set(["on the browser target", "with browserContextId", "on a token connection"]);
 
 export function refusalReason(text: string, method: string): string {

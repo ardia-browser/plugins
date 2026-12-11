@@ -12,7 +12,6 @@ function refused(method: string, command: string): Gated {
   return (error as Gated).during(command);
 }
 
-// The reply of an engine that carries a reason, as ac_cli_token_policy.cc words it: "ardia: <method> <reason> isn't allowed for the ardia command".
 function refusedWith(method: string, reason: string, command: string | null): Gated {
   const error = failure(method, new CommandFailed("m", { code: -32000, message: `ardia: ${method} ${reason} isn't allowed for the ardia command` }));
   expect(error).toBeInstanceOf(Gated);
@@ -108,7 +107,6 @@ test("only a reason an older engine gave says that updating lifts the limit", ()
   for (const reason of ["to that URL", "with that option", "on a tab the ardia command didn't open", "on a tab that isn't off-screen"]) {
     expect(refusedWith("Emulation.setDeviceMetricsOverride", reason, "set viewport").text).toContain("Ardia 0.2.49 or later has no such limit");
   }
-  // The current engine still refuses a target it keeps for itself, and a trace while a private window is open: an update changes neither.
   const target = refusedWith("Page.navigate", "on that target", "open");
   expect(target.text).toContain("but not on that target");
   expect(target.text).toContain("the tab is gone, isn't a web page");
@@ -116,14 +114,13 @@ test("only a reason an older engine gave says that updating lifts the limit", ()
   const trace = refusedWith("Tracing.start", "while a private window is open", "trace start");
   expect(trace.text).toContain("but not while a private window is open");
   expect(trace.text).not.toMatch(UPDATE_ADVICE);
-  // A reason this command doesn't know yet is not assumed to come from an older engine.
   const unknown = refusedWith("Page.navigate", "while the tab is frozen", "open");
   expect(unknown.text).toContain("but not while the tab is frozen");
   expect(unknown.text).not.toMatch(UPDATE_ADVICE);
 });
 
 test("the help says these commands need Ardia 0.2.49 or later, which an update fixes", () => {
-  const overview = commandHelp(undefined);
+  const overview = commandHelp("--all");
   expect(overview).toContain("Need Ardia 0.2.49 or later: cookies, state save (and state load of a file with cookies), set device|geo|\noffline|headers|credentials|media, network route");
   expect(overview).toContain("updating Ardia fixes it");
   expect(overview).toContain("set viewport works on a tab this session opened and never showed");
@@ -139,7 +136,7 @@ test("the help says these commands need Ardia 0.2.49 or later, which an update f
 
 test("the help says download, wait --download and set permission are blocked on purpose by the current Ardia, and that an update doesn't lift it", () => {
   const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/gu, " ");
-  const overview = flat(commandHelp(undefined));
+  const overview = flat(commandHelp("--all"));
   expect(overview).toContain("download, wait --download and set permission (and clipboard read|write) are the exception");
   expect(overview).toContain("blocks them on the browser target on purpose");
   expect(overview).toContain("updating Ardia doesn't lift it");

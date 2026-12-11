@@ -2,7 +2,7 @@ export type Options = Record<string, unknown>;
 
 export const MAX_STDIN = 1024 * 1024;
 export const HTTP_ONLY = ["llms", "require_md", "raw", "fast"];
-export const ALIASES = { "-s": "--selector" };
+export const ALIASES = { "-s": "--selector", "--js": "--tabs" };
 
 export const URL_FLAGS: Readonly<Record<string, "bool" | "value">> = {
   "--raw": "bool",
@@ -32,6 +32,9 @@ export function flags(): Record<string, "bool" | "value" | "multi"> {
     "--where": "multi",
     "--block": "value",
     "--nav": "bool",
+    "--tabs": "bool",
+    "--fetch": "bool",
+    "--max-chars": "value",
   };
 }
 

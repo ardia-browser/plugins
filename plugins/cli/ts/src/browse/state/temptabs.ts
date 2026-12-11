@@ -25,6 +25,8 @@ export type TempTabState = {
   forgetTarget(targetId: string): void;
   appTabOf?(targetId: string): string | undefined;
   dropRecorded?(app: string | undefined): void;
+  closingTarget?(targetId: string): void;
+  notClosing?(targetId: string): void;
 };
 
 type DestroyWatch = {
@@ -34,6 +36,7 @@ type DestroyWatch = {
 };
 
 function watchDestroyed(state: TempTabState, targetIds: readonly string[]): DestroyWatch {
+  for (const targetId of targetIds) state.closingTarget?.(targetId);
   const watched = new Set(targetIds);
   const destroyed = new Set<string>();
   const waiters = new Set<(event: boolean) => void>();
@@ -76,6 +79,7 @@ function watchDestroyed(state: TempTabState, targetIds: readonly string[]): Dest
       }),
     stop: () => {
       wake(false);
+      for (const targetId of watched) if (!destroyed.has(targetId)) state.notClosing?.(targetId);
       const list = state.listeners;
       if (list !== undefined) {
         const at = list.indexOf(listener);

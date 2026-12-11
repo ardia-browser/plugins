@@ -334,7 +334,9 @@ export async function sessionFor(state: State, key: string): Promise<[string | n
 }
 
 function call(state: State, method: string, params: unknown, session: string | null, timeout: number): Promise<CdpResult> {
-  return (state.browser as Browser).send(method, params as CdpResult, { session, timeout, mutation: true });
+  const closing = method === "Target.closeTarget" && params !== null && typeof params === "object" ? (params as Record<string, unknown>)["targetId"] : null;
+  const send = () => (state.browser as Browser).send(method, params as CdpResult, { session, timeout, mutation: true });
+  return typeof closing === "string" ? state.sendClose(closing, send) : send();
 }
 
 export async function send(state: State, key: string, method: string, params: unknown, timeout: number): Promise<[CdpResult, RawStatus]> {
