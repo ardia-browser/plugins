@@ -355,14 +355,3 @@ export function parseDuration(value: string): Duration {
   return { ms: BigInt(Math.trunc(product)) };
 }
 
-export function secondsOf(text: string | undefined): number | undefined {
-  if (!text) return undefined;
-  const [number, unit] = unitSplit(trimSpace(text), ["ms", "s", "m"]);
-  const digits = decimalNumber(number);
-  if (digits === undefined) return undefined;
-  return Number(digits) * ({ ms: 0.001, s: 1, m: 60 } as Record<string, number>)[unit ?? "ms"]!;
-}
-
-export function plainNumber(text: string): boolean {
-  return decimalNumber(text) !== undefined;
-}

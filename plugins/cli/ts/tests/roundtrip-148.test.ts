@@ -5,7 +5,8 @@ import { rebound, SHORT_VALUE_FLAGS, VALUE_FLAGS_TAKEN } from "../src/browse/eng
 import { asksHelp } from "../src/browse/commands/index.ts";
 import { labelShaped } from "../src/browse/commands/act.ts";
 import { type Field, fieldLine, fieldSpecs, formSummary, maskedValue, rowsText, secretFacts, shownInvalid, splitTop } from "../src/browse/commands/extract.ts";
-import { absoluteUrls, contentOf, DEADLINE, FETCH_ALL, fetchedOf, fetchedText, MAX_CHARS, NOT_STARTED, overallSeconds, share } from "../src/browse/commands/read-urls.ts";
+import { absoluteUrls, fetchedOf, fetchedText, MAX_CHARS, share } from "../src/browse/commands/read-urls.ts";
+import { contentOf, DEADLINE, FETCH_ALL, NOT_STARTED, overallSeconds } from "../src/browse/read/tabfetch.ts";
 import { refsOf } from "../src/browse/snapshot/collect.ts";
 import { type Ref, Refs, sameScope, type Snapshots } from "../src/browse/state/refs.ts";
 import { Element, type Page } from "../src/browse/state/page.ts";
