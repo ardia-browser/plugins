@@ -13,10 +13,10 @@ import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Result } from "../src/browse/daemon/render.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
 import { BrowseError, StaleRef, Usage } from "../src/browse/daemon-errors.ts";
-import { commandLimit as clientLimit } from "../src/browse/deadline.ts";
 import { canonical } from "../src/browse/engine/command.ts";
-import { commandLimit as daemonLimit } from "../src/browse/limits.ts";
+import { CLIENT_RULES, commandLimit } from "../src/browse/limits.ts";
 import { pluginVerdict } from "../src/browse/plugin-grammar.ts";
+import * as engine from "../src/browse/engine/step.ts";
 import { runHealed, runStep } from "../src/browse/engine/step.ts";
 import { commandName as scriptCommandName, cmdScript, refusedCall } from "../src/browse/script/script.ts";
 import { targetScope } from "../src/browse/state/state.ts";
@@ -103,8 +103,8 @@ describe("one session engine behind the CLI, batch, script/repl, stdio and MCP",
       expect(hasHelpFlag([word, "--help"])).toBe(true);
       expect(unsupportedReason([word], false)).toBeNull();
       expect(codeLine(`${word} --x 1`)).toBeNull();
-      expect(clientLimit(word, [], 25)).toBe(clientLimit("click", [], 25));
-      expect(daemonLimit(word, [], 25)).toBe(daemonLimit("click", [], 25));
+      expect(commandLimit(word, [], 25, CLIENT_RULES)).toBe(commandLimit("click", [], 25, CLIENT_RULES));
+      expect(commandLimit(word, [], 25)).toBe(commandLimit("click", [], 25));
       expect(subcommandFlagProblem(word, "list", ["--x"])).toBeUndefined();
       expect(pluginVerdict([word, "x"]).allowed).toBe(false);
     }
@@ -211,6 +211,56 @@ describe("one session engine behind the CLI, batch, script/repl, stdio and MCP",
     } finally {
       spy.restore();
     }
+  });
+
+  test("a single-shot daemon command runs through the engine's runCommand and settles failures exactly like a kernel step", async () => {
+    const { ctx } = rig();
+    const engineRuns: [string, string[]][] = [];
+    const realRun = engine.runCommand;
+    const engineSpy = spyOn(engine, "runCommand").mockImplementation(async (sub: Ctx, name: string, words: string[]) => {
+      engineRuns.push([name, [...words]]);
+      return realRun(sub, name, words);
+    });
+    const spy = spyDispatch((name, argv) => {
+      if (name !== "get") return null;
+      if (argv[0] === "gone") throw new BrowseError("That tab was closed", { targetId: "T_GONE" }, "tab_detached");
+      if (argv[0] === "crash") throw new TypeError("boom");
+      return new Result({ ran: name }, "✓ get");
+    });
+    try {
+      await withDaemon(ctx.state, async (daemon) => {
+        const ok = (await daemon.execute({ argv: ["get", "title"], options: {} } as never)) as unknown as [number, string, string];
+        expect(ok[0]).toBe(0);
+        expect(ok[1]).toBe("✓ get\n");
+        expect(engineRuns).toEqual([["get", ["title"]]]);
+        const [, stepError] = await runStep(ctx, ["get", "gone"]);
+        const gone = (await daemon.execute({ argv: ["get", "gone"], options: { json: true } } as never)) as unknown as [number, string, string];
+        expect(gone[0]).not.toBe(0);
+        expect(JSON.parse(gone[1])).toMatchObject({ success: false, error: stepError?.text, code: "tab_detached" });
+        const crashed = (await daemon.execute({ argv: ["get", "crash"], options: {} } as never)) as unknown as [number, string, string];
+        expect(crashed[0]).not.toBe(0);
+        expect(crashed[2]).toContain("get failed: TypeError: boom");
+        await expect(runStep(ctx, ["get", "crash"])).rejects.toThrow("boom");
+      });
+      expect(engineRuns.filter(([name]) => name === "get").length).toBeGreaterThanOrEqual(5);
+    } finally {
+      spy.restore();
+      engineSpy.mockRestore();
+    }
+  });
+
+  test("the engine settles a failed command preload like a failed command, and lets anything else crash", async () => {
+    const { ctx } = rig();
+    const [result, error] = await engine.runCommand(ctx, "get", ["title"], async () => {
+      throw new BrowseError("commands are still loading", null, "daemon_busy");
+    });
+    expect(result).toBeNull();
+    expect(error?.code).toBe("daemon_busy");
+    await expect(
+      engine.runCommand(ctx, "get", ["title"], async () => {
+        throw new TypeError("preload broke");
+      }),
+    ).rejects.toThrow("preload broke");
   });
 
   test("async steering notices from steps inside a batch reach the agent once, after the whole command, like any single-shot command", async () => {

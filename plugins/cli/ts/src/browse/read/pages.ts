@@ -5,21 +5,19 @@ import { capNotice, OUTPUT_CAP, Result, spillPageContent } from "../daemon/rende
 import { HTTPS_ONLY_NOTE, NavigationRefused, siteSilent, startNavigation, waitForLoad } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { normalizeUrl } from "../commands/parse.ts";
-import { blockedReason, CALL_MARGIN, contentOf, DEFAULT_CONCURRENCY, FETCH_ALL, MAX_BYTES, MAX_URLS, overallSeconds, TOTAL_BYTES } from "../commands/read-urls.ts";
 import { sendLeanMode } from "../commands/setup.ts";
-import { cmdTab } from "../commands/tabs.ts";
 import { READPAGES_EXTRACT, READPAGES_LINKS } from "../js/index.ts";
 import { add, count, flag } from "../metrics.ts";
 import { CRASHED, Page, quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
-import { activeTarget, REATTACH_TRIES, targetScope } from "../state/state.ts";
+import { activeTarget, REATTACH_TRIES } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { monotonic } from "../state/wait.ts";
-import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch } from "./args.ts";
 export { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch };
 import { htmlLinks, postProcess } from "./readurl.ts";
 import { dedupeChrome } from "./chrome.ts";
+import { blockedReason, extractedOf, fetchingPage, fetchInTab, inTabFetchOf, MAX_URLS, urlOrigin } from "./tabfetch.ts";
 import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, type Pinned, UrlCredentials } from "./netguard.ts";
 import { AutoPdf, type Fetched, fetchUrl, run as fetchRun, SPA_HTML_MARKER } from "./fetch.ts";
 import { pageIsPdf, pageText } from "./pdftext.ts";
@@ -362,13 +360,7 @@ export function fit(heads: string[], texts: string[], hidden: number, limit: num
 export function render(records: readonly PageRecord[], options: Options, extra = ""): string {
   const heads = records.map((page, index) => redact(header(page, index + 1, records.length)));
   const rawTexts = records.map((page) => redact(String(page["text"] || (page["error"] ? "" : emptyNote(page)))));
-  const pageOrigins = records.map((page) => {
-    try {
-      return new URL(String(page["finalUrl"] || page["url"] || "")).origin;
-    } catch {
-      return "";
-    }
-  });
+  const pageOrigins = records.map((page) => urlOrigin(String(page["finalUrl"] || page["url"] || "")));
   const deduped = options["full"] || options["raw"] || options["selector"] ? { texts: rawTexts, omitted: 0 } : dedupeChrome(rawTexts, pageOrigins);
   const texts = deduped.texts;
   const chromeNote = deduped.omitted > 0 ? `[shared site chrome omitted: ${deduped.omitted} repeated line${deduped.omitted === 1 ? "" : "s"}; --full shows all]` : "";
@@ -927,23 +919,6 @@ export async function readIn(page: Page, url: string, selector: string | null, t
   return out;
 }
 
-export async function fetchInTab(
-  page: Page,
-  urls: readonly string[],
-  selector: string | null,
-  timeout: number,
-  autoMain: boolean,
-): Promise<{ raw: unknown; overall: number }> {
-  const perTimeout = Math.min(Math.max(timeout, 1), 60);
-  const overall = overallSeconds(urls.length, DEFAULT_CONCURRENCY, perTimeout);
-  const raw = await page.call(
-    FETCH_ALL,
-    [urls, MAX_BYTES, TOTAL_BYTES, DEFAULT_CONCURRENCY, Math.round(perTimeout * 1000), overall * 1000, selector, autoMain],
-    { frame: page.mainFrame, read: true, timeout: overall + CALL_MARGIN },
-  );
-  return { raw, overall };
-}
-
 export const readers = {
   makePage: (state: Ctx["state"], targetId: string): Page => new Page(state, targetId),
   readIn,
@@ -1255,34 +1230,29 @@ function fetchedRecordOf(
   options: Options,
   fallbackAllowed: boolean,
 ): PageRecord | null {
-  const url = String(rawItem["url"] ?? requestedUrl);
-  if (typeof rawItem["error"] === "string") {
+  const item = inTabFetchOf(rawItem, requestedUrl);
+  const { url, status, finalUrl, truncated, selectorMatched } = item;
+  if (item.error !== null) {
     if (fallbackAllowed) return null;
-    return { url, source: "fetch", error: blockedReason(rawItem["error"], origin, overall) };
+    return { url, source: "fetch", error: blockedReason(item.error, origin, overall) };
   }
-  const status = typeof rawItem["status"] === "number" ? rawItem["status"] : null;
-  const type = String(rawItem["contentType"] ?? "");
-  const finalUrl = typeof rawItem["finalUrl"] === "string" ? rawItem["finalUrl"] : url;
-  if (rawItem["binary"]) {
+  const type = item.contentType;
+  if (item.binary) {
     if (fallbackAllowed) return null;
     return { url, finalUrl, status, source: "fetch", error: `${type || "the body"} isn't text; \`ardia browse read --tabs ${url}\` loads it in a tab` };
   }
-  const truncated = Boolean(rawItem["truncated"]);
   if (fallbackAllowed && truncated) return null;
   if (fallbackAllowed && status !== null && status >= 400) return null;
   if (fallbackAllowed && finalUrl && hashRouted(finalUrl)) return null;
   if (fallbackAllowed && looksLikeLoginRedirect(url, finalUrl)) return null;
-  const selectorMatched = typeof rawItem["selectorMatched"] === "number" ? rawItem["selectorMatched"] : null;
   if (selector !== null && (selectorMatched === null || selectorMatched === 0)) {
     if (fallbackAllowed) return null;
     return { url, finalUrl, status, source: "fetch", error: `nothing on the page matches ${selector}` };
   }
-  const rawBody = neutralize(stripLoneSurrogates(String(rawItem["body"] ?? "")));
-  const lowerType = type.toLowerCase();
-  const wasHtml = Boolean(rawItem["wasHtml"]) || lowerType.includes("html") || (lowerType === "" && /^\s*<(?:!doctype|html|head|body)/iu.test(rawBody));
-  const keepChrome = Boolean(options["nav"]) || selectorMatched !== null;
-  const extracted = contentOf(rawBody, type, wasHtml, keepChrome, finalUrl);
-  const title = typeof rawItem["parsedTitle"] === "string" && rawItem["parsedTitle"] ? neutralize(stripLoneSurrogates(rawItem["parsedTitle"])) : extracted.title;
+  const rawBody = item.body;
+  const wasHtml = item.html;
+  const extracted = extractedOf(item, Boolean(options["nav"]) || selectorMatched !== null);
+  const title = extracted.title;
   const rawText = extracted.content;
   const trimmed = rawText.trim();
   if (fallbackAllowed) {
@@ -1325,20 +1295,12 @@ export async function readViaTabFetch(
 ): Promise<{ records: PageRecord[]; notice: string | null } | null> {
   const state = ctx.state;
   await state.connect();
-  const target = activeTarget(state);
-  const scoped = targetScope.getStore() ?? null;
   let notice: string | null = null;
   let page: Page;
   if (!fallbackAllowed) {
-    if (scoped !== null && !state.targetInfos.has(scoped)) await state.refreshTargets();
-    if (scoped !== null && !state.targetInfos.has(scoped)) throw new BrowseError("That tab was closed", { targetId: scoped }, "tab_gone");
-    if (target === null || !state.targetInfos.has(target)) {
-      await cmdTab(ctx, ["active"]);
-      notice = `→ Read through your active tab [${state.tabId(state.current as string)}], as \`tab active\` picks it`;
-    }
-    page = await state.page();
-    await page.refreshFrames();
+    ({ page, notice } = await fetchingPage(ctx));
   } else {
+    const target = activeTarget(state);
     if (target === null || !state.targetInfos.has(target)) return null;
     const knownUrl = String(state.pages.get(target)?.url || state.targetInfos.get(target)?.url || "");
     if (!originOfUrl(knownUrl)) return null;

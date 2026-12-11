@@ -9,7 +9,7 @@ import { withTarget } from "../state/state.ts";
 import { canonical } from "./command.ts";
 import { followsRedrawnRefs, MAX_HEALS, rebound, refuseRedrawnAction } from "./heal.ts";
 
-export type Ran = [Result | null, BrowseError | null];
+export type Ran = [Result, null] | [null, BrowseError];
 
 export type Healed = { result: Result | null; error: BrowseError | null; command: string[]; heals: string[] };
 
@@ -30,6 +30,23 @@ async function nestedScriptSource(ctx: Ctx, args: string[]): Promise<string> {
   return (await import("../local.ts")).scriptSource(args, ctx.cwd, (file: string) => ctx.path(file));
 }
 
+export async function runCommand(ctx: Ctx, name: string, words: string[], ready: () => Promise<void> = async () => {}): Promise<Ran> {
+  try {
+    await ready();
+    return [await dispatch(ctx, name, words), null];
+  } catch (error) {
+    if (error instanceof BrowseError) return [null, error];
+    throw error;
+  }
+}
+
+export function settledError(error: BrowseError, browser: { readonly alive: boolean; readonly closedByUs: boolean } | null): { error: BrowseError; lost: boolean } {
+  if (error instanceof ConnectionLost) return { error, lost: true };
+  if (browser === null || browser.alive || browser.closedByUs) return { error, lost: false };
+  if (error.cause instanceof ConnectionLost) return { error, lost: true };
+  return { error: new ConnectionLost(), lost: true };
+}
+
 export async function runStep(ctx: Ctx, argv: readonly string[], options: Options = {}, stdin: string | null = ctx.stdin): Promise<Ran> {
   if (argv.length === 0) return [null, new BrowseError("No command given")];
   const given = canonical(argv[0] as string);
@@ -37,15 +54,16 @@ export async function runStep(ctx: Ctx, argv: readonly string[], options: Option
   const name = repl ? "script" : given;
   const words = argv.slice(1);
   const helping = asksHelp(name, words);
+  let source: string | null;
   try {
-    const source = name === "script" && !helping ? await nestedScriptSource(ctx, words) : stdin;
-    const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, source, name);
-    sub.boundTarget = ctx.boundTarget;
-    return [await dispatch(sub, name, repl && !helping ? ["--repl", ...words] : words), null];
+    source = name === "script" && !helping ? await nestedScriptSource(ctx, words) : stdin;
   } catch (error) {
     if (error instanceof BrowseError) return [null, error];
     throw error;
   }
+  const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, source, name);
+  sub.boundTarget = ctx.boundTarget;
+  return runCommand(sub, name, repl && !helping ? ["--repl", ...words] : words);
 }
 
 function successorCommand(command: readonly string[], error: StaleRef): string[] | null {

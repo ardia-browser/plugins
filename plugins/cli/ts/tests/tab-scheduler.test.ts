@@ -1,6 +1,8 @@
 import "./libc-loaded.ts";
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { withSignal } from "../src/browse/cdp/cancel.ts";
+import * as commandsIndex from "../src/browse/commands/index.ts";
+import type { Ctx } from "../src/browse/commands/ctx.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { laneOf, SESSION_LANE } from "../src/browse/daemon/lanes.ts";
 import { Result } from "../src/browse/daemon/render.ts";
@@ -170,44 +172,48 @@ describe("the daemon runs other tabs beside the session's command", () => {
     const snapshotGate = gate();
     const events: string[] = [];
     const bound: (string | null)[] = [];
-    daemon.dispatch = async (ctx, name, argv) => {
+    const dispatched = spyOn(commandsIndex, "dispatch").mockImplementation(async (ctx: Ctx, name: string, argv: string[]) => {
       bound.push(ctx.boundTarget);
       events.push(`start ${name} ${argv.join(" ")}`.trim());
       if (name === "snapshot") await snapshotGate.wait;
       events.push(`end ${name}`);
       return new Result({}, `${name} done`);
-    };
-    const run = (argv: string[]) => withSignal(null, () => daemon.execute({ argv, options: {} }));
-    const snapshot = run(["snapshot"]);
-    await tick();
-    const other = await Promise.race([run(["cdp", "Runtime.evaluate", "--target", "t2"]), new Promise((resolve) => setTimeout(() => resolve("stuck"), 3000))]);
-    expect(other).not.toBe("stuck");
-    expect((other as [number, string])[1]).toBe("cdp done\n");
-    const switched = run(["tab", "t2"]);
-    await tick();
-    expect(events).toEqual(["start snapshot", "start cdp Runtime.evaluate --target t2", "end cdp"]);
-    snapshotGate.open();
-    await snapshot;
-    await switched;
-    expect(events.slice(3)).toEqual(["end snapshot", "start tab t2", "end tab"]);
-    expect(bound).toEqual([null, "T2", null]);
-    const sameTab = gate();
-    daemon.dispatch = async (_ctx, name) => {
-      events.push(`start ${name}`);
-      if (name === "snapshot") await sameTab.wait;
-      events.push(`end ${name}`);
-      return new Result({}, "ok");
-    };
-    events.length = 0;
-    const first = run(["snapshot"]);
-    await tick();
-    const queued = run(["cdp", "Runtime.evaluate", "--target", "t1"]);
-    await tick();
-    expect(events).toEqual(["start snapshot"]);
-    sameTab.open();
-    await first;
-    await queued;
-    expect(events).toEqual(["start snapshot", "end snapshot", "start cdp", "end cdp"]);
+    });
+    try {
+      const run = (argv: string[]) => withSignal(null, () => daemon.execute({ argv, options: {} }));
+      const snapshot = run(["snapshot"]);
+      await tick();
+      const other = await Promise.race([run(["cdp", "Runtime.evaluate", "--target", "t2"]), new Promise((resolve) => setTimeout(() => resolve("stuck"), 3000))]);
+      expect(other).not.toBe("stuck");
+      expect((other as [number, string])[1]).toBe("cdp done\n");
+      const switched = run(["tab", "t2"]);
+      await tick();
+      expect(events).toEqual(["start snapshot", "start cdp Runtime.evaluate --target t2", "end cdp"]);
+      snapshotGate.open();
+      await snapshot;
+      await switched;
+      expect(events.slice(3)).toEqual(["end snapshot", "start tab t2", "end tab"]);
+      expect(bound).toEqual([null, "T2", null]);
+      const sameTab = gate();
+      dispatched.mockImplementation(async (_ctx: Ctx, name: string) => {
+        events.push(`start ${name}`);
+        if (name === "snapshot") await sameTab.wait;
+        events.push(`end ${name}`);
+        return new Result({}, "ok");
+      });
+      events.length = 0;
+      const first = run(["snapshot"]);
+      await tick();
+      const queued = run(["cdp", "Runtime.evaluate", "--target", "t1"]);
+      await tick();
+      expect(events).toEqual(["start snapshot"]);
+      sameTab.open();
+      await first;
+      await queued;
+      expect(events).toEqual(["start snapshot", "end snapshot", "start cdp", "end cdp"]);
+    } finally {
+      dispatched.mockRestore();
+    }
     closeFd(daemon.lockFd);
   });
 });

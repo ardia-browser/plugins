@@ -7,11 +7,11 @@ import { LINUX } from "../paths.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
+import { DEFAULT_TIMEOUT_MS } from "./limits.ts";
 import { parseQsl, urlsplit } from "../util/url.ts";
 import { TypedError } from "../util/exceptions.ts";
 
 const LOSSY = "�";
-const DEFAULT_TIMEOUT_MS = 25000n;
 const URL_ENV = ["ARDIA_CDP_URL", "AGENT_BROWSER_CDP"];
 
 export class Refused extends Error {}
@@ -74,7 +74,7 @@ export function optionsFrom(found: Found): Options {
     maxOutput = parsed.value;
   } else if (stdoutIsFile()) maxOutput = 0n;
   const either2 = (key: string, variable: string) => found.flag(key) || truthy(env(variable));
-  const timeout: Value = either(env("AGENT_BROWSER_DEFAULT_TIMEOUT"), undefined) ?? DEFAULT_TIMEOUT_MS;
+  const timeout: Value = either(env("AGENT_BROWSER_DEFAULT_TIMEOUT"), undefined) ?? BigInt(DEFAULT_TIMEOUT_MS);
   const optional = (value: string | undefined): Value => value ?? null;
   const optionalFlag = (value: boolean | undefined): Value => value ?? null;
   const entries: JsonObject = new Map<string, Value>([

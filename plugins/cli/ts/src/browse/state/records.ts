@@ -1,5 +1,6 @@
 import { floatRepr, quote } from "../../json.ts";
 import { codePointCount, codePoints } from "../../util/codepoints.ts";
+import { monotonic } from "./wait.ts";
 
 export const CONSOLE_LIMIT = 1000;
 export const ERROR_LIMIT = 500;
@@ -109,10 +110,6 @@ export class Ring {
     this.total = 0;
     this.dropped = 0;
   }
-}
-
-function monotonic(): number {
-  return performance.now() / 1000;
 }
 
 export class NetworkLog {
