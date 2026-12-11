@@ -3082,7 +3082,7 @@ HOME=/tmp/ardia-cli-home ARDIA_CLI_URL=file:///tmp/ardia-cli-out/ardia-cli-0.0.1
 Any Chromium works for `--port`: `chromium --headless=new --remote-debugging-port=<port> --user-data-dir=<scratch>`.
 
 `bun run test` in `plugins/cli/ts` runs the unit and process tests (`ts/tests`, every file but the parity runner's
-and the m3 replay corpus, `--parallel`); `bun run test:replay` runs the replay corpus by itself. Tests that run the program need it built first (`sh scripts/build.sh`, giving `ts/dist/ardia-ts` and
+and the m3 replay corpus, one `bun test` process per file through `ts/scripts/test-runner.ts`, see the README's Test); `bun run test:replay` runs the replay corpus by itself. Tests that run the program need it built first (`sh scripts/build.sh`, giving `ts/dist/ardia-ts` and
 its addon; `ARDIA_TS_CLI` names another build). Besides the browse tests (Testing it, above) they cover config and
 theme commands, userscripts (matching, import confinement, store rollback and recovery, symlink refusal), hooks,
 plugins, skills, telemetry and feedback against local stubs, and `ts/tests/shipping/`: `build-smoke.test.ts`

@@ -53,7 +53,12 @@ bun run test:replay
 bun run test:parity
 ```
 
-`bun run test` runs every file under `ts/tests` except `ts/tests/parity` and the m3 replay corpus, in parallel.
+`bun run test` runs every file under `ts/tests` except `ts/tests/parity` and the m3 replay corpus, in parallel, each
+file in its own `bun test` process (`ts/scripts/test-runner.ts`; `--jobs`/`ARDIA_TEST_JOBS` sets how many at once,
+`--file-timeout`/`ARDIA_TEST_FILE_TIMEOUT_MS` how long one file may take before its process group is killed, 5 minutes
+by default). Never `bun test --parallel` on Bun 1.3: it reuses a process across files with `--isolate`, and a garbage
+collection that finalizes an earlier file's stdio inside `spawnSync` can spin that call forever (oven-sh/bun#44581).
+Extra arguments go to each `bun test`, except paths, which pick the files.
 `bun run test:replay` replays the m3 recordings (`ts/tests/m3/replay-corpus.test.ts`, macOS only) by themselves,
 since the replay diverges when other test files take its CPU (#192). `bun run test:parity` runs the
 parity cases: each `ardia` call in `ts/tests/parity/cases` checked against its captured result (`docs/cli.md` › Test).
