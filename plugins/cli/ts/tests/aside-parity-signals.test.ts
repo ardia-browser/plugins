@@ -400,7 +400,7 @@ describe("State records async steering signals", () => {
       expect(primary[2]).toContain("Later | https://later.test/");
       const doc = fs.readFileSync(path.join(import.meta.dir, "..", "assets", "skill", "references", "script.md"), "utf8");
       expect(doc).not.toContain("after any reply");
-      expect(doc).toContain("after the reply to the next command on the session's own tab, not after reads that run beside the queue");
+      expect(doc).toContain("after the reply to the session's next main-lane command (a `script` shows them after its own reply), not after reads that can run beside the queue");
       expect(doc).toContain("inside the untrusted-content markers");
     });
   });
