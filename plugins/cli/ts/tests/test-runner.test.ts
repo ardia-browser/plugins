@@ -1,0 +1,218 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { discoverTestFiles, fileFailed, matchGlob, parseRunnerArgs, runSuite } from "../scripts/test-runner.ts";
+
+const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) {
+    try {
+      fn();
+    } catch {}
+  }
+});
+
+function makeScratch(prefix: string): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, ms: number): Promise<boolean> {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
+    if (check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return check();
+}
+
+describe("package.json test runner guard", () => {
+  test("no package.json script uses bun test --parallel, avoiding Bun 1.3.14 isolate+spawnSync deadlocks", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(TS_DIR, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+    const scripts = pkg.scripts ?? {};
+    for (const [name, command] of Object.entries(scripts)) {
+      expect(command, `script ${name} must not use bun test --parallel`).not.toMatch(/\bbun\s+test\b[^\n]*--parallel\b/);
+    }
+    expect(scripts["test"]).toContain("scripts/test-runner.ts");
+    expect(scripts["test:parity"]).toContain("scripts/test-runner.ts");
+  });
+});
+
+describe("test-runner argument and glob handling", () => {
+  test("matchGlob matches exact paths, wildcards, and recursive prefixes", () => {
+    expect(matchGlob("tests/parity/parity.test.ts", "tests/parity/**")).toBe(true);
+    expect(matchGlob("tests/parity/sub/a.test.ts", "tests/parity/**")).toBe(true);
+    expect(matchGlob("tests/parity.test.ts", "tests/parity/**")).toBe(false);
+    expect(matchGlob("tests/m3/replay-corpus.test.ts", "tests/m3/replay-corpus.test.ts")).toBe(true);
+    expect(matchGlob("tests/m3/other.test.ts", "tests/m3/replay-corpus.test.ts")).toBe(false);
+    expect(matchGlob("tests/a1.test.ts", "tests/a?.test.ts")).toBe(true);
+    expect(matchGlob("tests/a12.test.ts", "tests/a?.test.ts")).toBe(false);
+  });
+
+  test("parseRunnerArgs parses flags, env overrides, and forwards bun test args", () => {
+    const parsed = parseRunnerArgs(
+      ["--root=./tests", "--exclude=tests/parity/**", "--jobs=4", "--file-timeout=12000", "-t", "smoke", "--", "--bail"],
+      {},
+      TS_DIR,
+    );
+    expect(parsed.roots).toEqual(["./tests"]);
+    expect(parsed.excludes).toEqual(["tests/parity/**"]);
+    expect(parsed.jobs).toBe(4);
+    expect(parsed.fileTimeoutMs).toBe(12_000);
+    expect(parsed.bunArgs).toEqual(["-t", "smoke", "--bail"]);
+
+    const fromEnv = parseRunnerArgs(["--root", "./tests"], { ARDIA_TEST_JOBS: "3", ARDIA_TEST_FILE_TIMEOUT_MS: "45000" }, TS_DIR);
+    expect(fromEnv.jobs).toBe(3);
+    expect(fromEnv.fileTimeoutMs).toBe(45_000);
+
+    expect(() => parseRunnerArgs(["--jobs=0"], {}, TS_DIR)).toThrow("invalid --jobs");
+    expect(() => parseRunnerArgs(["--file-timeout=abc"], {}, TS_DIR)).toThrow("invalid --file-timeout");
+  });
+
+  test("discoverTestFiles excludes ignored paths and orders larger files first", () => {
+    const dir = makeScratch("ardia-tr-disc-");
+    fs.mkdirSync(path.join(dir, "tests", "parity"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "tests", "m3"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "tests", "small.test.ts"), "export {};\n");
+    fs.writeFileSync(path.join(dir, "tests", "large.test.ts"), `${"x".repeat(512)}\n`);
+    fs.writeFileSync(path.join(dir, "tests", "helper.ts"), "export {};\n");
+    fs.writeFileSync(path.join(dir, "tests", "parity", "skip.test.ts"), "export {};\n");
+    fs.writeFileSync(path.join(dir, "tests", "m3", "replay-corpus.test.ts"), "export {};\n");
+
+    const found = discoverTestFiles({
+      roots: ["./tests"],
+      explicitPaths: [],
+      excludes: ["tests/parity/**", "tests/m3/replay-corpus.test.ts"],
+      cwd: dir,
+    });
+    expect(found).toEqual(["tests/large.test.ts", "tests/small.test.ts"]);
+
+    const explicit = discoverTestFiles({
+      roots: ["./tests"],
+      explicitPaths: ["tests/small.test.ts"],
+      excludes: ["tests/parity/**"],
+      cwd: dir,
+    });
+    expect(explicit).toEqual(["tests/small.test.ts"]);
+  });
+});
+
+describe("test-runner process isolation, timeout, and pipe hygiene", () => {
+  test("runs passing and failing files in separate processes and reports failures accurately", async () => {
+    const dir = makeScratch("ardia-tr-basic-");
+    fs.writeFileSync(
+      path.join(dir, "ok.test.ts"),
+      'import { expect, test } from "bun:test";\ntest("passes", () => { expect(2 + 2).toBe(4); });\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, "bad.test.ts"),
+      'import { expect, test } from "bun:test";\ntest("fails", () => { expect(1).toBe(2); });\n',
+    );
+
+    const suite = await runSuite(["ok.test.ts", "bad.test.ts"], {
+      cwd: dir,
+      jobs: 2,
+      fileTimeoutMs: 20_000,
+      bunArgs: [],
+    });
+    expect(suite.abortedSignal).toBeNull();
+    const byFile = new Map(suite.results.map((r) => [r.file, r]));
+    expect(fileFailed(byFile.get("ok.test.ts")!)).toBe(false);
+    expect(fileFailed(byFile.get("bad.test.ts")!)).toBe(true);
+    expect(byFile.get("bad.test.ts")!.code).not.toBe(0);
+  }, 30_000);
+
+  test("enforces per-file timeout and reaps the hung worker's child process group", async () => {
+    const dir = makeScratch("ardia-tr-timeout-");
+    const pidFile = path.join(dir, "child.pid");
+    cleanups.push(() => {
+      try {
+        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+    fs.writeFileSync(
+      path.join(dir, "hang.test.ts"),
+      [
+        'import { test } from "bun:test";',
+        'import { spawn } from "node:child_process";',
+        'import fs from "node:fs";',
+        'test("hangs with a child in its process group", async () => {',
+        '  const child = spawn("/bin/sleep", ["60"], { stdio: "ignore" });',
+        `  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+        "  await new Promise(() => {});",
+        "}, 60_000);",
+        "",
+      ].join("\n"),
+    );
+
+    const suite = await runSuite(["hang.test.ts"], {
+      cwd: dir,
+      jobs: 1,
+      fileTimeoutMs: 800,
+      killEscalationMs: 300,
+      bunArgs: [],
+    });
+    const res = suite.results[0]!;
+    expect(res.timedOut).toBe(true);
+    expect(fileFailed(res)).toBe(true);
+    expect(res.elapsedMs).toBeLessThan(10_000);
+    expect(fs.existsSync(pidFile)).toBe(true);
+    const childPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+    expect(await until(() => !alive(childPid), 3_000)).toBe(true);
+  }, 30_000);
+
+  test("does not hang after a worker exits when a detached grandchild holds stdout open", async () => {
+    const dir = makeScratch("ardia-tr-pipe-");
+    const pidFile = path.join(dir, "grandchild.pid");
+    cleanups.push(() => {
+      try {
+        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+    fs.writeFileSync(
+      path.join(dir, "leak-fd.test.ts"),
+      [
+        'import { expect, test } from "bun:test";',
+        'import { spawn } from "node:child_process";',
+        'import fs from "node:fs";',
+        'test("spawns a detached grandchild inheriting stdout", () => {',
+        '  const child = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });',
+        `  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+        "  child.unref();",
+        "  expect(child.pid).toBeGreaterThan(0);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const suite = await runSuite(["leak-fd.test.ts"], {
+      cwd: dir,
+      jobs: 1,
+      fileTimeoutMs: 10_000,
+      postExitDrainMs: 250,
+      bunArgs: [],
+    });
+    const res = suite.results[0]!;
+    expect(fileFailed(res)).toBe(false);
+    expect(res.drainedAfterExit).toBe(true);
+    expect(res.elapsedMs).toBeLessThan(5_000);
+  }, 30_000);
+});

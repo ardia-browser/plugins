@@ -142,7 +142,14 @@ describe("stdio clients hold their input once the bytes waiting for the daemon r
     fs.copyFileSync(NATIVE, path.join(bin, "ardia"));
     fs.chmodSync(path.join(bin, "ardia"), 0o755);
     fs.copyFileSync(path.join(DIST, "ardia-libc.so"), path.join(bin, "ardia-libc.so"));
-    fs.writeFileSync(path.join(bin, "ardia-core"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const pidFile = path.join(dir, "core.pid");
+    cleanups.push(() => {
+      try {
+        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+    fs.writeFileSync(path.join(bin, "ardia-core"), `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
     const data = path.join(dir, "data");
     fs.mkdirSync(data, { mode: 0o700 });
     const child = spawn(path.join(bin, "ardia"), ["browse", "--session", "cold", "stdio"], {
