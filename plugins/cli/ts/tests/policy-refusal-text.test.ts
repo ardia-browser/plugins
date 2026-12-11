@@ -63,7 +63,7 @@ test("a refusal with a reason about the tab keeps its own message", () => {
 });
 
 test("the help says these commands need Ardia 0.2.49 or later, which an update fixes", () => {
-  const overview = commandHelp(undefined);
+  const overview = commandHelp("--all");
   expect(overview).toContain("Need Ardia 0.2.49 or later: cookies, state save (and state load of a file with cookies), set device|geo|\noffline|headers|credentials|media|permission, network route");
   expect(overview).toContain("updating Ardia fixes it");
   expect(overview).toContain("set viewport works on a tab this session opened and never showed");

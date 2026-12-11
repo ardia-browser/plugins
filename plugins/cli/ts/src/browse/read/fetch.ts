@@ -456,7 +456,7 @@ export function fastResult(url: string, found: FastResult): Result {
   );
 }
 
-const SPA_HTML_MARKER = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>|<noscript[^>]*>[\s\S]{0,240}(?:enable javascript|javascript (?:is )?required|turn javascript on)/iu;
+export const SPA_HTML_MARKER = /<div[^>]+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>|<noscript[^>]*>[\s\S]{0,240}(?:enable javascript|javascript (?:is )?required|turn javascript on)/iu;
 
 export async function run(given: string, options: ReadOptions, globalOptions: ReadOptions, guard: HopGuard | null = null): Promise<Result> {
   const url = normalizeUrl(given);

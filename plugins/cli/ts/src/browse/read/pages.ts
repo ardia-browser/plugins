@@ -11,20 +11,23 @@ import { capNotice, OUTPUT_CAP, Result, spillPageContent } from "../daemon/rende
 import { HTTPS_ONLY_NOTE, NavigationRefused, siteSilent, startNavigation, waitForLoad } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { normalizeUrl } from "../commands/parse.ts";
+import { blockedReason, CALL_MARGIN, contentOf, DEFAULT_CONCURRENCY, FETCH_ALL, MAX_BYTES, MAX_URLS, overallSeconds, TOTAL_BYTES } from "../commands/read-urls.ts";
 import { sendLeanMode } from "../commands/setup.ts";
+import { cmdTab } from "../commands/tabs.ts";
 import { READPAGES_EXTRACT, READPAGES_LINKS } from "../js/index.ts";
 import { add, count, flag } from "../metrics.ts";
 import { CRASHED, Page, quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
-import { REATTACH_TRIES } from "../state/state.ts";
+import { activeTarget, REATTACH_TRIES, targetScope } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { monotonic } from "../state/wait.ts";
+import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch } from "./args.ts";
 export { ALIASES, fetchOnly, flags, HTTP_ONLY, MAX_STDIN, type Options, readsStdin, relative, runsLocally, singleFetch };
 import { htmlLinks, postProcess } from "./readurl.ts";
 import { dedupeChrome } from "./chrome.ts";
 import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, type Pinned, UrlCredentials } from "./netguard.ts";
-import { AutoPdf, type Fetched, fetchUrl, run as fetchRun } from "./fetch.ts";
+import { AutoPdf, type Fetched, fetchUrl, run as fetchRun, SPA_HTML_MARKER } from "./fetch.ts";
 import { pageIsPdf, pageText } from "./pdftext.ts";
 import { afterSameDocument, arrivedText, beforeNavigating, settle, SETTLE_LIMIT } from "./settle.ts";
 
@@ -65,11 +68,29 @@ export function wantsPages(options: Options, positional: readonly string[]): boo
 }
 
 export function refuseAutoConflicts(options: Options): void {
-  if (!options["auto"]) return;
-  if (options["selector"]) throw new Usage("-s needs the browser's DOM, and read --auto reads pages over HTTP only; drop --auto to read the pages in Ardia");
-  if (!fetchOnly(options)) return;
-  const given = ["http", ...HTTP_ONLY].filter((name) => options[name]).map((name) => `--${name.replaceAll("_", "-")}`);
-  throw new Usage(`--auto picks HTTP or the browser for each page, so it can't go with ${given.join(", ")}; drop one of them`);
+  if (options["tabs"] && options["fetch"]) throw new Usage("--tabs and --fetch can't go together; drop one of them");
+  if (options["auto"]) {
+    if (options["tabs"] || options["fetch"]) throw new Usage("--auto reads pages over HTTP only, so it can't go with --tabs or --fetch; drop one of them");
+    if (options["selector"]) throw new Usage("-s needs the browser's DOM, and read --auto reads pages over HTTP only; drop --auto to read the pages in Ardia");
+    if (!fetchOnly(options)) return;
+    const given = ["http", ...HTTP_ONLY].filter((name) => options[name]).map((name) => `--${name.replaceAll("_", "-")}`);
+    throw new Usage(`--auto picks HTTP or the browser for each page, so it can't go with ${given.join(", ")}; drop one of them`);
+  }
+  if (options["fetch"]) {
+    if (fetchOnly(options)) throw new Usage("--fetch reads inside your browser tab, so it can't go with --http/--fast/--raw/--llms/--require-md; drop one of them");
+    if (options["links"] !== undefined) throw new Usage("--fetch only reads explicit URLs; drop --fetch to follow --links in tabs");
+    if (options["lean"]) throw new Usage("--lean applies to background reader tabs and can't go with --fetch; drop one of them");
+  }
+  if (options["tabs"] && fetchOnly(options)) {
+    throw new Usage("--tabs loads pages in background tabs, so it can't go with --http/--fast/--raw/--llms/--require-md; drop one of them");
+  }
+}
+
+export function parseMaxChars(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  const number = digitValue(value);
+  if (number === null || number < 1 || number > 10_000_000) throw new Usage(`--max-chars takes a positive whole number of characters, not ${value}`);
+  return number;
 }
 
 const URL_LIKE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]*/giu;
@@ -905,11 +926,29 @@ export async function readIn(page: Page, url: string, selector: string | null, t
   return out;
 }
 
+export async function fetchInTab(
+  page: Page,
+  urls: readonly string[],
+  selector: string | null,
+  timeout: number,
+  autoMain: boolean,
+): Promise<{ raw: unknown; overall: number }> {
+  const perTimeout = Math.min(Math.max(timeout, 1), 60);
+  const overall = overallSeconds(urls.length, DEFAULT_CONCURRENCY, perTimeout);
+  const raw = await page.call(
+    FETCH_ALL,
+    [urls, MAX_BYTES, TOTAL_BYTES, DEFAULT_CONCURRENCY, Math.round(perTimeout * 1000), overall * 1000, selector, autoMain],
+    { frame: page.mainFrame, read: true, timeout: overall + CALL_MARGIN },
+  );
+  return { raw, overall };
+}
+
 export const readers = {
   makePage: (state: Ctx["state"], targetId: string): Page => new Page(state, targetId),
   readIn,
   linksIn,
   readHttpOne,
+  fetchInTab,
 };
 
 export async function inLanes<T>(work: readonly T[], width: number, lane: (take: () => T | undefined) => Promise<void>): Promise<void> {
@@ -1206,8 +1245,176 @@ export function limitNote(found: number, limit: number, flagName: string): strin
   return `[read the first ${limit} of ${found} pages; ${flagName} ${Math.min(found, MAX_LIMIT)} for more]`;
 }
 
+function fetchedRecordOf(
+  rawItem: Record<string, unknown>,
+  requestedUrl: string,
+  origin: string,
+  overall: number,
+  selector: string | null,
+  options: Options,
+  fallbackAllowed: boolean,
+): PageRecord | null {
+  const url = String(rawItem["url"] ?? requestedUrl);
+  if (typeof rawItem["error"] === "string") {
+    if (fallbackAllowed) return null;
+    return { url, source: "fetch", error: blockedReason(rawItem["error"], origin, overall) };
+  }
+  const status = typeof rawItem["status"] === "number" ? rawItem["status"] : null;
+  const type = String(rawItem["contentType"] ?? "");
+  const finalUrl = typeof rawItem["finalUrl"] === "string" ? rawItem["finalUrl"] : url;
+  if (rawItem["binary"]) {
+    if (fallbackAllowed) return null;
+    return { url, finalUrl, status, source: "fetch", error: `${type || "the body"} isn't text; \`ardia browse read --tabs ${url}\` loads it in a tab` };
+  }
+  if (fallbackAllowed && status !== null && status >= 400) return null;
+  if (fallbackAllowed && finalUrl && hashRouted(finalUrl)) return null;
+  if (fallbackAllowed && looksLikeLoginRedirect(url, finalUrl)) return null;
+  const selectorMatched = typeof rawItem["selectorMatched"] === "number" ? rawItem["selectorMatched"] : null;
+  if (selector !== null && selectorMatched === 0) {
+    if (fallbackAllowed) return null;
+    return { url, finalUrl, status, source: "fetch", error: `nothing on the page matches ${selector}` };
+  }
+  const rawBody = neutralize(stripLoneSurrogates(String(rawItem["body"] ?? "")));
+  const lowerType = type.toLowerCase();
+  const wasHtml = Boolean(rawItem["wasHtml"]) || lowerType.includes("html") || (lowerType === "" && /^\s*<(?:!doctype|html|head|body)/iu.test(rawBody));
+  const keepChrome = Boolean(options["nav"]) || selectorMatched !== null;
+  const extracted = contentOf(rawBody, type, wasHtml, keepChrome, finalUrl);
+  const title = typeof rawItem["parsedTitle"] === "string" && rawItem["parsedTitle"] ? neutralize(stripLoneSurrogates(rawItem["parsedTitle"])) : extracted.title;
+  const rawText = extracted.content;
+  const trimmed = rawText.trim();
+  if (fallbackAllowed) {
+    if (botCheck(title, rawText, status, false) !== null) return null;
+    if (wasHtml) {
+      if (selector !== null) {
+        if (trimmed.length === 0 || (trimmed.length < 600 && SPA_SHELL.test(trimmed))) return null;
+      } else {
+        if (trimmed.length < MIN_USEFUL) return null;
+        if (trimmed.length < 600 && (SPA_HTML_MARKER.test(rawBody) || SPA_SHELL.test(trimmed))) return null;
+      }
+    } else if (trimmed.length === 0) {
+      return null;
+    }
+  }
+  const out: PageRecord = {
+    url,
+    finalUrl,
+    title,
+    status,
+    source: "fetch",
+    readAt: readAt(),
+    text: postProcess(rawText, options),
+  };
+  const challenge = botCheck(title, String(out["text"]), status);
+  if (challenge) out["note"] = challenge;
+  if (status !== null && status >= 400) out["error"] = `HTTP ${status}`;
+  return out;
+}
+
+export async function readViaTabFetch(
+  ctx: Ctx,
+  urls: readonly string[],
+  selector: string | null,
+  timeout: number,
+  options: Options,
+  fallbackAllowed: boolean,
+): Promise<{ records: PageRecord[]; notice: string | null } | null> {
+  const state = ctx.state;
+  await state.connect();
+  const target = activeTarget(state);
+  const scoped = targetScope.getStore() ?? null;
+  let notice: string | null = null;
+  let page: Page;
+  if (!fallbackAllowed) {
+    if (scoped !== null && !state.targetInfos.has(scoped)) await state.refreshTargets();
+    if (scoped !== null && !state.targetInfos.has(scoped)) throw new BrowseError("That tab was closed", { targetId: scoped }, "tab_gone");
+    if (target === null || !state.targetInfos.has(target)) {
+      await cmdTab(ctx, ["active"]);
+      notice = `→ Read through your active tab [${state.tabId(state.current as string)}], as \`tab active\` picks it`;
+    }
+    page = await state.page();
+    await page.refreshFrames();
+  } else {
+    if (target === null || !state.targetInfos.has(target)) return null;
+    const knownUrl = String(state.pages.get(target)?.url || state.targetInfos.get(target)?.url || "");
+    if (!originOfUrl(knownUrl)) return null;
+    try {
+      page = await state.page(target);
+      await page.refreshFrames();
+    } catch (error) {
+      if (commandWide(error) || !(quiet(error) || error instanceof CdpError || error instanceof CdpTimeout)) throw error;
+      return null;
+    }
+  }
+  const origin = originOfUrl(page.url);
+  if (!origin) {
+    if (!fallbackAllowed) throw new BrowseError("read --fetch needs an open http(s) tab to fetch from; open a page first or use `read --tabs <url>`", null, "not_web_page");
+    return null;
+  }
+  const records: PageRecord[] = new Array(urls.length);
+  const eligibleIndices: number[] = [];
+  const fallbackIndices: number[] = [];
+  urls.forEach((url, index) => {
+    const okScheme = originOfUrl(url) !== "";
+    if (!okScheme || carriesCredentials(url) || (fallbackAllowed && hashRouted(url))) {
+      if (fallbackAllowed) fallbackIndices.push(index);
+      else records[index] = { url: urlWithoutCredentials(url), source: "fetch", error: `${urlWithoutCredentials(url)} can't be fetched in-tab; use \`ardia browse read --tabs <url>\`` };
+      return;
+    }
+    eligibleIndices.push(index);
+  });
+  if (eligibleIndices.length === 0) {
+    if (!fallbackAllowed) return { records, notice };
+    return null;
+  }
+  const autoMain = selector === null && !options["nav"] && !ctx.options["full"];
+  for (let start = 0; start < eligibleIndices.length; start += MAX_URLS) {
+    const chunkIndices = eligibleIndices.slice(start, start + MAX_URLS);
+    const chunkUrls = chunkIndices.map((index) => urls[index] as string);
+    let raw: unknown;
+    let overall: number;
+    try {
+      ({ raw, overall } = await readers.fetchInTab(page, chunkUrls, selector, timeout, autoMain));
+    } catch (error) {
+      if (commandWide(error) || !fallbackAllowed || !(quiet(error) || error instanceof CdpError || error instanceof CdpTimeout)) throw error;
+      fallbackIndices.push(...eligibleIndices.slice(start));
+      break;
+    }
+    if (!Array.isArray(raw)) {
+      if (!fallbackAllowed) throw new BrowseError("read --fetch got no answer from the page", null, "page_script_error");
+      fallbackIndices.push(...chunkIndices);
+      continue;
+    }
+    for (let offset = 0; offset < chunkIndices.length; offset += 1) {
+      const index = chunkIndices[offset] as number;
+      const url = chunkUrls[offset] as string;
+      const rawItem = record(raw[offset]);
+      const built = fetchedRecordOf(rawItem, url, origin, overall, selector, options, fallbackAllowed);
+      if (built === null) fallbackIndices.push(index);
+      else records[index] = built;
+    }
+  }
+  if (fallbackIndices.length > 0) {
+    fallbackIndices.sort((a, b) => a - b);
+    const fallbackUrls = fallbackIndices.map((index) => urls[index] as string);
+    const tabRecords = await readTabs(ctx, fallbackUrls, selector, timeout, options);
+    fallbackIndices.forEach((index, pos) => {
+      records[index] = tabRecords[pos] as PageRecord;
+    });
+  }
+  return { records, notice };
+}
+
+function applyMaxChars(records: PageRecord[], maxChars: number | null): void {
+  if (maxChars === null) return;
+  for (const page of records) {
+    const text = page["text"];
+    if (typeof text === "string" && len(text) > maxChars) page["text"] = cut(text, maxChars);
+  }
+}
+
 export async function readLocal(options: Options, positional: string[], stdin: string | null, globalOptions: Options): Promise<Result> {
   refuseAutoConflicts(options);
+  const maxChars = parseMaxChars(options["max_chars"]);
   const urls = wantedUrls(options, positional, stdin);
   if (urls.length === 0) throw new Usage("Usage: ardia browse read <url>... [--stdin] [--links <pattern>] [-s <selector>] [--http]");
   const limit = pagesLimit(options, urls.length);
@@ -1217,13 +1424,17 @@ export async function readLocal(options: Options, positional: string[], stdin: s
   if (urls.length === 1 && globalOptions["out_body"]) {
     const one = await fetchOneOrPage(urls[0] as string, options, globalOptions);
     if (one instanceof Result) return one;
+    applyMaxChars([one], maxChars);
     return resultFor([one], options, globalOptions, extra);
   }
-  return resultFor(await readHttp(urls.slice(0, limit), options), options, globalOptions, extra);
+  const records = await readHttp(urls.slice(0, limit), options);
+  applyMaxChars(records, maxChars);
+  return resultFor(records, options, globalOptions, extra);
 }
 
 export async function run(ctx: Ctx, options: Options, positional: string[]): Promise<Result> {
   refuseAutoConflicts(options);
+  const maxChars = parseMaxChars(options["max_chars"]);
   let limit = parseLimit(options["limit"]);
   const timeout = pageTimeout(options);
   const selector = (options["selector"] as string | undefined) ?? null;
@@ -1278,6 +1489,7 @@ export async function run(ctx: Ctx, options: Options, positional: string[]): Pro
   const extra = limitNote(urls.length, limit, "--limit");
   urls = urls.slice(0, limit);
   let records: PageRecord[];
+  let fetchNotice: string | null = null;
   if (fetchOnly(options)) {
     if (selector) throw new Usage("-s needs the browser's DOM; drop --http to read the pages in Ardia");
     const guardFor = options["links"] !== undefined ? sourceGuards(linkOrigins) : null;
@@ -1289,8 +1501,17 @@ export async function run(ctx: Ctx, options: Options, positional: string[]): Pro
   } else if (options["auto"]) {
     const discoveredFrom = options["links"] !== undefined ? linkOrigins : null;
     records = await readAuto(urls, timeout, options, discoveredFrom);
+  } else if (options["fetch"]) {
+    const got = await readViaTabFetch(ctx, urls, selector, timeout, options, false);
+    records = got?.records ?? [];
+    fetchNotice = got?.notice ?? null;
+  } else if (!options["tabs"] && !lean && options["links"] === undefined) {
+    const got = await readViaTabFetch(ctx, urls, selector, timeout, options, true);
+    records = got !== null ? got.records : await readTabs(ctx, urls, selector, timeout, options);
   } else records = await readTabs(ctx, urls, selector, timeout, options);
+  applyMaxChars(records, maxChars);
   const result = resultFor(records, options, ctx.options, [extra, listingNote].filter((part) => part).join("\n"), dataExtra);
+  if (fetchNotice) result.notice = [fetchNotice, result.notice].filter(Boolean).join("\n");
   if (listingFailed) result.failed = true;
   return result;
 }

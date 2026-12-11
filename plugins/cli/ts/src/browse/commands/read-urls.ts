@@ -235,7 +235,7 @@ export function absoluteUrls(given: readonly string[], base: string): string[] {
   });
 }
 
-function blockedReason(error: string, origin: string, overall: number): string {
+export function blockedReason(error: string, origin: string, overall: number): string {
   if (error === "timeout") return "timed out";
   if (error === DEADLINE) return `stopped at the ${overall} s limit for the whole command (fewer addresses, or --concurrency, finishes sooner)`;
   if (error === NOT_STARTED) return `not fetched: the ${overall} s limit for the whole command ran out first`;

@@ -26,7 +26,7 @@ import { Usage as DaemonUsage } from "./daemon-errors.ts";
 import { NoDaemon } from "./session.ts";
 import { pythonStdioErrors } from "./stdio.ts";
 
-const HELP_WORDS = ["help", "--help", "-h"];
+const HELP_WORDS = ["help", "--help", "-h", "--help-all"];
 const CLOSED = 141;
 const INTERRUPTED = 130;
 const RESERVED_STATUS = 253;
@@ -120,10 +120,17 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
   }
   const { found, rest } = parsed;
   const asJson = Boolean(found.flag("json")) || truthy(process.env.AGENT_BROWSER_JSON);
-  const help = rest.length === 0 || HELP_WORDS.includes(rest[0] as string) ? rest[1] : hasHelpFlag(rest) && !["--version", "-V"].includes(rest[0] as string) ? rest[0] : null;
+  const helpAll = rest[0] === "--help-all" || (rest[0] === "help" && (rest[1] === "--all" || rest[1] === "--help-all"));
+  const help = helpAll
+    ? "--all"
+    : rest.length === 0 || HELP_WORDS.includes(rest[0] as string)
+      ? rest[1]
+      : hasHelpFlag(rest) && !["--version", "-V"].includes(rest[0] as string)
+        ? rest[0]
+        : null;
   if (help !== null) {
     const { commandHelp } = await import("./help.ts");
-    printer.out(`${commandHelp(help)}\n`);
+    printer.out(`${commandHelp(helpAll ? undefined : help, helpAll)}\n`);
     return { status: printer.closed ? CLOSED : 0, crash: printer.crash };
   }
   if (rest[0] === "--version" || rest[0] === "-V") {

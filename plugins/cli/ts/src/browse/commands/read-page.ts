@@ -80,6 +80,13 @@ export async function pageScope(page: Page, frame: string): Promise<string> {
 export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, pages.flags(), pages.ALIASES);
   pages.refuseAutoConflicts(options);
+  const maxChars = pages.parseMaxChars(options["max_chars"]);
+  if (options["tabs"] || options["fetch"]) {
+    const mode = options["fetch"] ? "--fetch" : "--tabs";
+    if (options["data"]) throw new Usage(`${mode} reads explicit URLs, so it can't go with --data, which reads this tab's embedded JSON; drop one of them`);
+    if (scrolls(options)) throw new Usage(`${mode} reads explicit URLs, so it can't go with --scroll, which scrolls this tab's list; drop one of them`);
+    if (!pages.wantsPages(options, args)) throw new Usage(`read ${mode} needs URLs to read (or --stdin)`);
+  }
   if (options["auto"]) {
     if (options["data"]) throw new Usage("--auto reads pages over HTTP, so it can't go with --data, which reads this tab's embedded JSON; drop one of them");
     if (scrolls(options)) throw new Usage("--auto reads pages over HTTP, so it can't go with --scroll, which scrolls this tab's list; drop one of them");
@@ -126,6 +133,7 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
     if (framed) content = content ? `${content}\n\n${framed}` : framed;
   }
   content = postProcess(content, options);
+  if (maxChars !== null && pages.len(content) > maxChars) content = pages.cut(content, maxChars);
   pages.noteVirtualized(content);
   const scope = options["selector"] ? "" : await pageScope(page, frame);
   const readTime = pages.readAt();

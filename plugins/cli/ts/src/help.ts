@@ -2,53 +2,56 @@ import { isatty } from "node:tty";
 import { charCount, isWhitespace, left, strip } from "./py.ts";
 
 const DESCRIPTION =
-  "Control a running Ardia from the terminal. ardia browse drives the browser (ardia browse --help); ardia computer operates native Mac apps through the bundled cua-driver (ardia computer --help). Agents: skip if an ardia skill is already in your context; otherwise run ardia --skill.";
+  "Control a running Ardia from the terminal. Use `ardia repl` or `ardia browse` for the browser (ardia browse --help), `ardia computer` for native Mac apps (ardia computer --help), and `ardia --skill` for the agent skill.";
 
-const EPILOG = `Shared options go before the command or after it, for the commands that take them:
-  --port N        a plain DevTools server on 127.0.0.1:N (testing; $ARDIA_PORT)
-  --ws URL        a browser WebSocket URL ($ARDIA_WS)
-  --data-dir DIR  the Ardia data dir ($ARDIA_DATA_DIR, else the installed app's)
+const EPILOG = `Shared options go before or after the command (a flag wins over its env var):
+  --port N        plain DevTools server on 127.0.0.1:N ($ARDIA_PORT)
+  --ws URL        browser WebSocket URL ($ARDIA_WS)
+  --data-dir DIR  Ardia data dir ($ARDIA_DATA_DIR, else the installed app's)
   --timeout S     and --json
-A flag wins over its environment variable.
 
 Examples:
-  ardia --port 9222 browse snapshot -i
-  ardia browse --port 9222 snapshot -i
-  ardia windows --json
+  ardia repl --close -e "return await withTab('https://example.com', (p) => p.read())"
+  ardia browse here
   ardia tabs --json
-  ardia groups create tab-1 tab-2 --name Work --icon \u{1f680}
-  ardia methods
   ardia call run -p command=newTab
 `;
 
-const COMMANDS: [string, string][] = [
-  ["browse", "drive the browser with agent-browser's commands (ardia browse --help)"],
-  ["notes", "read and write notes (ardia notes --help)"],
-  ["computer", "operate native Mac apps through the bundled cua-driver: computer use (ardia computer --help)"],
+const CORE_COMMANDS: [string, string][] = [
+  ["browse", "drive the browser (ardia browse --help; repl for multi-step JS)"],
+  ["computer", "operate native Mac apps through the bundled cua-driver (ardia computer --help)"],
+  ["tabs", "list and organize tabs"],
+  ["notes", "read and write per-site notes (ardia notes --help)"],
+  ["config", "read, write and check config.json"],
+  ["mcp", "run or install the Ardia MCP server (ardia mcp --help)"],
+  ["skills", "print or install the ardia agent skill"],
+  ["call", "send any method to Ardia's control socket (ardia methods lists them)"],
+];
+
+const MORE_COMMANDS: [string, string][] = [
+  ["repl", "persistent Playwright-syntax JS REPL (shortcut for ardia browse repl)"],
+  ["windows", "list Ardia's windows and their tabs"],
+  ["groups", "list and organize tab groups"],
+  ["apply", "apply several tab and group operations at once (JSON)"],
   ["pinned", "list favorites and pinned tabs"],
   ["history", "list recent history"],
-  ["skills", "print or install the ardia agent skill"],
-  ["scripts", "write, test and install userscripts"],
-  ["config", "read, write and check config.json"],
-  ["theme", "make, pick, edit and check themes"],
   ["run", "run one of Ardia's commands"],
   ["commands", "list the commands ardia run can run"],
-  ["windows", "list Ardia's windows and their tabs"],
+  ["methods", "list the methods ardia call can send"],
   ["events", "print events as they happen"],
   ["on", "run a program for each event"],
   ["hooks", "run hooks from hooks.json, at login if you like"],
-  ["tabs", "list and organize tabs"],
-  ["groups", "list and organize tab groups"],
-  ["apply", "apply several tab and group operations at once (JSON)"],
-  ["call", "send any method to Ardia's control socket (ardia methods lists them)"],
-  ["methods", "list the methods ardia call can send"],
+  ["scripts", "write, test and install userscripts"],
+  ["theme", "make, pick, edit and check themes"],
   ["plugins", "install, list and manage plugins"],
+  ["guide", "print a bundled reference guide (ardia guide repl)"],
   ["feedback", "report a problem or idea to Ardia's developer (agents welcome)"],
   ["star", "star the Ardia repo on GitHub, only after the user says yes"],
 ];
 
 const OPTIONS: [string, string][] = [
   ["-h, --help", "show this help message and exit"],
+  ["--help-all", "show all commands with descriptions and exit"],
   ["--version", "show program's version number and exit"],
   ["--skill", "print the agent skill that ships with this ardia (SKILL.md) and exit; same as ardia skills get"],
 ];
@@ -133,17 +136,18 @@ function columns(): number | undefined {
   return terminal && width > 0 ? width : 80;
 }
 
-export function render(): string | undefined {
+export function render(all = false): string | undefined {
   const width = columns();
-  return width === undefined ? undefined : renderAt(width);
+  return width === undefined ? undefined : renderAt(width, all);
 }
 
-export function renderAt(columnCount: number): string | undefined {
+export function renderAt(columnCount: number, all = false): string | undefined {
   if (columnCount < 2) return undefined;
   const width = columnCount - 2;
   const maxHelpPosition = Math.min(24, Math.max(width - 20, 4));
+  const shownCommands = all ? [...CORE_COMMANDS, ...MORE_COMMANDS] : CORE_COMMANDS;
   const longest = Math.max(
-    ...COMMANDS.map(([name]) => charCount(name) + 4),
+    ...shownCommands.map(([name]) => charCount(name) + 4),
     ...OPTIONS.map(([name]) => charCount(name) + 2),
     "<command>".length + 2,
   );
@@ -163,11 +167,24 @@ export function renderAt(columnCount: number): string | undefined {
     for (const line of lines.slice(1)) out += `${" ".repeat(helpPosition)}${line}\n`;
     return out;
   };
-  let text = `usage: ${USAGE}\n\n${DESCRIPTION}\n\n\npositional arguments:\n  <command>\n`;
-  for (const [name, help] of COMMANDS) {
-    const shown = item(4, name, help);
+  let text = `usage: ${USAGE}\n\n${DESCRIPTION}\n\n\ncore commands:\n`;
+  for (const [name, help] of CORE_COMMANDS) {
+    const shown = item(2, name, help);
     if (shown === undefined) return undefined;
     text += shown;
+  }
+  text += "\nmore commands:\n";
+  if (all) {
+    for (const [name, help] of MORE_COMMANDS) {
+      const shown = item(2, name, help);
+      if (shown === undefined) return undefined;
+      text += shown;
+    }
+  } else {
+    const names = wrap(MORE_COMMANDS.map(([name]) => name).join(", "), Math.max(width - 2, 11));
+    if (names === undefined) return undefined;
+    for (const line of names) text += `  ${line}\n`;
+    text += "  Run ardia --help-all for full descriptions (all commands work identically).\n";
   }
   text += "\n\noptions:\n";
   for (const [name, help] of OPTIONS) {

@@ -83,7 +83,7 @@ async function serveOnce(argv: string[], python: string | null): Promise<number 
   try {
     if (chosen.kind === "computer" || chosen.kind === "hooks" || chosen.kind === "on") return await (await import("./serve-commands.ts")).serveCommand(chosen, argv, python);
     const { serveHelp, serveListing } = await import("./serve.ts");
-    if (chosen.kind === "help") return serveHelp(argv, python);
+    if (chosen.kind === "help") return serveHelp(argv, python, Boolean(chosen.all));
     if (chosen.kind === "command") return await (await import("./runner.ts")).runCommand(chosen.route.command, argv, python);
     if (chosen.kind === "config") return await (await import("./config-commands.ts")).serve(chosen.command, python);
     if (chosen.kind === "scripts") return await (await import("./scripts/serve.ts")).serveScripts(chosen.args, argv, python);
