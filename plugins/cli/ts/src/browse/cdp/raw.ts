@@ -334,6 +334,8 @@ export async function sessionFor(state: State, key: string): Promise<[string | n
 }
 
 function call(state: State, method: string, params: unknown, session: string | null, timeout: number): Promise<CdpResult> {
+  const closing = method === "Target.closeTarget" && params !== null && typeof params === "object" ? (params as Record<string, unknown>)["targetId"] : null;
+  if (typeof closing === "string") state.closingTarget(closing);
   return (state.browser as Browser).send(method, params as CdpResult, { session, timeout, mutation: true });
 }
 

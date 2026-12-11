@@ -691,6 +691,8 @@
   };
   const pageTrackers = new WeakMap();
   const managedTabs = new Map();
+  const WAIT_EVENTS = ["popup", "download", "dialog"];
+  let contextHandle = null;
   const snapshotBaselines = new Map();
   const isPageHandle = (value) => value !== null && (typeof value === "object" || typeof value === "function") && pageHandles.has(value);
   const makePageApi = (target, tracker, onClose) => {
@@ -877,6 +879,7 @@
       upload: (selector, files) => pBrowse(["upload", selStr(selector, "page.upload()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
       setInputFiles: (selector, files) => pBrowse(["upload", selStr(selector, "page.setInputFiles()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
       setViewportSize: (size) => pBrowse("set", "viewport", String(coordOf(size && size.width, "width")), String(coordOf(size && size.height, "height"))).then(text),
+      viewportSize: () => pEvalIn(null, "page.viewportSize")("({ width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) })"),
       cdp: async (method, params, options) => cdpAnswer(options)(await pBrowse(cdpArgv(method, params, options))),
       cdpEvents: async (options) => (await pBrowse(["cdp", "events", ...devFlags(options, CDP_EVENT_FLAGS, "page.cdpEvents()")])).data,
       waitForCdpEvent: async (pattern, options) => {
@@ -1253,7 +1256,54 @@
         throw error;
       }
     };
+    const callableText = (value) => {
+      const shown = String(value ?? "");
+      return Object.freeze(Object.assign(() => shown, { toString: () => shown, toJSON: () => shown, valueOf: () => shown }));
+    };
+    const eventValue = (facts) => {
+      const given = plainObject(facts) ? facts : {};
+      if (given.event === "popup") return makePageHandle({ targetId: given.targetId, tabId: given.tabId, url: given.url, openedBySession: false }, false);
+      if (given.event === "download") {
+        return Object.freeze({
+          filename: String(given.filename ?? ""),
+          state: String(given.state ?? ""),
+          url: callableText(given.url),
+          guid: String(given.guid ?? ""),
+          suggestedFilename: () => String(given.filename ?? ""),
+          toJSON: () => ({ filename: String(given.filename ?? ""), state: String(given.state ?? ""), url: String(given.url ?? "") }),
+        });
+      }
+      if (given.event === "dialog") {
+        const autoAccepted = given.autoAccepted === true;
+        const answer = (verb, value) => (autoAccepted ? Promise.resolve(undefined) : pBrowse("dialog", verb, ...(value === undefined || value === null ? [] : [String(value)])).then(() => undefined));
+        return Object.freeze({
+          type: callableText(given.type),
+          message: callableText(given.message),
+          defaultValue: callableText(given.defaultValue),
+          autoAccepted,
+          accept: (promptText) => answer("accept", promptText),
+          dismiss: () => answer("dismiss"),
+          toJSON: () => ({ type: String(given.type ?? ""), message: String(given.message ?? ""), defaultValue: String(given.defaultValue ?? ""), autoAccepted }),
+        });
+      }
+      return given;
+    };
+    const waitForEvent = async (event, options) => {
+      const name = String(event ?? "");
+      if (!WAIT_EVENTS.includes(name)) throw new TypeError(`page.waitForEvent() takes ${WAIT_EVENTS.map((item) => JSON.stringify(item)).join(", ")}, like page.waitForEvent("popup")`);
+      const opts = typeof options === "function" ? { predicate: options } : typeof options === "number" ? { timeout: options } : plainObject(options) ? options : {};
+      const limit = Number(opts.timeout);
+      const deadline = Number.isFinite(limit) && limit > 0 ? Date.now() + limit : null;
+      for (;;) {
+        const left = deadline === null ? null : Math.max(deadline - Date.now(), 1);
+        const answer = await request("waitEvent", bind({ argv: ["waitForEvent", name], event: name, ...(left === null ? {} : { timeout: left }) }));
+        const value = eventValue(answer.data);
+        if (typeof opts.predicate !== "function" || (await opts.predicate(value))) return value;
+      }
+    };
     Object.assign(pApi, {
+      waitForEvent,
+      context: () => browserContext(),
       locator: (selector, options) => makeLocator(filtered(selectorOf(selector, "page.locator()"), options)),
       getByRole: (role, options) => getBy.role(role, options),
       getByText: (value, options) => getBy.text(value, options),
@@ -1656,6 +1706,35 @@
     const active = all.find((t) => t.active || t.current) || all[0];
     if (!active) throw new Error("No active browser tab found");
     return makePageHandle(active, Boolean(active.openedBySession ?? active.owned));
+  };
+  const contextPages = () => {
+    const known = [page];
+    for (const handle of managedTabs.values()) if (!known.includes(handle)) known.push(handle);
+    Object.defineProperty(known, "then", {
+      enumerable: false,
+      value: (resolve, reject) => listTabs()
+        .then((tabs) => tabs.map((tab) => makePageHandle(tab, Boolean(tab.openedBySession ?? tab.owned))))
+        .then(resolve, reject),
+    });
+    return known;
+  };
+  const contextCookies = async (urls) => {
+    const list = urls === undefined || urls === null ? [] : Array.isArray(urls) ? urls.map(String) : [String(urls)];
+    const rowsOf = (answer) => (Array.isArray(answer) ? answer : plainObject(answer) && Array.isArray(answer.cookies) ? answer.cookies : []);
+    if (list.length === 0) return rowsOf(await page.cookies());
+    return rowsOf(await page.cdp("Network.getCookies", { urls: list }));
+  };
+  const browserContext = () => {
+    if (contextHandle !== null) return contextHandle;
+    contextHandle = Object.freeze({
+      pages: contextPages,
+      newPage: (url, options) => openTab(url, options),
+      cookies: contextCookies,
+      clearCookies: () => page.cookies("clear"),
+      browser: () => null,
+      toJSON: () => "[BrowserContext]",
+    });
+    return contextHandle;
   };
   const getTabByTargetId = async (targetId) => {
     const id = String(targetId || "");

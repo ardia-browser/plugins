@@ -31,6 +31,7 @@ import { log } from "./log.ts";
 import { canonical } from "./names.ts";
 import { type Answer, encodeAnswer, joinedBatch, MAX_REQUEST, MAX_RESPONSE, type Options, pyValue, render, replyBytes, replyFloorBytes, Result, timedOut } from "./render.ts";
 import { redact } from "../../redact.ts";
+import { steeringNotice } from "./steering.ts";
 import { stripLoneSurrogates } from "../untrusted.ts";
 import { parseText } from "../../json.ts";
 import { dispatch, hooks } from "../commands/index.ts";
@@ -1130,7 +1131,8 @@ export class Daemon {
       if (hooks.afterCommand) await hooks.afterCommand(this.state);
       const notice = this.state.notice;
       this.state.notice = null;
-      answer = [answer[0], answer[1], (notice ? `${redact(notice)}\n` : "") + answer[2], ...(answer[3] ? [answer[3]] : [])] as Answer;
+      const steering = steeringNotice(this.state, options, answer[1] + answer[2]);
+      answer = [answer[0], answer[1], (notice ? `${redact(notice)}\n` : "") + answer[2] + steering, ...(answer[3] ? [answer[3]] : [])] as Answer;
       const batchClose = hooks.closeAfterBatch ? hooks.closeAfterBatch(this.state) : false;
       closeAfter = (this.closeAfterBatch || batchClose) && name === "batch" && answer[0] === 0;
       this.closeAfterBatch = false;
@@ -1320,6 +1322,7 @@ export class Daemon {
         }
         const app = state.appTabs.get(targetId);
         try {
+          state.closingTarget(targetId);
           await state.browser?.send("Target.closeTarget", { targetId });
           tally.closed += 1;
           state.dropRecorded(app);

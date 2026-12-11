@@ -133,7 +133,7 @@ function formatCell(
   const node = entry.node as Node;
   const parts: string[] = [];
   if (node.name) parts.push(quoted(node.role === "StaticText" ? node.name : shownName(node.name)));
-  const shown = attrs(node, urls).map((item) => {
+  const shown = attrs(node, urls, true).map((item) => {
     if (node.ref && item === `ref=${node.ref}`) return `@${node.ref}`;
     if (urls && node.url && item === `url=${node.url}` && (node.url.includes("|") || node.url.includes(",") || node.url.includes("]"))) {
       return `url=${quoted(node.url)}`;

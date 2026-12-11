@@ -51,6 +51,7 @@ export const TS_ONLY_FLAGS: readonly string[] = [
   "script_selector_eval",
   "script_steps_shown",
   "script_tab_detached",
+  "script_wait_event",
   "select_retyped",
   "select_word_match",
   "selector_in_shadow_root",

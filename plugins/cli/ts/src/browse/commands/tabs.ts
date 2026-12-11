@@ -59,6 +59,7 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
   const tab = state.tabId(targetId);
   const app = state.appTabs.get(targetId);
   try {
+    state.closingTarget(targetId);
     await (state.browser as Browser).send("Target.closeTarget", { targetId });
   } catch (error) {
     state.registry.releaseClose(state.instance, targetId);

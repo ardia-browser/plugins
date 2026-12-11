@@ -1,0 +1,170 @@
+export const SIGNALS_KEPT = 20;
+export const SIGNAL_HISTORY = 50;
+export const SELF_CLOSED_KEPT = 64;
+export const SIGNAL_URL = 200;
+export const SIGNAL_TITLE = 80;
+export const SIGNAL_MESSAGE = 200;
+export const SIGNAL_NAME = 120;
+
+export type SignalKind = "popup" | "download" | "dialog" | "tab_closed";
+
+export const SIGNAL_KINDS: ReadonlySet<string> = new Set<SignalKind>(["popup", "download", "dialog", "tab_closed"]);
+
+export type Signal = {
+  seq: number;
+  kind: SignalKind;
+  key: string;
+  target: string;
+  source: string | null;
+  url: string;
+  title: string;
+  name: string;
+  state: string;
+  dialogType: string;
+  message: string;
+  defaultPrompt: string;
+  auto: boolean;
+  app: string | null;
+  tab: string | null;
+};
+
+export type SignalFields = Partial<Omit<Signal, "seq" | "kind" | "key" | "target">> & { kind: SignalKind; key: string; target: string };
+
+export type SignalWaiter = { kind: SignalKind; source: string | null; after: number; resolve: (signal: Signal) => void };
+
+const BLANK: Omit<Signal, "seq" | "kind" | "key" | "target"> = {
+  source: null,
+  url: "",
+  title: "",
+  name: "",
+  state: "",
+  dialogType: "",
+  message: "",
+  defaultPrompt: "",
+  auto: false,
+  app: null,
+  tab: null,
+};
+
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu;
+
+export function oneLine(value: unknown, units: number): string {
+  const flat = String(value ?? "").replace(CONTROL, " ").replace(/\s+/gu, " ").trim();
+  const points = [...flat];
+  return points.length <= units ? flat : `${points.slice(0, units - 1).join("")}…`;
+}
+
+function matches(signal: Signal, kind: SignalKind, source: string | null): boolean {
+  return signal.kind === kind && (source === null || signal.source === source);
+}
+
+export class Signals {
+  seq = 0;
+  dropped = 0;
+  private pending: Signal[] = [];
+  private history: Signal[] = [];
+  private readonly consumed = new Set<number>();
+  readonly waiters = new Set<SignalWaiter>();
+  private readonly closing: string[] = [];
+
+  get size(): number {
+    return this.pending.length;
+  }
+
+  selfClosing(targetId: string): void {
+    if (!targetId || this.closing.includes(targetId)) return;
+    this.closing.push(targetId);
+    if (this.closing.length > SELF_CLOSED_KEPT) this.closing.shift();
+  }
+
+  closedBySelf(targetId: string): boolean {
+    const at = this.closing.indexOf(targetId);
+    if (at < 0) return false;
+    this.closing.splice(at, 1);
+    return true;
+  }
+
+  note(fields: SignalFields): Signal {
+    const known = this.pending.find((signal) => signal.key === fields.key) ?? this.history.find((signal) => signal.key === fields.key);
+    if (known !== undefined) {
+      Object.assign(known, Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== "")));
+      if (!this.consumed.has(known.seq) && !this.pending.includes(known)) this.keep(known);
+      return known;
+    }
+    this.seq += 1;
+    const signal: Signal = { ...BLANK, ...fields, seq: this.seq };
+    this.history.push(signal);
+    if (this.history.length > SIGNAL_HISTORY) {
+      const gone = this.history.shift() as Signal;
+      this.consumed.delete(gone.seq);
+    }
+    for (const waiter of [...this.waiters]) {
+      if (signal.seq <= waiter.after || !matches(signal, waiter.kind, waiter.source)) continue;
+      this.waiters.delete(waiter);
+      this.consumed.add(signal.seq);
+      waiter.resolve(signal);
+      return signal;
+    }
+    this.keep(signal);
+    return signal;
+  }
+
+  private keep(signal: Signal): void {
+    this.pending.push(signal);
+    while (this.pending.length > SIGNALS_KEPT) {
+      this.pending.shift();
+      this.dropped += 1;
+    }
+  }
+
+  find(key: string): Signal | undefined {
+    return this.history.find((signal) => signal.key === key);
+  }
+
+  take(kind: SignalKind, source: string | null, after: number): Signal | null {
+    const found = this.history.find((signal) => signal.seq > after && !this.consumed.has(signal.seq) && matches(signal, kind, source));
+    if (found === undefined) return null;
+    this.consumed.add(found.seq);
+    this.pending = this.pending.filter((signal) => signal !== found);
+    return found;
+  }
+
+  wait(kind: SignalKind, source: string | null, after: number, seconds: number, signal: AbortSignal | null = null): Promise<Signal | null> {
+    const ready = this.take(kind, source, after);
+    if (ready !== null) return Promise.resolve(ready);
+    return new Promise<Signal | null>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (found: Signal | null) => {
+        if (timer !== null) clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        this.waiters.delete(waiter);
+        resolve(found);
+      };
+      const waiter: SignalWaiter = { kind, source, after, resolve: finish };
+      const abort = () => {
+        if (timer !== null) clearTimeout(timer);
+        this.waiters.delete(waiter);
+        reject(signal?.reason ?? new Error("cancelled"));
+      };
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
+      this.waiters.add(waiter);
+      signal?.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(() => finish(null), Math.max(seconds, 0) * 1000);
+    });
+  }
+
+  expecting(kind: SignalKind): boolean {
+    return [...this.waiters].some((waiter) => waiter.kind === kind);
+  }
+
+  drain(): { signals: Signal[]; dropped: number } {
+    const signals = this.pending;
+    const dropped = this.dropped;
+    this.pending = [];
+    this.dropped = 0;
+    return { signals, dropped };
+  }
+}

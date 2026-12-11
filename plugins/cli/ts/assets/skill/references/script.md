@@ -87,6 +87,13 @@ Locator chaining & actions:
 - Actions: `.click(opts?)`, `.dblclick(opts?)`, `.fill(val)`, `.clear()`, `.type(val)`, `.pressSequentially(val)`, `.press(key)`, `.selectOption(...vals)`, `.check()`, `.uncheck()`, `.setChecked(bool)`, `.hover()`, `.focus()`, `.dragTo(target)`, `.editCell(val)`, `.setInputFiles(files)`, `.scrollIntoViewIfNeeded()`.
 - Reads: `.text()` / `.innerText()` / `.textContent()`, `.allTexts()` / `.allInnerTexts()`, `.allAttrs(name)` / `.allAttributes(name)`, `.allValues()`, `.allBoxes()` (bulk reads up to 1,000 elements), `.innerHTML()`, `.inputValue()`, `.getAttribute(name)`, `.boundingBox()`, `.count()`, `.isVisible()`, `.isHidden()`, `.isChecked()`, `.isEnabled()`, `.isDisabled()`, `.isEditable()`, `.evaluate(fn, ...args)`, `.evaluateAll(fn, ...args)`, `.screenshot(opts?)`, `.waitFor({ state?, timeout? })`, `.waitForText(expected, opts?)`, `.all()`.
 
+## Events, Context & Viewport (Playwright-Compatible)
+
+- `p.waitForEvent("popup" | "download" | "dialog", { timeout?, predicate? })` resolves with the next such event on that tab since the call began: a popup is a target-bound `Page`, a download is `{ filename, state, url }` (`.suggestedFilename()` works too), a dialog is `{ type, message, defaultValue, autoAccepted, accept(text?), dismiss() }`. Start it before the action: `const [popup] = await Promise.all([p.waitForEvent("popup"), p.click("a[target=_blank]")]);`. An action that opens a confirm or prompt fails fast with `dialog_blocked`, so catch that and answer through the dialog object.
+- `p.context()`: `.pages()` (known handles at once; `await` it for every tab), `.newPage(url?)`, `.cookies(urls?)`, `.clearCookies()`.
+- `p.setViewportSize({ width, height })` (a hidden tab this session opened) and `await p.viewportSize()`.
+- Popups, downloads, dialogs and tabs closed outside the session that nothing waited for show up after any reply as `→ async browser event(s):` lines, inside the untrusted-content markers.
+
 ## High-Level Structured Extractors
 
 Prefer these over manual DOM scraping when they fit:

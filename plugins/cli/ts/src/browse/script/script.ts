@@ -28,6 +28,7 @@ import { closeTab } from "../commands/tabs.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
+import { type Signal, SIGNAL_KINDS, type SignalKind } from "../state/signals.ts";
 import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, notifyReplNavigated, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
 import { ArgumentsTooDeep, evaluateExpression, frameFunction, framesAnswer, selectorExpression, validEvaluate } from "./page-calls.ts";
 import { renderJson } from "./render.ts";
@@ -453,8 +454,11 @@ export class ScriptRun {
   spill = 0;
   private readonly reactionsByTarget = new Map<string, SharedWait>();
   private readonly adopting = new SharedWait(() => this.signal);
+  readonly signalsAt: number;
 
-  constructor(readonly ctx: Ctx, readonly runner: Runner) {}
+  constructor(readonly ctx: Ctx, readonly runner: Runner) {
+    this.signalsAt = ctx.state?.signals?.seq ?? 0;
+  }
 
   async adoptActiveTab(): Promise<boolean> {
     if (!this.repl) return false;
@@ -1172,6 +1176,49 @@ async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> 
   }
 }
 
+export const WAIT_EVENT_TIMEOUT = 30;
+export const WAIT_EVENTS: readonly SignalKind[] = ["popup", "download", "dialog"];
+
+export function signalData(state: State, signal: Signal): Record<string, unknown> {
+  if (signal.kind === "popup") {
+    const info = state.targetInfos.get(signal.target);
+    return { event: "popup", targetId: signal.target, tabId: state.tabId(signal.target), url: String(info?.["url"] || signal.url), title: String(info?.["title"] || signal.title), openedBySession: false };
+  }
+  if (signal.kind === "download") return { event: "download", filename: signal.name, state: signal.state, url: signal.url, guid: signal.target };
+  if (signal.kind === "dialog") return { event: "dialog", type: signal.dialogType, message: signal.message, defaultValue: signal.defaultPrompt, autoAccepted: signal.auto, url: signal.url };
+  return { event: signal.kind, targetId: signal.target, url: signal.url };
+}
+
+async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer> {
+  const kind = String(request["event"] ?? "");
+  if (!SIGNAL_KINDS.has(kind) || !WAIT_EVENTS.includes(kind as SignalKind)) {
+    return { ok: false, error: `page.waitForEvent() takes ${WAIT_EVENTS.map((name) => JSON.stringify(name)).join(", ")}, not ${JSON.stringify(kind.slice(0, 40))}`, code: "usage" };
+  }
+  const state = run.ctx.state;
+  const given = Number(request["timeout"]);
+  const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
+  const target = typeof request["target"] === "string" && request["target"] ? request["target"] : state.current;
+  run.started.add(request.id);
+  run.inflight.set(request.id, { argv: ["waitForEvent", kind], call: null, line: request["line"], type: "call" });
+  let eventsOn = false;
+  if (kind === "download" && state.connected && state.browser !== null) {
+    try {
+      await state.browser.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
+      eventsOn = true;
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+    }
+  }
+  try {
+    const found = await state.signals.wait(kind as SignalKind, target, run.signalsAt, seconds, currentSignal());
+    if (found === null) return { ok: false, error: `No ${kind} event came within ${formatG(seconds)}s; start the action that opens it while page.waitForEvent("${kind}") waits`, code: "timeout" };
+    flag("script_wait_event", true);
+    return { ok: true, text: "", data: signalData(state, found) };
+  } finally {
+    if (eventsOn && state.browser !== null) await shield(() => (state.browser as NonNullable<State["browser"]>).send("Browser.setDownloadBehavior", { behavior: "default" }, { signal: null }).catch(() => ({})));
+  }
+}
+
 async function serve(run: ScriptRun, request: Request): Promise<void> {
   let answer: Answer;
   try {
@@ -1185,6 +1232,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
+    else if (request.op === "waitEvent") answer = await serveWaitEvent(run, request);
     else answer = { ok: false, error: `unknown script call ${JSON.stringify(request.op.slice(0, 40))}`, code: "usage" };
   } catch (error) {
     if (error instanceof Dropped) return;
