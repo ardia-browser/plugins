@@ -26,6 +26,7 @@ export type Signal = {
   auto: boolean;
   app: string | null;
   tab: string | null;
+  quiet: boolean;
 };
 
 export type SignalFields = Partial<Omit<Signal, "seq" | "kind" | "key" | "target">> & { kind: SignalKind; key: string; target: string };
@@ -52,6 +53,7 @@ const BLANK: Omit<Signal, "seq" | "kind" | "key" | "target"> = {
   auto: false,
   app: null,
   tab: null,
+  quiet: false,
 };
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu;
@@ -63,7 +65,9 @@ export function oneLine(value: unknown, units: number): string {
 }
 
 function matches(signal: Signal, kind: SignalKind, source: string | null): boolean {
-  return signal.kind === kind && (source === null || signal.source === source);
+  if (signal.kind !== kind) return false;
+  if (signal.quiet) return source !== null && signal.source === source;
+  return source === null || signal.source === source;
 }
 
 export class Signals {
@@ -101,7 +105,7 @@ export class Signals {
     const known = this.pending.find((signal) => signal.key === fields.key) ?? this.history.find((signal) => signal.key === fields.key);
     if (known !== undefined) {
       Object.assign(known, Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== "")));
-      if (!this.consumed.has(known.seq) && !this.pending.includes(known)) this.keep(known);
+      if (!known.quiet && !this.consumed.has(known.seq) && !this.pending.includes(known)) this.keep(known);
       return known;
     }
     this.seq += 1;
@@ -118,7 +122,7 @@ export class Signals {
       waiter.resolve(signal);
       return signal;
     }
-    this.keep(signal);
+    if (!signal.quiet) this.keep(signal);
     return signal;
   }
 
@@ -173,8 +177,8 @@ export class Signals {
     });
   }
 
-  expecting(kind: SignalKind, source?: string): boolean {
-    return [...this.waiters].some((waiter) => waiter.kind === kind && (source === undefined || waiter.source === source));
+  expecting(kind: SignalKind): boolean {
+    return [...this.waiters].some((waiter) => waiter.kind === kind);
   }
 
   drain(): { signals: Signal[]; dropped: number } {

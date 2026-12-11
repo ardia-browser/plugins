@@ -18,10 +18,21 @@ import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
 import { isBareRef, parseRef, Refs } from "./refs.ts";
 import { MAX_SESSION_TABS, Registry, type SessionTab } from "./registry.ts";
-import { maskedUrl } from "../changes/urls.ts";
+import { fullyUnquoted, maskedUrl } from "../changes/urls.ts";
 import { dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
+
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u;
+
+export function shownTitle(title: string, address: string): string {
+  if (!title) return "";
+  const bare = address.replace(SCHEME, "");
+  const forms = [address, bare, fullyUnquoted(address), fullyUnquoted(bare)];
+  if (/[./:]/u.test(title) && forms.some((form) => form.startsWith(title))) return "";
+  if (SCHEME.test(title)) return maskedUrl(title);
+  return title;
+}
 
 export const DOWNLOAD_BEHAVIOR_WAIT = 30;
 
@@ -807,8 +818,7 @@ export class State extends Refs implements temptabs.TempTabState {
     }
     const opener = info["openerId"];
     if (typeof opener !== "string" || !opener || this.created.has(targetId) || this.openingTabs.has(targetId)) return;
-    if (!this.ownsTarget(opener) && !this.signals.expecting("popup", opener)) return;
-    this.signals.note({ kind: "popup", key, target: targetId, source: opener, url, title });
+    this.signals.note({ kind: "popup", key, target: targetId, source: opener, url, title, quiet: !this.ownsTarget(opener) });
   }
 
   noteClosedTab(targetId: string): void {
@@ -874,8 +884,7 @@ export class State extends Refs implements temptabs.TempTabState {
     if (signal.kind === "popup") {
       const live = this.targetInfos.has(signal.target);
       const named = String(this.targetInfos.get(signal.target)?.["title"] || signal.title || "");
-      const bare = address.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u, "");
-      const title = named && /[./:]/u.test(named) && bare.startsWith(named) ? "" : oneLine(named, SIGNAL_TITLE);
+      const title = oneLine(shownTitle(named, address), SIGNAL_TITLE);
       const shown = [title, url].filter((part) => part && part !== "about:blank").join(" | ");
       if (!live) return `popup opened and closed again${shown ? ` (${shown})` : ""}`;
       if (this.created.has(signal.target)) return null;

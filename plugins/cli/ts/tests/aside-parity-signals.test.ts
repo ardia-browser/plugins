@@ -16,7 +16,7 @@ import { cmdScript, signalData, WAIT_EVENT_CLEANUP_FLOOR } from "../src/browse/s
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { closeUntracked } from "../src/browse/state/temptabs.ts";
 import { SIGNALS_KEPT, Signals } from "../src/browse/state/signals.ts";
-import { State } from "../src/browse/state/state.ts";
+import { shownTitle, State } from "../src/browse/state/state.ts";
 import { BOUNDARY_CLOSE, BOUNDARY_OPEN, SPOOF_REPLACEMENT } from "../src/browse/untrusted.ts";
 import { dumps } from "../src/json.ts";
 import { answerText } from "../src/mcp/tools.ts";
@@ -212,15 +212,29 @@ describe("State records async steering signals", () => {
     expect(lines.join("\n")).not.toContain("SECRET");
   });
 
-  test("a popup from a tab the session didn't open is taken when a script waits on that tab, and still not steered otherwise", async () => {
+  test("a popup from a tab the session didn't open is kept for a script waiting on that tab, even one that came between waits, and never steered", async () => {
     const state = freshState();
     state.targetInfos.set("U5", { targetId: "U5", type: "page", url: "https://user.test/", title: "User" });
-    popup(state, "PX", "U5");
+    const since = state.signals.seq;
+    popup(state, "PX", "U5", "https://pay.test/a", "A");
+    popup(state, "PY", "U5", "https://pay.test/b", "B");
     expect(state.drainSignals().lines).toEqual([]);
+    expect(await state.signals.wait("popup", null, since, 0.05)).toBeNull();
+    expect((await state.signals.wait("popup", "U5", since, 5))?.target).toBe("PX");
+    expect((await state.signals.wait("popup", "U5", since, 5))?.target).toBe("PY");
     const waiting = state.signals.wait("popup", "U5", state.signals.seq, 5);
-    popup(state, "PY", "U5", "https://pay.test/next", "Next");
-    expect((await waiting)?.target).toBe("PY");
+    popup(state, "PZ", "U5", "https://pay.test/c", "C");
+    expect((await waiting)?.target).toBe("PZ");
     expect(state.drainSignals().lines).toEqual([]);
+  });
+
+  test("a popup title that is only its address, with or without the scheme or decoded, is left out, and another address in a title is masked", () => {
+    expect(shownTitle("https://app.test/cb?code=SECRET1&state=abc", "https://app.test/cb?code=SECRET1&state=abc")).toBe("");
+    expect(shownTitle("https://app.test/a b?code=SECRET2", "https://app.test/a%20b?code=SECRET2")).toBe("");
+    expect(shownTitle("app.test/cb?code=SECRET3", "http://app.test/cb?code=SECRET3")).toBe("");
+    expect(shownTitle("https://other.test/x?token=SECRET4", "https://app.test/")).toBe("https://other.test/x?token=…");
+    expect(shownTitle("Pay now", "https://pay.test/")).toBe("Pay now");
+    expect(shownTitle("pay", "https://pay.test/")).toBe("pay");
   });
 
   test("a session tab closed from outside is reported with its last URL", () => {
