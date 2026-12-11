@@ -5,13 +5,14 @@ import path from "node:path";
 import "./libc-loaded.ts";
 import "../src/browse/commands/all.ts";
 import { ReceiptWatch, refuseIfDialog } from "../src/browse/changes/dialogs.ts";
+import { waitDownload } from "../src/browse/commands/act.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
-import { BrowseError } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpTimeout } from "../src/browse/daemon-errors.ts";
 import { steeringNotice } from "../src/browse/daemon/steering.ts";
 import { dropRepl } from "../src/browse/script/host.ts";
-import { cmdScript, signalData } from "../src/browse/script/script.ts";
+import { cmdScript, signalData, WAIT_EVENT_CLEANUP_FLOOR } from "../src/browse/script/script.ts";
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { closeUntracked } from "../src/browse/state/temptabs.ts";
 import { SIGNALS_KEPT, Signals } from "../src/browse/state/signals.ts";
@@ -60,6 +61,64 @@ async function whenWaiting(state: State, count: number): Promise<void> {
 function popup(state: State, targetId: string, opener: string, url = "https://pay.test/checkout", title = "Pay") {
   state.onEvent("Target.targetCreated", { targetInfo: { targetId, type: "page", url, title, openerId: opener } }, null);
   state.targetInfos.set(targetId, { targetId, type: "page", url, title });
+}
+
+async function withDaemon(run: (daemon: Daemon, state: State) => Promise<void>): Promise<void> {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-steer-")));
+  fs.chmodSync(tmp, 0o700);
+  const key = "a1b2c3d4e5f6a1b2c3d4e5f6";
+  const cfg = new Map<string, unknown>([
+    ["session", "steer"],
+    ["namespace", "default"],
+    ["key", key],
+    ["data_root", tmp],
+    ["ws", null],
+    ["port", null],
+    ["data_dir", null],
+    ["endpoint_label", "test"],
+    ["idle_timeout_ms", 60000n],
+    ["debug", false],
+    ["no_auto_dialog", true],
+    ["pin_tab", null],
+    ["for_plugin", false],
+    ["owner", key],
+  ]);
+  try {
+    const daemon = new Daemon(parseConfig(dumps(cfg as never, "spaced")));
+    const state = freshState(false);
+    (daemon as unknown as { state: State }).state = state;
+    await run(daemon, state);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+type Sent = { method: string; params: Record<string, unknown> | undefined; timeout: number | null | undefined; signal: unknown };
+
+function fakeBrowser(state: State, answer: (call: Sent) => Promise<unknown> = async () => ({})): Sent[] {
+  const sent: Sent[] = [];
+  state.browser = {
+    alive: true,
+    send(method: string, params?: Record<string, unknown>, options: { timeout?: number | null; signal?: unknown } = {}) {
+      const call = { method, params, timeout: options.timeout, signal: options.signal };
+      sent.push(call);
+      return answer(call);
+    },
+  } as never;
+  state.connect = async () => undefined;
+  return sent;
+}
+
+function behaviors(sent: readonly Sent[]): (Record<string, unknown> | undefined)[] {
+  return sent.filter((call) => call.method === "Browser.setDownloadBehavior").map((call) => call.params);
+}
+
+async function until(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 const BOUNDED = { content_boundaries: true };
@@ -313,29 +372,7 @@ describe("State records async steering signals", () => {
   });
 
   test("page text that names a dialog or a download in the reply doesn't hide their notices", async () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-steer-")));
-    fs.chmodSync(tmp, 0o700);
-    const key = "a1b2c3d4e5f6a1b2c3d4e5f6";
-    const cfg = new Map<string, unknown>([
-      ["session", "steer"],
-      ["namespace", "default"],
-      ["key", key],
-      ["data_root", tmp],
-      ["ws", null],
-      ["port", null],
-      ["data_dir", null],
-      ["endpoint_label", "test"],
-      ["idle_timeout_ms", 60000n],
-      ["debug", false],
-      ["no_auto_dialog", true],
-      ["pin_tab", null],
-      ["for_plugin", false],
-      ["owner", key],
-    ]);
-    try {
-      const daemon = new Daemon(parseConfig(dumps(cfg as never, "spaced")));
-      const state = freshState(false);
-      (daemon as unknown as { state: State }).state = state;
+    await withDaemon(async (daemon, state) => {
       const page = fakePage(state);
       state.pages.set("T1", page as never);
       page.dialogEvents = 1;
@@ -349,9 +386,23 @@ describe("State records async steering signals", () => {
       expect(answer[2]).toContain('dialog opened in tab t1: confirm "Pay now?"');
       expect(answer[2]).toContain("download started: invoice.pdf");
       expect(answer[2].split("\n")[0]).toContain("`ardia browse dialog accept [text]`");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    });
+  });
+
+  test("a read that runs beside the queue leaves async events for the next command on the session's tab", async () => {
+    await withDaemon(async (daemon, state) => {
+      (daemon as unknown as { answer: () => Promise<unknown> }).answer = async () => [0, "ok\n", ""];
+      popup(state, "PR", "T1", "https://later.test/", "Later");
+      const read = (await daemon.execute({ argv: ["session", "info"], options: {} } as never)) as unknown as [number, string, string];
+      expect(read[2]).not.toContain("async browser event");
+      const primary = (await daemon.execute({ argv: ["click", "@e1"], options: {} } as never)) as unknown as [number, string, string];
+      expect(primary[2]).toContain("→ async browser event:");
+      expect(primary[2]).toContain("Later | https://later.test/");
+      const doc = fs.readFileSync(path.join(import.meta.dir, "..", "assets", "skill", "references", "script.md"), "utf8");
+      expect(doc).not.toContain("after any reply");
+      expect(doc).toContain("after the reply to the next command on the session's own tab, not after reads that run beside the queue");
+      expect(doc).toContain("inside the untrusted-content markers");
+    });
   });
 
   test("events past the ring's size are summed up in one line", () => {
@@ -493,5 +544,137 @@ describe("page.waitForEvent through the script host", () => {
     const signals = new Signals();
     const dialog = signals.note({ kind: "dialog", key: "k", target: "T1", dialogType: "prompt", message: "Name?", defaultPrompt: "Ada" });
     expect(signalData(state, dialog)).toEqual({ event: "dialog", type: "prompt", message: "Name?", defaultValue: "Ada", autoAccepted: false, url: "", targetId: "T1" });
+  });
+});
+
+describe("download completion and the shared download behavior", () => {
+  function downloadState(): { state: State; sent: Sent[]; folder: string } {
+    const state = freshState();
+    state.pages.set("T1", fakePage(state) as never);
+    state.refreshTargets = async () => [];
+    state.page = async () => state.pages.get("T1") as never;
+    state.hadTab = true;
+    const sent = fakeBrowser(state);
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-dl-")));
+    return { state, sent, folder };
+  }
+
+  function finishDownload(state: State, folder: string, guid: string, outcome = "completed"): void {
+    state.onEvent("Browser.downloadWillBegin", { guid, frameId: "F1", url: "https://shop.test/r.pdf", suggestedFilename: "report.pdf" }, null);
+    if (outcome === "completed") fs.writeFileSync(path.join(folder, guid), "pdf");
+    state.onEvent("Browser.downloadProgress", { guid, state: outcome }, null);
+  }
+
+  test("a download whose file can't be put in place still steers its completion", async () => {
+    const { state, folder } = downloadState();
+    const destination = path.join(folder, "taken");
+    fs.mkdirSync(destination);
+    fs.writeFileSync(path.join(destination, "keep"), "x");
+    try {
+      const ctx = new Ctx(state, {}, folder, {}, null, "download");
+      await expect(waitDownload(ctx, async () => finishDownload(state, folder, "GF"), destination, 5)).rejects.toThrow();
+      expect(state.drainSignals().lines).toEqual(["download completed: report.pdf"]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("a saved download and a canceled one are acknowledged by their own reply, not steered again", async () => {
+    const { state, folder } = downloadState();
+    try {
+      const ctx = new Ctx(state, {}, folder, {}, null, "download");
+      const destination = path.join(folder, "report.pdf");
+      expect(await waitDownload(ctx, async () => finishDownload(state, folder, "GS"), destination, 5)).toBe(destination);
+      expect(fs.readFileSync(destination, "utf8")).toBe("pdf");
+      expect(state.drainSignals().lines).toEqual([]);
+      await expect(waitDownload(ctx, async () => finishDownload(state, folder, "GK", "canceled"), path.join(folder, "other.pdf"), 5)).rejects.toThrow("The download was canceled");
+      expect(state.drainSignals().lines).toEqual([]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("a script's download wait that ends first keeps a running download command saving with events on", async () => {
+    const { state, sent, folder } = downloadState();
+    const destination = path.join(folder, "report.pdf");
+    try {
+      const saving = waitDownload(new Ctx(state, {}, folder, {}, null, "download"), null, destination, 10);
+      await until(() => behaviors(sent).length === 1);
+      const saveBehavior = { behavior: "allowAndName", downloadPath: folder, eventsEnabled: true };
+      expect(behaviors(sent)).toEqual([saveBehavior]);
+      void whenWaiting(state, 1).then(() => state.onEvent("Browser.downloadWillBegin", { guid: "GW", frameId: "F1", url: "https://shop.test/r.pdf", suggestedFilename: "report.pdf" }, null));
+      const script = new Ctx(state, {}, process.cwd(), {}, 'const d = await page.waitForEvent("download", { timeout: 5000 }); return d.filename', "script");
+      try {
+        expect(((await cmdScript(script, [])).data as { value: unknown }).value).toBe("report.pdf");
+      } finally {
+        dropRepl(state);
+      }
+      expect(behaviors(sent).at(-1)).toEqual(saveBehavior);
+      fs.writeFileSync(path.join(folder, "GW"), "pdf");
+      state.onEvent("Browser.downloadProgress", { guid: "GW", state: "completed" }, null);
+      expect(await saving).toBe(destination);
+      expect(behaviors(sent).at(-1)).toEqual({ behavior: "default" });
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("download holds release in any order and the last one out restores the default", async () => {
+    const { state, sent, folder } = downloadState();
+    try {
+      const listen = await state.holdDownloads(null);
+      const save = await state.holdDownloads(folder);
+      await listen();
+      await listen();
+      expect(behaviors(sent).at(-1)).toEqual({ behavior: "allowAndName", downloadPath: folder, eventsEnabled: true });
+      const listenAgain = await state.holdDownloads(null);
+      await save();
+      expect(behaviors(sent).at(-1)).toEqual({ behavior: "default", eventsEnabled: true });
+      await listenAgain();
+      expect(behaviors(sent)).toEqual([
+        { behavior: "default", eventsEnabled: true },
+        { behavior: "allowAndName", downloadPath: folder, eventsEnabled: true },
+        { behavior: "allowAndName", downloadPath: folder, eventsEnabled: true },
+        { behavior: "allowAndName", downloadPath: folder, eventsEnabled: true },
+        { behavior: "default", eventsEnabled: true },
+        { behavior: "default" },
+      ]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("waitForEvent bounds the download setup by its own timeout instead of 30 seconds", async () => {
+    const { state, folder } = downloadState();
+    const sent = fakeBrowser(state, (call) =>
+      call.method === "Browser.setDownloadBehavior" ? new Promise((_, reject) => setTimeout(() => reject(new CdpTimeout(call.method, call.timeout ?? 30)), (call.timeout ?? 30) * 1000)) : Promise.resolve({}),
+    );
+    const ctx = new Ctx(state, {}, process.cwd(), {}, 'try { await page.waitForEvent("download", { timeout: 300 }); return "no"; } catch (e) { return e.code; }', "script");
+    try {
+      expect(((await cmdScript(ctx, [])).data as { value: unknown }).value).toBe("timeout");
+      const setups = sent.filter((call) => call.method === "Browser.setDownloadBehavior");
+      expect(setups.length).toBe(1);
+      expect(setups[0]?.timeout).toBeGreaterThan(0);
+      expect(setups[0]?.timeout).toBeLessThanOrEqual(0.3);
+    } finally {
+      dropRepl(state);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("waitForEvent cleans the download behavior up within a short bound after its deadline passed", async () => {
+    const { state, sent, folder } = downloadState();
+    const ctx = new Ctx(state, {}, process.cwd(), {}, 'try { await page.waitForEvent("download", { timeout: 100 }); return "no"; } catch (e) { return e.code; }', "script");
+    try {
+      expect(((await cmdScript(ctx, [])).data as { value: unknown }).value).toBe("timeout");
+      const calls = sent.filter((call) => call.method === "Browser.setDownloadBehavior");
+      expect(calls.map((call) => call.params)).toEqual([{ behavior: "default", eventsEnabled: true }, { behavior: "default" }]);
+      expect(calls[0]?.timeout).toBeLessThanOrEqual(0.1);
+      expect(calls[1]?.timeout).toBe(WAIT_EVENT_CLEANUP_FLOOR);
+      expect(calls[1]?.signal).toBeNull();
+    } finally {
+      dropRepl(state);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

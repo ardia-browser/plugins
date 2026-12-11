@@ -92,7 +92,7 @@ Locator chaining & actions:
 - `p.waitForEvent("popup" | "download" | "dialog", { timeout?, predicate? })` resolves with the next such event on that tab since the call began (within 30 s unless `timeout` says otherwise, one deadline across every event `predicate` turns down): a popup is a target-bound `Page`, a download is `{ filename, state, url }` (`.suggestedFilename()` works too), a dialog is `{ type, message, defaultValue, autoAccepted, accept(text?), dismiss() }`, answered on the tab it opened on. Start it before the action: `const [popup] = await Promise.all([p.waitForEvent("popup"), p.click("a[target=_blank]")]);`. An action that opens a confirm or prompt fails fast with `dialog_blocked`, so catch that and answer through the dialog object.
 - `p.context()`: `.pages()` (known handles at once; `await` it for every tab), `.newPage(url?)`, `.cookies(urls?)` (every cookie in the browser context, or those for the given URLs), `.clearCookies()`.
 - `p.setViewportSize({ width, height })` (a hidden tab this session opened) and `await p.viewportSize()`.
-- Popups, downloads, dialogs and tabs closed outside the session that nothing waited for show up after any reply as `→ async browser event(s):` lines, inside the untrusted-content markers.
+- Popups, downloads, dialogs and tabs closed outside the session that nothing waited for are queued and show up after the reply to the next command on the session's own tab, not after reads that run beside the queue (`session info`, `console`, `errors`, a listening `cdp` call) or a command on another `--tab`, as `→ async browser event(s):` lines, inside the untrusted-content markers.
 
 ## High-Level Structured Extractors
 

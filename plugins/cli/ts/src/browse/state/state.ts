@@ -22,6 +22,8 @@ import { dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAM
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
 
+export const DOWNLOAD_BEHAVIOR_WAIT = 30;
+
 export { parseRef, type Ref } from "./refs.ts";
 
 export const PAGE_SCHEMES = ["http:", "https:", "about:", "data:", "blob:", "file:", "chrome:", "chrome-extension:", "chrome-untrusted:", "devtools:", "view-source:"];
@@ -212,6 +214,7 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly opened = new Set<string>();
   readonly created = new Set<string>();
   readonly signals = new Signals();
+  private readonly downloadHolds: { folder: string | null }[] = [];
 
   noteTabCreated(targetId: string): void {
     for (const listener of [...this.onTabCreated]) listener(targetId);
@@ -713,6 +716,41 @@ export class State extends Refs implements temptabs.TempTabState {
       this.noteDownload(null, method, params);
     }
     for (const listener of [...this.listeners]) listener(null, method, params, null);
+  }
+
+  downloadBehavior(): Json {
+    const saving = this.downloadHolds.findLast((hold) => hold.folder !== null);
+    if (saving !== undefined) return { behavior: "allowAndName", downloadPath: saving.folder, eventsEnabled: true };
+    return this.downloadHolds.length > 0 ? { behavior: "default", eventsEnabled: true } : { behavior: "default" };
+  }
+
+  async holdDownloads(folder: string | null, timeout: number | null = DOWNLOAD_BEHAVIOR_WAIT): Promise<(cleanup?: number | null) => Promise<void>> {
+    const browser = this.browser;
+    if (browser === null) throw new BrowseError("not connected");
+    const hold = { folder };
+    this.downloadHolds.push(hold);
+    const drop = () => {
+      const at = this.downloadHolds.indexOf(hold);
+      if (at < 0) return false;
+      this.downloadHolds.splice(at, 1);
+      return true;
+    };
+    try {
+      await browser.send("Browser.setDownloadBehavior", this.downloadBehavior(), { timeout });
+    } catch (error) {
+      drop();
+      throw error;
+    }
+    return async (cleanup = DOWNLOAD_BEHAVIOR_WAIT) => {
+      if (!drop()) return;
+      const current = this.browser;
+      if (current === null) return;
+      try {
+        await shield(() => current.send("Browser.setDownloadBehavior", this.downloadBehavior(), { timeout: cleanup, signal: null }));
+      } catch (error) {
+        if (!(error instanceof BrowseError)) throw error;
+      }
+    };
   }
 
   ownsTarget(targetId: string): boolean {

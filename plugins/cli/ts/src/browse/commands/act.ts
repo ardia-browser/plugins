@@ -900,11 +900,10 @@ async function fetchAgain(ctx: Ctx, url: string): Promise<Buffer> {
 
 export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | null, destination: string | null, timeout: number): Promise<string> {
   await ctx.state.connect();
-  const browser = ctx.state.browser;
-  if (browser === null) throw new BrowseError("not connected");
   const folder = destination ? path.dirname(destination) : fs.mkdtempSync(path.join(os.tmpdir(), "ardia-browse-download-"));
+  let release: (cleanup?: number | null) => Promise<void>;
   try {
-    await browser.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: folder, eventsEnabled: true });
+    release = await ctx.state.holdDownloads(folder);
   } catch (error) {
     if (error instanceof Gated) throw error.during(trigger ? "download" : "wait --download");
     throw error;
@@ -937,18 +936,17 @@ export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | nu
   } finally {
     const at = ctx.state.listeners.indexOf(listener);
     if (at >= 0) ctx.state.listeners.splice(at, 1);
-    try {
-      await browser.send("Browser.setDownloadBehavior", { behavior: "default" });
-    } catch (error) {
-      if (!(error instanceof BrowseError)) throw error;
-    }
+    await release();
   }
-  ctx.state.reportedDownload(seen.guid);
-  if (outcome !== "completed") throw new BrowseError("The download was canceled");
+  if (outcome !== "completed") {
+    ctx.state.reportedDownload(seen.guid);
+    throw new BrowseError("The download was canceled");
+  }
   const target = destination || path.join(folder, path.basename(seen.name ?? "download"));
   const saved = path.join(folder, String(seen.guid));
   if (fs.existsSync(saved)) fs.renameSync(saved, target);
   else fs.writeFileSync(target, await fetchAgain(ctx, seen.url ?? ""));
+  ctx.state.reportedDownload(seen.guid);
   return target;
 }
 

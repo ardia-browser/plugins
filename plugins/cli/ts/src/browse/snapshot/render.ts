@@ -49,8 +49,12 @@ export function attrs(node: Node, urls: boolean, focus = false): string[] {
   return out;
 }
 
+const BRACKETED_ORIGIN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\[[0-9A-Za-z:.%]+\](?::\d+)?/u;
+
 export function frameSrc(src: string): string {
-  const flat = maskedUrl(src).replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
+  const masked = maskedUrl(src);
+  const origin = BRACKETED_ORIGIN.exec(masked)?.[0] ?? "";
+  const flat = origin + masked.slice(origin.length).replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
   return pyLen(flat) <= FRAME_SRC_SHOWN ? flat : `${head(flat, FRAME_SRC_SHOWN - 1)}…`;
 }
 

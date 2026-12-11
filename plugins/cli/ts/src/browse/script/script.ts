@@ -28,6 +28,7 @@ import { closeTab } from "../commands/tabs.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
+import { monotonic } from "../state/wait.ts";
 import { type Signal, SIGNAL_KINDS, type SignalKind } from "../state/signals.ts";
 import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, notifyReplNavigated, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
 import { ArgumentsTooDeep, evaluateExpression, frameFunction, framesAnswer, selectorExpression, validEvaluate } from "./page-calls.ts";
@@ -1174,6 +1175,7 @@ async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> 
 }
 
 export const WAIT_EVENT_TIMEOUT = 30;
+export const WAIT_EVENT_CLEANUP_FLOOR = 2;
 export const WAIT_EVENTS: readonly SignalKind[] = ["popup", "download", "dialog"];
 
 export function signalData(state: State, signal: Signal): Record<string, unknown> {
@@ -1196,25 +1198,26 @@ async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer>
   const since = typeof asked === "number" && Number.isSafeInteger(asked) && asked >= 0 && asked <= state.signals.seq ? asked : state.signals.seq;
   const given = Number(request["timeout"]);
   const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
+  const deadline = monotonic() + seconds;
+  const left = () => Math.max(deadline - monotonic(), 0);
   const target = typeof request["target"] === "string" && request["target"] ? request["target"] : state.current;
   run.started.add(request.id);
   run.inflight.set(request.id, { argv: ["waitForEvent", kind], call: null, line: request["line"], type: "call" });
-  let eventsOn = false;
+  let release: ((cleanup?: number | null) => Promise<void>) | null = null;
   if (kind === "download" && state.connected && state.browser !== null) {
     try {
-      await state.browser.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
-      eventsOn = true;
+      release = await state.holdDownloads(null, left());
     } catch (error) {
       if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
     }
   }
   try {
-    const found = await state.signals.wait(kind as SignalKind, target, since, seconds, currentSignal());
+    const found = await state.signals.wait(kind as SignalKind, target, since, left(), currentSignal());
     if (found === null) return { ok: false, error: `No ${kind} event came within ${formatG(seconds)}s; start the action that opens it while page.waitForEvent("${kind}") waits`, code: "timeout" };
     flag("script_wait_event", true);
     return { ok: true, text: "", data: { ...signalData(state, found), since } };
   } finally {
-    if (eventsOn && state.browser !== null) await shield(() => (state.browser as NonNullable<State["browser"]>).send("Browser.setDownloadBehavior", { behavior: "default" }, { signal: null }).catch(() => ({})));
+    if (release !== null) await release(Math.max(left(), WAIT_EVENT_CLEANUP_FLOOR));
   }
 }
 

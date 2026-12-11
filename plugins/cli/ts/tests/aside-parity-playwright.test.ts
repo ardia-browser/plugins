@@ -238,6 +238,27 @@ describe("snapshot focused state and frame handles", () => {
     expect(shown).not.toContain("abc");
   });
 
+  test("an iframe's src never shows a token hidden behind percent-encoded separators", () => {
+    const sources: [string, string][] = [
+      ["https://embed.test/w#access_token%3DSECRET1", "https://embed.test/w#…"],
+      ["https://embed.test/w#state%253DSECRET2", "https://embed.test/w#…"],
+      ["https://embed.test/w?access_token%3DSECRET3&lang=en", "https://embed.test/w?…&lang=en"],
+      ["https://embed.test/w?next=%2Fcb%3Fcode%3DSECRET4&lang=en", "https://embed.test/w?next=…&lang=en"],
+      ["https://embed.test/w?q=1%26session%3DSECRET5", "https://embed.test/w?q=…"],
+    ];
+    for (const [src, shown] of sources) {
+      const frame = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f4"], [FRAME_SRC, src]]), 8, [], "e8");
+      const line = render([frame], { interactive: true });
+      expect(line).toBe(`- Iframe [ref=e8, frame=f4, src=${shown}]`);
+      expect(line).not.toContain("SECRET");
+    }
+  });
+
+  test("an iframe's src keeps the brackets of an IPv6 host", () => {
+    const frame = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f5"], [FRAME_SRC, "https://[::1]:8080/a b]c"]]), 8, [], "e9");
+    expect(render([frame], { interactive: true })).toBe("- Iframe [ref=e9, frame=f5, src=https://[::1]:8080/a%20b%20c]");
+  });
+
   test("labelFrames gives only frames that already have refs a handle, without numbering new ones", () => {
     const state = new State({ session: "frames", key: "", browseFd: null, noAutoDialog: false, pinTab: false }, () => Promise.reject(new Error("unused")));
     const page = {
