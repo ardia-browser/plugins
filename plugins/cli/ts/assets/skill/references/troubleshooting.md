@@ -91,7 +91,7 @@ in Site Controls for that site.
 - `tN` ids are the same in every session and never move to another tab. `tab tab-…` takes the ids `ardia windows`
   prints.
 - `tab_detached`: Ardia took the tab away mid-command (it closed, crashed or went to sleep). Run the command again;
-  a multi-page `read` already retries that page in a new tab.
+  a multi-page `read` already retries that page in a new tab, and a read-only step in a `batch` or `script` is retried once.
 - `frame_gone`: the frame chosen with `ardia browse frame` is gone. Run `ardia browse frame main` or pick another frame.
 - `attaches_unanswered`: Ardia hasn't answered DevTools attaches yet. Retry, or `ardia browse close` the session.
 - `setup_lost`: the tab was attached again after Ardia detached it, but the init scripts, `set` overrides or routes the

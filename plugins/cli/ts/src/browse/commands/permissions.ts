@@ -1,4 +1,5 @@
 import type { Browser } from "../cdp/browser.ts";
+import { own } from "../engine/command.ts";
 
 export type Descriptor = { name: string; allowWithoutSanitization?: boolean };
 
@@ -13,7 +14,7 @@ export const PERMISSIONS: Readonly<Record<string, readonly Descriptor[]>> = {
 export async function allow(browser: Browser, origin: string | null, names: readonly string[]): Promise<void> {
   const seen = new Set<string>();
   for (const name of names) {
-    for (const permission of PERMISSIONS[name] ?? []) {
+    for (const permission of own(PERMISSIONS, name) ?? []) {
       const key = JSON.stringify(permission);
       if (seen.has(key)) continue;
       seen.add(key);

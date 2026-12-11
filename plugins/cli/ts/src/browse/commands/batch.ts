@@ -8,14 +8,17 @@ import { shlexSplit } from "../../pylib/shlex.ts";
 import { codeLine } from "./batch-line.ts";
 import { opaqueSlot } from "../opaque.ts";
 import { redact, redactJson } from "../../redact.ts";
-import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, SUPERSEDED, Usage } from "../daemon-errors.ts";
+import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
 import type { JsonObject } from "../../json.ts";
 import { cappedCutAt, OUTPUT_CAP, pyValue, type ReadDelta, Result } from "../daemon/render.ts";
 import { AS_TEXT, content, savedBodyLine, TAKES_OUT } from "../outfile.ts";
 import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
 import { Ctx } from "./ctx.ts";
-import { ALIASES, asksHelp, dispatch, hooks, register } from "./index.ts";
+import { asksHelp, hooks, register } from "./index.ts";
+import { canonical, own } from "../engine/command.ts";
+import { type NavOrigins, navSuccessor, noteOrigins, staleMatches } from "../engine/heal.ts";
+import { type Healed, type HealPlan, runHealed } from "../engine/step.ts";
 import { isSelectorFlag, parse } from "./parse.ts";
 import { FIND_FLAGS, findArguments, guessedFind } from "./find.ts";
 import { WITHIN_FLAG as WITHIN_OPT } from "./find-act.ts";
@@ -29,7 +32,6 @@ import type { Report } from "../changes/report.ts";
 import { parseRef, type Ref } from "../state/refs.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
 import { openDialog } from "../changes/dialogs.ts";
-import { mayRetry, noteReadRetry } from "../act/retry.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta, textArgs } from "./read-page.ts";
@@ -97,7 +99,7 @@ export function splitGlobals(argv: readonly string[]): [Map<string, unknown>, st
       continue;
     }
     let inline: string | null = split ? token.slice(token.indexOf("=") + 1) : null;
-    const owned = (COMMAND_OWNS[command ?? ""] ?? []).includes(name);
+    const owned = (own(COMMAND_OWNS, command ?? "") ?? []).includes(name);
     if (VALUE_FLAGS.includes(name) && !owned) {
       if (inline === null) {
         if (index >= argv.length) throw new Usage(`${name} needs a value`);
@@ -114,14 +116,14 @@ export function splitGlobals(argv: readonly string[]): [Map<string, unknown>, st
       found.set(keyOf(name), inline === null ? true : truthy(inline));
       continue;
     }
-    if (command !== null && COMMAND_LAUNCH_NAMES[command]?.includes(name)) {
+    if (command !== null && own(COMMAND_LAUNCH_NAMES, command)?.includes(name)) {
       rest.push(token);
       continue;
     }
-    const hint = LAUNCH_HINTS[name];
+    const hint = own(LAUNCH_HINTS, name);
     if (hint !== undefined) throw new Usage(`${name} is a launch option agent-browser applies when it starts its own browser; ${hint}`);
     if (LAUNCH_ONLY.includes(name)) throw new Usage(`${name} doesn't apply to Ardia: ardia browse drives the browser you're running, so launch options have no effect`);
-    if (command === null && !token.startsWith("-")) command = ALIASES[token] ?? token;
+    if (command === null && !token.startsWith("-")) command = canonical(token);
     rest.push(token);
   }
   return [found, rest];
@@ -151,8 +153,8 @@ function checkedOut(target: string): string {
 }
 
 export function takeOut(argv: string[], command: string): [string[], string | null] {
-  const name = ALIASES[command] ?? command;
-  const at = argv.findIndex((token) => (ALIASES[token] ?? token) === name);
+  const name = canonical(command);
+  const at = argv.findIndex((token) => canonical(token) === name);
   if (!TAKES_OUT.includes(name) || at < 0) return [argv, null];
   for (let index = at + 1; index < argv.length; index += 1) {
     const token = argv[index] as string;
@@ -252,278 +254,6 @@ function saveBatchLine(ctx: Ctx, name: string, result: Result, target: string): 
 }
 
 type Outcome = { command: unknown; success: boolean; result: unknown; error: string | null; code?: string | null; text?: string | null; remedy?: string; healed?: string[]; matches?: string[] };
-
-const MAX_HEALS = 4;
-const NOT_FOLLOWED = "it wasn't the only one with its role and name, or the new one is in another frame, dialog or container, so check it before using it";
-export const ACTION_NOT_FOLLOWED = "an action isn't replayed on a redrawn element for you, since a lookalike may be a different control; check it's the one you meant and run the action again with the new ref";
-const actionsNotFollowed = new WeakSet<StaleRef>();
-
-export const FOLLOWS_REDRAWN_REFS: ReadonlySet<string> = new Set(["get", "is", "text", "styles", "read", "query", "snapshot"]);
-
-export function followsRedrawnRefs(command: readonly string[]): boolean {
-  const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
-  return FOLLOWS_REDRAWN_REFS.has(name);
-}
-
-export function refuseRedrawnAction(command: readonly string[], error: unknown): void {
-  if (!(error instanceof StaleRef) || error.successor === null || followsRedrawnRefs(command)) return;
-  error.matches = [error.successor];
-  error.successor = null;
-  actionsNotFollowed.add(error);
-}
-
-export function actionNotFollowed(error: unknown): boolean {
-  return error instanceof StaleRef && actionsNotFollowed.has(error);
-}
-const SELECTOR_PREFIX = "--selector=";
-const SELECTOR_FLAGS = new Set(["-s", "--selector"]);
-const WITHIN_PREFIX = "--within=";
-const WITHIN_FLAG = "--within";
-const WITHIN_COMMANDS = new Set([
-  "click", "dblclick", "hover", "focus", "fill", "type", "check", "uncheck", "select", "find", "fill-otp", "edit-cell",
-]);
-export const VALUE_FLAGS_TAKEN: ReadonlySet<string> = new Set([
-  "--baseline", "--block", "--body", "--button", "--capability", "--categories", "--cdp-session", "--column", "--commit", "--concurrency", "--condition", "--content", "--content-type", "--count",
-  "--credential-provider", "--curl", "--delay", "--depth", "--description", "--domain", "--duration", "--enable", "--eval", "--expires", "--field",
-  "--fields", "--file", "--filter", "--fixture", "--flags", "--fn", "--format", "--from", "--headers", "--idle", "--index", "--init-script", "--item", "--kind", "--label", "--limit",
-  "--links", "--llms", "--load", "--match", "--max-chars", "--method", "--name", "--nth", "--origin", "--out", "--output", "--param", "--params",
-  "--password", "--password-selector", "--patch", "--path", "--payload", "--port", "--position", "--prefix", "--profile", "--property", "--regex", "--region", "--resource-type", "--role",
-  "--save", "--scale", "--scope", "--screenshot-dir", "--screenshot-format", "--screenshot-quality", "--since", "--site", "--state", "--status", "--step",   "--submit-selector", "--tags", "--target", "--text", "--threshold", "--timeout", "--to", "--trace", "--type", "--url", "--username",
-  "--username-selector", "--wait-until", "--where", "--with-screenshot", "--within",
-]);
-export const SHORT_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
-  snapshot: ["-d"],
-  diff: ["-b", "-d", "-o", "-t"],
-  wait: ["-t", "-u", "-l", "-f"],
-  script: ["-c", "-e", "-f"],
-  repl: ["-c", "-e", "-f"],
-};
-
-function takesValue(command: string, word: string): boolean {
-  return VALUE_FLAGS_TAKEN.has(word) || (SHORT_VALUE_FLAGS[command] ?? []).includes(word);
-}
-
-const SELECTOR_AT: Readonly<Record<string, readonly number[]>> = {
-  click: [0], dblclick: [0], hover: [0], focus: [0], fill: [0], type: [0], check: [0], uncheck: [0], select: [0], drag: [0, 1], upload: [0],
-  download: [0], scrollintoview: [0], wait: [0], highlight: [0], screenshot: [0], styles: [0], frame: [0], "edit-cell": [0], get: [1], is: [1],
-};
-
-function refForms(stale: string, fresh: string): [string, string][] {
-  return [[`@${stale}`, `@${fresh}`], [`ref=${stale}`, `ref=${fresh}`], [`[ref=${stale}]`, `[ref=${fresh}]`], [stale, fresh]];
-}
-
-function fillRebound(command: readonly string[], swapped: (word: string) => string | null): string[] | null {
-  let selector: { index: number; inline: boolean } | null = null;
-  const withinFlags: { index: number; inline: boolean }[] = [];
-  let seenNonDash = false;
-  let posCount = 0;
-  for (let index = 1; index < command.length; index += 1) {
-    const word = command[index] as string;
-    if (word === "--") {
-      if (posCount === 0 && index + 1 < command.length) selector = { index: index + 1, inline: false };
-      break;
-    }
-    if (posCount === 1) {
-      posCount += 1;
-      continue;
-    }
-    if (posCount === 0 && !seenNonDash && SELECTOR_FLAGS.has(word)) {
-      const next = command[index + 1];
-      if (next !== undefined && next !== "--") selector = { index: index + 1, inline: false };
-      seenNonDash = true;
-      posCount = 1;
-      index += 1;
-      continue;
-    }
-    if (posCount === 0 && !seenNonDash && word.startsWith(SELECTOR_PREFIX)) {
-      selector = { index, inline: true };
-      seenNonDash = true;
-      posCount = 1;
-      continue;
-    }
-    if (word === WITHIN_FLAG) {
-      const next = command[index + 1];
-      if (next !== undefined && next !== "--") withinFlags.push({ index: index + 1, inline: false });
-      if (next !== undefined && !next.startsWith("-")) seenNonDash = true;
-      index += 1;
-      continue;
-    }
-    if (word.startsWith(WITHIN_PREFIX)) {
-      withinFlags.push({ index, inline: true });
-      continue;
-    }
-    if (word.startsWith("-") && word.length > 1) continue;
-    seenNonDash = true;
-    if (posCount === 0) selector = { index, inline: false };
-    posCount += 1;
-  }
-  const out = [...command];
-  let changed = false;
-  for (const within of withinFlags) {
-    const raw = within.inline ? (out[within.index] as string).slice(WITHIN_PREFIX.length) : (out[within.index] as string);
-    const value = swapped(raw);
-    if (value === null) continue;
-    out[within.index] = within.inline ? `${WITHIN_PREFIX}${value}` : value;
-    changed = true;
-  }
-  if (selector !== null) {
-    const raw = selector.inline ? (out[selector.index] as string).slice(SELECTOR_PREFIX.length) : (out[selector.index] as string);
-    const value = swapped(raw);
-    if (value !== null) {
-      out[selector.index] = selector.inline ? `${SELECTOR_PREFIX}${value}` : value;
-      changed = true;
-    }
-  }
-  return changed ? out : null;
-}
-
-export function rebound(command: readonly string[], stale: string, fresh: string): string[] | null {
-  const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
-  const forms = refForms(stale, fresh);
-  const swapped = (word: string): string | null => forms.find(([from]) => from === word)?.[1] ?? null;
-  if (name === "fill") return fillRebound(command, swapped);
-  const positions = new Set(SELECTOR_AT[name] ?? []);
-  const positionals: number[] = [];
-  let lastFlag: { index: number; inline: boolean } | null = null;
-  const withinFlags: { index: number; inline: boolean }[] = [];
-  for (let index = 1; index < command.length; index += 1) {
-    const word = command[index] as string;
-    if (word === "--") {
-      for (let rest = index + 1; rest < command.length; rest += 1) positionals.push(rest);
-      break;
-    }
-    if (opaqueSlot(name, positionals.map((at) => command[at] as string))) {
-      positionals.push(index);
-      continue;
-    }
-    if (SELECTOR_FLAGS.has(word)) {
-      const next = command[index + 1];
-      if (next !== undefined && next !== "--") lastFlag = { index: index + 1, inline: false };
-      index += 1;
-      continue;
-    }
-    if (word.startsWith(SELECTOR_PREFIX)) {
-      lastFlag = { index, inline: true };
-      continue;
-    }
-    if (WITHIN_COMMANDS.has(name) && word === WITHIN_FLAG) {
-      const next = command[index + 1];
-      if (next !== undefined && next !== "--") withinFlags.push({ index: index + 1, inline: false });
-      index += 1;
-      continue;
-    }
-    if (WITHIN_COMMANDS.has(name) && word.startsWith(WITHIN_PREFIX)) {
-      withinFlags.push({ index, inline: true });
-      continue;
-    }
-    if (takesValue(name, word)) {
-      index += 1;
-      continue;
-    }
-    if (word.startsWith("-") && word.length > 1) continue;
-    positionals.push(index);
-  }
-  const out = [...command];
-  let changed = false;
-  for (const within of withinFlags) {
-    const raw = within.inline ? (out[within.index] as string).slice(WITHIN_PREFIX.length) : (out[within.index] as string);
-    const value = swapped(raw);
-    if (value === null) continue;
-    out[within.index] = within.inline ? `${WITHIN_PREFIX}${value}` : value;
-    changed = true;
-  }
-  if (lastFlag !== null) {
-    const raw = lastFlag.inline ? (out[lastFlag.index] as string).slice(SELECTOR_PREFIX.length) : (out[lastFlag.index] as string);
-    const value = swapped(raw);
-    if (value !== null) {
-      out[lastFlag.index] = lastFlag.inline ? `${SELECTOR_PREFIX}${value}` : value;
-      changed = true;
-    }
-    return changed ? out : null;
-  }
-  if (name === "press" && positionals.length >= 2) positions.add(0);
-  for (const slot of positions) {
-    const index = positionals[slot];
-    if (index === undefined) continue;
-    const value = swapped(out[index] as string);
-    if (value === null) continue;
-    out[index] = value;
-    changed = true;
-  }
-  return changed ? out : null;
-}
-
-function staleMatches(state: State, error: StaleRef): string {
-  const listed = error.matches.map((id) => {
-    const ref = state.refs.get(id);
-    return ref === undefined ? `[ref=${id}]` : `${ref.role}${ref.name ? ` "${ref.name}"` : ""} [ref=${id}]`;
-  });
-  if (error.ambiguous) return `→ ${listed.length} match it now, so nothing was picked: ${listed.join(", ")}`;
-  if (actionsNotFollowed.has(error)) return `→ not followed for you: ${ACTION_NOT_FOLLOWED}; on the page now: ${listed.join(", ")}`;
-  if (error.text.includes(" is now @")) return `→ not followed for you: ${NOT_FOLLOWED}; on the page now: ${listed.join(", ")}`;
-  return `→ on the page now: ${listed.join(", ")}`;
-}
-
-const NAV_HEAL_COMMANDS = new Set(["get", "is"]);
-const NAV_HEAL_RISKY = /\b(delete|remove|erase|destroy|pay|payment|buy|purchase|order|checkout|check out|place|confirm|submit|send|transfer|subscribe|unsubscribe|cancel|sign out|log ?out|book|donate|publish|post|reset|refund|withdraw)\b/iu;
-
-export type NavOrigins = Map<string, Set<string>>;
-
-export function originOf(url: string): string {
-  try {
-    const origin = new URL(url).origin;
-    return origin === "null" ? "" : origin;
-  } catch {
-    return "";
-  }
-}
-
-type NavPage = { url: string; mainFrame: string | null };
-type NavState = {
-  navigatedRefs: ReadonlyMap<string, Ref>;
-  pages: ReadonlyMap<string, NavPage>;
-  redrawnAll(page: never, ref: Ref): Promise<{ unique: Ref | null; same: string[] }>;
-};
-
-export function noteOrigins(state: { pages?: ReadonlyMap<string, NavPage> }, origins: NavOrigins): void {
-  for (const [target, page] of state.pages ?? []) {
-    const origin = originOf(page.url);
-    if (!origin) continue;
-    let seen = origins.get(target);
-    if (seen === undefined) origins.set(target, (seen = new Set()));
-    seen.add(origin);
-  }
-}
-
-export function navHealable(command: string, old: Ref, fresh: Ref, page: NavPage, origins: NavOrigins, liveAtStart: ReadonlySet<string>): boolean {
-  if (!NAV_HEAL_COMMANDS.has(command)) return false;
-  if (!liveAtStart.has(old.id)) return false;
-  if (!old.role || !old.name || NAV_HEAL_RISKY.test(old.name)) return false;
-  if (fresh.role !== old.role || fresh.name !== old.name || fresh.target !== old.target) return false;
-  if (page.mainFrame === null || old.frame !== page.mainFrame || fresh.frame !== page.mainFrame) return false;
-  const now = originOf(page.url);
-  const seen = origins.get(old.target);
-  return Boolean(now) && seen !== undefined && seen.size === 1 && seen.has(now);
-}
-
-export async function navSuccessor(state: NavState, error: StaleRef, command: string, origins: NavOrigins, liveAtStart: ReadonlySet<string>): Promise<Ref | null> {
-  if (error.code !== SUPERSEDED || error.successor !== null) return null;
-  const old = state.navigatedRefs.get(error.staleRef);
-  if (old === undefined) return null;
-  const page = state.pages.get(old.target);
-  if (page === undefined) return null;
-  let found: { unique: Ref | null; same: string[] };
-  try {
-    found = await state.redrawnAll(page as never, old);
-  } catch (caught) {
-    if (caught instanceof BrowseError && !(caught instanceof ConnectionLost)) return null;
-    throw caught;
-  }
-  const fresh = found.unique;
-  if (fresh === null || found.same.length !== 1) return null;
-  return navHealable(command, old, fresh, page, origins, liveAtStart) ? fresh : null;
-}
-
 export function failureMeta(outcome: Outcome): { code: string | undefined; remedy: string | undefined } {
   const code = inferredCode(outcome.code ?? undefined, outcome.error ?? "");
   const words = Array.isArray(outcome.command) ? (outcome.command as unknown[]) : [];
@@ -656,7 +386,7 @@ function sensitiveTarget(target: string | null | undefined, state?: State): bool
 
 function valueCommandTarget(words: readonly string[]): { name: string; target: string | null } {
   if (words.length === 0) return { name: "", target: null };
-  const name = ALIASES[words[0] as string] ?? (words[0] as string);
+  const name = canonical(words[0] as string);
   const rest = words.slice(1);
   if (name === "fill-otp") return { name, target: null };
   if (name === "fill" || name === "type" || name === "edit-cell") {
@@ -695,7 +425,7 @@ export function isSensitiveCommand(words: readonly string[], state?: State): boo
 
 export function maskSensitiveCommand(words: readonly string[]): string[] {
   if (words.length === 0) return [];
-  const name = ALIASES[words[0] as string] ?? (words[0] as string);
+  const name = canonical(words[0] as string);
   const rest = words.slice(1);
   const out = [...words];
   if (name === "fill-otp") {
@@ -792,7 +522,7 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
       const follow = outcomes[next] as Outcome;
       if (!follow.success) break;
       const fWords = Array.isArray(follow.command) ? (follow.command as string[]) : shlexSplit(String(follow.command));
-      const fName = ALIASES[fWords[0] ?? ""] ?? (fWords[0] ?? "");
+      const fName = canonical(fWords[0] ?? "");
       if (!PASS_THROUGH_INSPECT.has(fName)) break;
       const scopedFlag = fWords.some((w) => w === "-s" || w === "--selector" || w.startsWith("--selector="));
       if (scopedFlag) continue;
@@ -822,7 +552,7 @@ export function compactBatchLines(outcomes: Outcome[], batchCap = BATCH_DEFAULT_
 }
 
 export function fieldTarget(command: readonly string[]): string | null {
-  const name = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
+  const name = command.length > 0 ? canonical(command[0] as string) : "";
   if (!COMPACTED_COMMANDS.has(name)) return null;
   for (let index = 1; index < command.length; index += 1) {
     const word = command[index] as string;
@@ -839,7 +569,7 @@ function heldLine(state: State, item: readonly string[] | undefined, needsKnownR
   let command: string[];
   let lineOptions: Record<string, unknown>;
   try {
-    const name = item.length > 0 ? (ALIASES[item[0] as string] ?? (item[0] as string)) : "";
+    const name = item.length > 0 ? canonical(item[0] as string) : "";
     const [taken, saving] = takeOut([...item], name);
     if (saving) return false;
     [command, lineOptions] = batchLineOptions(taken);
@@ -871,29 +601,40 @@ function extras(ctx: Ctx): BatchExtras {
   return found;
 }
 
-async function lineSource(ctx: Ctx, args: string[]): Promise<string> {
-  const { SCRIPT_ALIASES, SCRIPT_FLAGS } = await import("../script/script.ts");
-  const [options, positionals] = parse(args, SCRIPT_FLAGS, SCRIPT_ALIASES);
-  const given = options["eval"] !== undefined || options["file"] !== undefined || positionals.some((word) => word !== "-");
-  if (!given) return "";
-  return (await import("../local.ts")).scriptSource(args, ctx.cwd, (file: string) => ctx.path(file));
+function stepOutcome(state: State, shown: unknown, { result, error, heals }: Pick<Healed, "result" | "error" | "heals">): Outcome {
+  const failed = error === null && Boolean(result?.failed);
+  const outcome: Outcome = {
+    command: shown,
+    success: error === null && !failed,
+    result: result ? result.data : null,
+    error: error ? error.message : failed ? "the command reported a failure" : null,
+    text: result ? result.text : null,
+  };
+  if (error !== null && error.code) outcome.code = error.code;
+  if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
+  if (heals.length > 0) {
+    outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
+    if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
+  }
+  if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
+    if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
+    outcome.matches = [...error.matches];
+    outcome.text = `${failureLine(outcome)}\n${staleMatches(state, error)}`;
+    flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
+  }
+  return outcome;
 }
 
-export async function runOne(ctx: Ctx, argv: readonly string[], options: Record<string, unknown> = {}): Promise<[Result | null, BrowseError | null]> {
-  if (argv.length === 0) return [null, new BrowseError("No command given")];
-  const given = ALIASES[argv[0] as string] ?? (argv[0] as string);
-  const repl = given === "repl";
-  const name = repl ? "script" : given;
-  const helping = asksHelp(name, argv.slice(1));
-  const rest = repl && !helping ? ["--repl", ...argv.slice(1)] : argv.slice(1);
-  try {
-    const stdin = name === "script" && !helping ? await lineSource(ctx, argv.slice(1)) : ctx.stdin;
-    const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, stdin, name);
-    return [await dispatch(sub, name, rest), null];
-  } catch (error) {
-    if (error instanceof BrowseError) return [null, error];
-    throw error;
-  }
+function batchHeals(options: Record<string, unknown>, reloaded: HealPlan["reloaded"]): HealPlan {
+  return {
+    options,
+    ...(reloaded === undefined ? {} : { reloaded }),
+    onHeal: (_note, afterReload) => {
+      add("batch_refs_healed");
+      flag(afterReload ? "followed_ref_after_reload" : "batch_ref_healed", true);
+    },
+    onReloadMissed: () => flag("batch_ref_not_followed", true),
+  };
 }
 
 function parsedLine(line: string): string[] {
@@ -952,7 +693,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       throw error;
     }
   });
-  const names = runs.map((item) => (item.length > 0 ? (ALIASES[item[0] as string] ?? (item[0] as string)) : ""));
+  const names = runs.map((item) => (item.length > 0 ? canonical(item[0] as string) : ""));
   const closing = names.length > 0 && names.at(-1) === "close" && (runs.at(-1) as string[]).length === 1 && !names.slice(0, -1).includes("close");
   if (parallel && closing) throw new Usage("--parallel can't be combined with close");
   if (closing) runs.pop();
@@ -1058,10 +799,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     let widenedMaxOut: unknown = ctx.options["max_output"];
     for (let index = 0; index < runs.length; index += 1) {
       let item = runs[index] as string[];
-      const leading = item.length > 0 ? (ALIASES[item[0] as string] ?? (item[0] as string)) : "";
+      const leading = item.length > 0 ? canonical(item[0] as string) : "";
       if (leading === "batch" || leading === "close") throw new Usage(leading === "batch" ? NESTED_BATCH : CLOSE_INSIDE);
       const [stripped] = batchLineOptions(item);
-      const ran = stripped.length > 0 ? (ALIASES[stripped[0] as string] ?? (stripped[0] as string)) : "";
+      const ran = stripped.length > 0 ? canonical(stripped[0] as string) : "";
       if (ran === "batch" || ran === "close") throw new Usage(ran === "batch" ? NESTED_BATCH : CLOSE_INSIDE);
       if (!PARALLEL_SAFE_COMMANDS.has(ran)) {
         throw new Usage(`batch --parallel only runs read-only commands (get, is, query, read, read-urls); "${ran || "(empty)"}" isn't allowed`);
@@ -1178,63 +919,9 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
         const entry = prepared[cursor]!;
         cursor += 1;
         try {
-          let command = entry.command;
-          let [result, error] = await runOne(ctx, command, entry.lineOptions);
-          if (error !== null && mayRetry(entry.ran, error)) {
-            noteReadRetry();
-            [result, error] = await runOne(ctx, command, entry.lineOptions);
-          }
-          const heals: string[] = [];
-          refuseRedrawnAction(command, error);
-          while (error instanceof StaleRef && error.successor !== null && heals.length < MAX_HEALS) {
-            const swapped = rebound(command, error.staleRef, error.successor);
-            if (swapped === null) break;
-            heals.push(`↻ @${error.staleRef}→@${error.successor}`);
-            command = swapped;
-            add("batch_refs_healed");
-            flag("batch_ref_healed", true);
-            [result, error] = await runOne(ctx, command, entry.lineOptions);
-          }
-          if (healNav && error instanceof StaleRef && error.code === SUPERSEDED && heals.length < MAX_HEALS) {
-            let fresh: Ref | null = null;
-            try {
-              fresh = await serializedNavSuccessor(error, entry.ran);
-            } catch (caught) {
-              if (caught instanceof ConnectionLost) error = caught;
-              else throw caught;
-            }
-            if (error instanceof StaleRef) {
-              const swapped = fresh === null ? null : rebound(command, error.staleRef, fresh.id);
-              if (fresh !== null && swapped !== null) {
-                heals.push(`↻ @${error.staleRef}→@${fresh.id} (the page reloaded; same ${fresh.role} "${fresh.name}" on the same site)`);
-                command = swapped;
-                add("batch_refs_healed");
-                flag("followed_ref_after_reload", true);
-                [result, error] = await runOne(ctx, command, entry.lineOptions);
-              } else flag("batch_ref_not_followed", true);
-            }
-          }
-          const failed = error === null && Boolean(result?.failed);
+          const { result, error, heals } = await runHealed(ctx, entry.command, batchHeals(entry.lineOptions, healNav ? serializedNavSuccessor : undefined));
           if (result?.pageContent || error !== null) fromPage = true;
-          const outcome: Outcome = {
-            command: entry.item,
-            success: error === null && !failed,
-            result: result ? result.data : null,
-            error: error ? error.message : failed ? "the command reported a failure" : null,
-            text: result ? result.text : null,
-          };
-          if (error !== null && error.code) outcome.code = error.code;
-          if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
-          if (heals.length > 0) {
-            outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
-            if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
-          }
-          if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
-            if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
-            outcome.matches = [...error.matches];
-            outcome.text = `${failureLine(outcome)}\n${staleMatches(ctx.state, error)}`;
-            flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
-          }
+          const outcome = stepOutcome(ctx.state, entry.item, { result, error, heals });
           let wrote = false;
           if (entry.saving && outcome.success && result) {
             [outcome.text, wrote] = saveBatchLine(ctx, entry.ran, result, entry.saving);
@@ -1338,7 +1025,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
   for (let index = 0; index < runs.length; index += 1) {
     running = index;
     let item = runs[index] as string[];
-    const name = item.length > 0 ? (ALIASES[item[0] as string] ?? (item[0] as string)) : "";
+    const name = item.length > 0 ? canonical(item[0] as string) : "";
     if (name === "batch" || name === "close") {
       const why = name === "batch" ? NESTED_BATCH : CLOSE_INSIDE;
       settle({ command: item, success: false, result: null, error: why }, index);
@@ -1357,7 +1044,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       if (options["bail"]) break;
       continue;
     }
-    const ran = command.length > 0 ? (ALIASES[command[0] as string] ?? (command[0] as string)) : "";
+    const ran = command.length > 0 ? canonical(command[0] as string) : "";
     if (ran === "batch" || ran === "close") {
       const why = ran === "batch" ? NESTED_BATCH : CLOSE_INSIDE;
       settle({ command: item, success: false, result: null, error: why }, index);
@@ -1387,41 +1074,9 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     const currentRefsBefore = ctx.state.currentRefs;
     const seenBefore = ran === "open" || ran === "snapshot" || ran === "here" ? snapshotSeen(ctx.state) : null;
     currentReadLine = index;
-    let [result, error] = await runOne(ctx, command, lineOptions);
-    if (error !== null && mayRetry(ran, error)) {
-      noteReadRetry();
-      [result, error] = await runOne(ctx, command, lineOptions);
-    }
-    const heals: string[] = [];
-    refuseRedrawnAction(command, error);
-    while (error instanceof StaleRef && error.successor !== null && heals.length < MAX_HEALS) {
-      const swapped = rebound(command, error.staleRef, error.successor);
-      if (swapped === null) break;
-      heals.push(`↻ @${error.staleRef}→@${error.successor}`);
-      command = swapped;
-      add("batch_refs_healed");
-      flag("batch_ref_healed", true);
-      [result, error] = await runOne(ctx, command, lineOptions);
-    }
-    if (healNav && error instanceof StaleRef && error.code === SUPERSEDED && heals.length < MAX_HEALS) {
-      let fresh: Ref | null = null;
-      try {
-        fresh = await navSuccessor(ctx.state, error, ran, origins, liveAtStart);
-      } catch (caught) {
-        if (caught instanceof ConnectionLost) error = caught;
-        else throw caught;
-      }
-      if (error instanceof StaleRef) {
-        const swapped = fresh === null ? null : rebound(command, error.staleRef, fresh.id);
-        if (fresh !== null && swapped !== null) {
-          heals.push(`↻ @${error.staleRef}→@${fresh.id} (the page reloaded; same ${fresh.role} "${fresh.name}" on the same site)`);
-          command = swapped;
-          add("batch_refs_healed");
-          flag("followed_ref_after_reload", true);
-          [result, error] = await runOne(ctx, command, lineOptions);
-        } else flag("batch_ref_not_followed", true);
-      }
-    }
+    const healed = await runHealed(ctx, command, batchHeals(lineOptions, healNav ? (error, ran) => navSuccessor(ctx.state, error, ran, origins, liveAtStart) : undefined));
+    const { result, error, heals } = healed;
+    command = healed.command;
     currentReadLine = -1;
     observing.defer = false;
     if (observing.flushed !== null) {
@@ -1429,29 +1084,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       observing.flushed = null;
       observing.flushedPartly = false;
     }
-    const failed = error === null && Boolean(result?.failed);
     if (result?.pageContent || error !== null) fromPage = true;
     const sensitiveStep = isSensitiveData(result?.data) || (error instanceof BrowseError && isSensitiveData(error.data)) || isSensitiveCommand(command, ctx.state);
     const shownCommand = sensitiveStep ? maskSensitiveCommand(command) : command;
-    const outcome: Outcome = {
-      command: sensitiveStep ? maskSensitiveCommand(command) : item,
-      success: error === null && !failed,
-      result: result ? result.data : null,
-      error: error ? error.message : failed ? "the command reported a failure" : null,
-      text: result ? result.text : null,
-    };
-    if (error !== null && error.code) outcome.code = error.code;
-    if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
-    if (heals.length > 0) {
-      outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
-      if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
-    }
-    if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
-      if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
-      outcome.matches = [...error.matches];
-      outcome.text = `${failureLine(outcome)}\n${staleMatches(ctx.state, error)}`;
-      flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
-    }
+    const outcome = stepOutcome(ctx.state, sensitiveStep ? shownCommand : item, healed);
     const commandSucceeded = outcome.success;
     let wrote = false;
     if (saving && outcome.success && result) {

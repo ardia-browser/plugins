@@ -1,6 +1,6 @@
 import { crashValue } from "../crash.ts";
 import type { Crash } from "../crash.ts";
-import { ALIASES } from "./tables.ts";
+import { canonical } from "./engine/command.ts";
 
 export class BrowseError extends Error {
   constructor(
@@ -37,7 +37,7 @@ export function outcomeUnknown(action: string, why: string): BrowseError {
 export const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["get", "help", "is", "links", "query", "version"]);
 
 function commandOf(command: string): { name: string; mutating: boolean } {
-  const name = ALIASES[command] ?? command;
+  const name = canonical(command);
   return { name, mutating: !READ_ONLY_COMMANDS.has(name) };
 }
 

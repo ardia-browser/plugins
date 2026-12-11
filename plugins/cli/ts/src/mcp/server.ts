@@ -1,4 +1,3 @@
-import { ALIASES } from "../browse/tables.ts";
 import { codeLine } from "../browse/commands/batch-line.ts";
 import { shlexSplit } from "../pylib/shlex.ts";
 import { splitlines } from "../pylib/str.ts";
@@ -53,6 +52,7 @@ import {
   type ToolResult,
   TOOLS,
 } from "./tools.ts";
+import { canonical } from "../browse/engine/command.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const DEFAULT_PROTOCOL = "2025-03-26";
@@ -83,7 +83,7 @@ const RUNS_NESTED: ReadonlySet<string> = new Set(["script", "repl"]);
 const BATCH_VALUE_FLAGS: ReadonlySet<string> = new Set(["--out"]);
 
 function picks(word: string): boolean {
-  const name = ALIASES[word] ?? word;
+  const name = canonical(word);
   return PICKS_TAB.has(name) || RUNS_NESTED.has(name);
 }
 
@@ -131,7 +131,7 @@ function batchLines(args: readonly string[], stdin: string | null): string[] {
 }
 
 function mayPickTab(command: string, args: readonly string[], stdin: string | null): boolean {
-  const name = ALIASES[command] ?? command;
+  const name = canonical(command);
   if (picks(name)) return true;
   if (name !== "batch") return false;
   return batchLines(args, stdin).some(lineMayPick);
