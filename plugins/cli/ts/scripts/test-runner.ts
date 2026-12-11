@@ -9,6 +9,29 @@ const DEFAULT_FILE_TIMEOUT_MS = 300_000;
 const KILL_ESCALATION_MS = 2_000;
 const POST_EXIT_DRAIN_MS = 500;
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+const BUN_TEST_VALUE_FLAGS = new Set([
+  "-t",
+  "--test-name-pattern",
+  "--timeout",
+  "--rerun-each",
+  "--retry",
+  "--max-concurrency",
+  "--seed",
+  "--coverage-reporter",
+  "--coverage-dir",
+  "--reporter",
+  "--reporter-outfile",
+  "-r",
+  "--preload",
+  "-d",
+  "--define",
+  "--conditions",
+  "--env-file",
+  "--tsconfig-override",
+  "-c",
+  "--config",
+]);
+const REJECTED_BUN_FLAGS = new Set(["--parallel", "--isolate"]);
 
 export type RunnerOptions = {
   roots: string[];
@@ -176,10 +199,13 @@ export function parseRunnerArgs(
       continue;
     }
     if (arg.startsWith("-")) {
+      const flagName = arg.split("=", 1)[0] as string;
+      if (REJECTED_BUN_FLAGS.has(flagName)) throw new Error(`${flagName} is not supported: the runner already runs each file in its own process`);
       bunArgs.push(arg);
-      if ((arg === "-t" || arg === "--test-name-pattern" || arg === "--timeout" || arg === "--rerun-each" || arg === "--retry" || arg === "--max-concurrency") && argv[i + 1] !== undefined) {
-        bunArgs.push(argv[i + 1] as string);
-        i += 1;
+      if (!arg.includes("=") && BUN_TEST_VALUE_FLAGS.has(arg)) {
+        const [val, nextIdx] = takeValue(arg, i);
+        bunArgs.push(val);
+        i = nextIdx;
       }
       continue;
     }
@@ -484,7 +510,8 @@ async function main(): Promise<void> {
   if (files.length === 0) {
     if (options.passWithNoTests) return;
     process.stderr.write("test-runner: no test files matched\n");
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   const suite = await runSuite(files, {
@@ -501,7 +528,8 @@ async function main(): Promise<void> {
 
   if (suite.abortedSignal !== null) {
     process.stderr.write(`\ntest-runner: aborted by ${suite.abortedSignal}\n`);
-    process.exit(suite.abortedSignal === "SIGINT" ? 130 : 143);
+    process.exitCode = suite.abortedSignal === "SIGINT" ? 130 : 143;
+    return;
   }
 
   const failed = suite.results.filter(fileFailed);
@@ -521,7 +549,7 @@ async function main(): Promise<void> {
             : `exit ${item.code}`;
       process.stderr.write(`  FAIL ${item.file} (${reason})\n`);
     }
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -529,6 +557,6 @@ const isEntrypoint = process.argv[1] !== undefined && path.resolve(process.argv[
 if (isEntrypoint) {
   main().catch((error: unknown) => {
     process.stderr.write(`test-runner: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

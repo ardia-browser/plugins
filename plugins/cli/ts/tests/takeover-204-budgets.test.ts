@@ -12,6 +12,7 @@ import { Link } from "../src/browse/exchange.ts";
 import { MAX_PENDING_BYTES } from "../src/browse/stdio-client.ts";
 import { dumps } from "../src/json.ts";
 import { loadLibc } from "../src/libc.ts";
+import { killPidIfCommandMatches } from "./reap-pid.ts";
 
 setDefaultTimeout(60_000);
 
@@ -145,8 +146,7 @@ describe("stdio clients hold their input once the bytes waiting for the daemon r
     const pidFile = path.join(dir, "core.pid");
     cleanups.push(() => {
       try {
-        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+        killPidIfCommandMatches(Number(fs.readFileSync(pidFile, "utf8").trim()), /^sleep 30$/);
       } catch {}
     });
     fs.writeFileSync(path.join(bin, "ardia-core"), `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });

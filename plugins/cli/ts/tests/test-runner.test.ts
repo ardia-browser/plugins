@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverTestFiles, fileFailed, matchGlob, parseRunnerArgs, runSuite } from "../scripts/test-runner.ts";
+import { killPidIfCommandMatches } from "./reap-pid.ts";
 
 const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -84,6 +86,16 @@ describe("test-runner argument and glob handling", () => {
     expect(() => parseRunnerArgs(["--file-timeout=abc"], {}, TS_DIR)).toThrow("invalid --file-timeout");
   });
 
+  test("parseRunnerArgs keeps the values of bun test flags out of the file list and refuses in-process parallelism", () => {
+    const parsed = parseRunnerArgs(["--preload", "./setup.ts", "--seed", "7", "--reporter=dots", "tests/a.test.ts"], {}, TS_DIR);
+    expect(parsed.bunArgs).toEqual(["--preload", "./setup.ts", "--seed", "7", "--reporter=dots"]);
+    expect(parsed.explicitPaths).toEqual(["tests/a.test.ts"]);
+    expect(() => parseRunnerArgs(["--seed"], {}, TS_DIR)).toThrow("--seed requires a value");
+    expect(() => parseRunnerArgs(["--parallel"], {}, TS_DIR)).toThrow("--parallel is not supported");
+    expect(() => parseRunnerArgs(["--parallel=4"], {}, TS_DIR)).toThrow("--parallel is not supported");
+    expect(() => parseRunnerArgs(["--isolate"], {}, TS_DIR)).toThrow("--isolate is not supported");
+  });
+
   test("discoverTestFiles excludes ignored paths and orders larger files first", () => {
     const dir = makeScratch("ardia-tr-disc-");
     fs.mkdirSync(path.join(dir, "tests", "parity"), { recursive: true });
@@ -109,6 +121,24 @@ describe("test-runner argument and glob handling", () => {
       cwd: dir,
     });
     expect(explicit).toEqual(["tests/small.test.ts"]);
+  });
+});
+
+describe("test cleanup only kills the process it started", () => {
+  test("killPidIfCommandMatches leaves a live process alone when its command does not match, and kills it when it does", async () => {
+    const child = spawn("/bin/sleep", ["37"], { stdio: "ignore" });
+    const pid = child.pid as number;
+    cleanups.push(() => {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    expect(killPidIfCommandMatches(pid, /^not-sleep/)).toBe(false);
+    expect(alive(pid)).toBe(true);
+    expect(killPidIfCommandMatches(pid, /sleep 37$/)).toBe(true);
+    await exited;
+    expect(killPidIfCommandMatches(pid, /sleep 37$/)).toBe(false);
+    expect(killPidIfCommandMatches(process.pid, /./)).toBe(false);
+    expect(killPidIfCommandMatches("12", /./)).toBe(false);
   });
 });
 
