@@ -30,7 +30,13 @@ export function shownTitle(title: string, address: string): string {
   const bare = address.replace(SCHEME, "");
   const forms = [address, bare, fullyUnquoted(address), fullyUnquoted(bare)];
   if (/[./:]/u.test(title) && forms.some((form) => form.startsWith(title))) return "";
-  if (SCHEME.test(title)) return maskedUrl(title);
+  if (SCHEME.test(title)) {
+    try {
+      return maskedUrl(title);
+    } catch {
+      return title.split(/[?#;]/u, 1)[0] ?? "";
+    }
+  }
   return title;
 }
 

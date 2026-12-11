@@ -743,4 +743,33 @@ describe("download completion and the shared download behavior", () => {
     expect(oneLine("  abcd   ", 5)).toBe("abcd");
     expect(oneLine("  abcde f", 5)).toBe("abcd…");
   });
+
+  test("shownTitle handles malformed URL-shaped titles without throwing", () => {
+    expect(shownTitle("http://example.test:bad/?token=SECRET", "https://valid.test/")).toBe("http://example.test:bad/");
+    expect(shownTitle("https://example.test:bad/#access_token=SECRET", "https://valid.test/")).toBe("https://example.test:bad/");
+  });
+
+  test("waitForEvent dialog initializes an unattached target page before waiting", async () => {
+    const state = freshState();
+    fakeBrowser(state);
+    const initialized: string[] = [];
+    state.page = async () => {
+      const targetId = state.current ?? "T2";
+      initialized.push(targetId);
+      const page = fakePage(state, targetId);
+      state.pages.set(targetId, page as never);
+      return page as never;
+    };
+    const ctx = new Ctx(state, {}, process.cwd(), {}, 'const d = await page.waitForEvent("dialog", { timeout: 2000 }); return d.message;', "script");
+    state.current = "T2";
+    const running = cmdScript(ctx, []);
+    await until(() => initialized.length === 1 && state.signals.waiters.size === 1);
+    state.noteDialog(state.pages.get("T2") as never, { type: "confirm", message: "Ready?" });
+    try {
+      expect(((await running).data as { value: unknown }).value).toBe("Ready?");
+      expect(initialized).toEqual(["T2"]);
+    } finally {
+      dropRepl(state);
+    }
+  });
 });

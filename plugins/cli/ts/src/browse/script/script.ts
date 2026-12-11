@@ -1200,9 +1200,24 @@ async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer>
   const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
   const deadline = monotonic() + seconds;
   const left = () => Math.max(deadline - monotonic(), 0);
-  const target = typeof request["target"] === "string" && request["target"] ? request["target"] : state.current;
+  const requestedTarget = typeof request["target"] === "string" && request["target"] ? request["target"] : null;
+  let target = requestedTarget ?? state.current;
   run.started.add(request.id);
   run.inflight.set(request.id, { argv: ["waitForEvent", kind], call: null, line: request["line"], type: "call" });
+  if (state.connected && state.browser !== null) {
+    try {
+      if (target === null && (kind === "dialog" || kind === "download")) {
+        await run.adoptActiveTab();
+        target = state.current;
+      }
+      if (target !== null && (kind === "dialog" || kind === "download") && !state.pages.has(target)) {
+        await withTarget(target, () => state.page());
+      }
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+      if (error instanceof BrowseError) return { ok: false, error: error.text, code: error.code ?? null };
+    }
+  }
   let release: ((cleanup?: number | null) => Promise<void>) | null = null;
   if (kind === "download" && state.connected && state.browser !== null) {
     try {

@@ -107,7 +107,7 @@ describe("page.waitForEvent in the prelude", () => {
 
   test("retries after a rejected event share one default deadline instead of starting a fresh 30 seconds", async () => {
     let round = 0;
-    const source = 'try { await page.waitForEvent("popup", (tab) => false); return "no"; } catch (e) { return e.code; }';
+    const source = 'try { await page.waitForEvent("popup", () => new Promise((resolve) => setTimeout(() => resolve(false), 40))); return "no"; } catch (e) { return e.code; }';
     const { requests, result } = await runMock(source, (request) => {
       if (request["op"] !== "waitEvent") return ok();
       round += 1;
@@ -118,7 +118,8 @@ describe("page.waitForEvent in the prelude", () => {
     const timeouts = requests.filter((request) => request["op"] === "waitEvent").map((request) => Number(request["timeout"]));
     expect(timeouts.length).toBe(3);
     expect(timeouts.every((left) => left > 0 && left <= 30_000)).toBe(true);
-    expect(timeouts[2]).toBeLessThanOrEqual(timeouts[0] as number);
+    expect(timeouts[1]).toBeLessThan(timeouts[0] as number);
+    expect(timeouts[2]).toBeLessThan(timeouts[1] as number);
   });
 
   test("an expired deadline ends the wait, even while a slow predicate runs and more events are queued", async () => {
