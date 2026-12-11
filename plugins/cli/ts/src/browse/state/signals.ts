@@ -173,8 +173,8 @@ export class Signals {
     });
   }
 
-  expecting(kind: SignalKind): boolean {
-    return [...this.waiters].some((waiter) => waiter.kind === kind);
+  expecting(kind: SignalKind, source?: string): boolean {
+    return [...this.waiters].some((waiter) => waiter.kind === kind && (source === undefined || waiter.source === source));
   }
 
   drain(): { signals: Signal[]; dropped: number } {

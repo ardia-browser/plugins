@@ -197,6 +197,32 @@ describe("State records async steering signals", () => {
     expect(state.drainSignals().lines).toEqual(["popup opened and closed again (Late | https://late.test/)"]);
   });
 
+  test("a popup's and a closed tab's address never shows a code, state or token from its query or fragment", () => {
+    const state = freshState();
+    const secret = "https://app.test/cb?code=SECRET1&state=SECRET2&lang=en#access_token=SECRET3";
+    state.onEvent("Target.targetCreated", { targetInfo: { targetId: "PO", type: "page", url: secret, title: "app.test/cb?code=SECRET1&state=SECRET2&lang=en", openerId: "T1" } }, null);
+    state.targetInfos.set("PO", { targetId: "PO", type: "page", url: secret, title: "app.test/cb?code=SECRET1&state=SECRET2&lang=en" });
+    state.opened.add("T2");
+    state.tabIds.set("T2", "t2");
+    state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "https://bank.test/a;jsessionid=SECRET4?session=SECRET5", title: "Bank" });
+    state.onEvent("Target.targetDestroyed", { targetId: "T2" }, null);
+    const { lines } = state.drainSignals();
+    expect(lines[0]).toMatch(/^popup opened: tab t\d+ \(https:\/\/app\.test\/cb\?code=…&state=…&lang=en#…\)$/u);
+    expect(lines[1]).toBe("tab closed: t2 (https://bank.test/a;jsessionid=…?session=…)");
+    expect(lines.join("\n")).not.toContain("SECRET");
+  });
+
+  test("a popup from a tab the session didn't open is taken when a script waits on that tab, and still not steered otherwise", async () => {
+    const state = freshState();
+    state.targetInfos.set("U5", { targetId: "U5", type: "page", url: "https://user.test/", title: "User" });
+    popup(state, "PX", "U5");
+    expect(state.drainSignals().lines).toEqual([]);
+    const waiting = state.signals.wait("popup", "U5", state.signals.seq, 5);
+    popup(state, "PY", "U5", "https://pay.test/next", "Next");
+    expect((await waiting)?.target).toBe("PY");
+    expect(state.drainSignals().lines).toEqual([]);
+  });
+
   test("a session tab closed from outside is reported with its last URL", () => {
     const state = freshState();
     state.onEvent("Target.targetDestroyed", { targetId: "T1" }, null);

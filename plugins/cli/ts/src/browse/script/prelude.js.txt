@@ -1751,11 +1751,27 @@
     });
     return known;
   };
+  const cookieFor = (cookie, address) => {
+    const domain = String(cookie.domain ?? "").toLowerCase();
+    const dotted = domain.startsWith(".") ? domain : `.${domain}`;
+    if (!`.${address.hostname.toLowerCase()}`.endsWith(dotted)) return false;
+    if (!address.pathname.startsWith(String(cookie.path ?? "/"))) return false;
+    const local = address.hostname === "localhost" || address.hostname === "127.0.0.1" || address.hostname === "[::1]";
+    return !(cookie.secure === true && address.protocol !== "https:" && !local);
+  };
   const contextCookies = async (urls) => {
     const list = urls === undefined || urls === null ? [] : Array.isArray(urls) ? urls.map(String) : [String(urls)];
-    const rowsOf = (answer) => (Array.isArray(answer) ? answer : plainObject(answer) && Array.isArray(answer.cookies) ? answer.cookies : []);
-    if (list.length === 0) return rowsOf(await page.cdp("Network.getAllCookies", {}));
-    return rowsOf(await page.cdp("Network.getCookies", { urls: list }));
+    const answer = await page.cdp("Storage.getCookies", {}, { target: "browser" });
+    const rows = plainObject(answer) && Array.isArray(answer.cookies) ? answer.cookies.filter(plainObject) : [];
+    if (list.length === 0) return rows;
+    const addresses = list.map((url) => {
+      try {
+        return new URL(url);
+      } catch {
+        throw new TypeError(`context().cookies() takes page addresses, not ${JSON.stringify(url.slice(0, 80))}`);
+      }
+    });
+    return rows.filter((cookie) => addresses.some((address) => cookieFor(cookie, address)));
   };
   const browserContext = () => {
     if (contextHandle !== null) return contextHandle;

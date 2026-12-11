@@ -91,9 +91,10 @@ export function maskedUrl(input: string): string {
   if (netloc.includes(":")) netloc = `[${netloc}]`;
   const port = portOf(parts.netloc);
   if (port !== null) netloc += `:${port}`;
+  const path = parts.path.split("/").map((segment) => segment.split(";").map((part, at) => (at === 0 ? part : maskedPair(part))).join(";")).join("/");
   const query = parts.query.split("&").filter((part) => part).map(maskedPair).join("&");
   const fragment = fullyUnquoted(parts.fragment).includes("=") ? "…" : parts.fragment;
-  return `${parts.scheme}://${netloc}${parts.path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
+  return `${parts.scheme}://${netloc}${path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
 }
 
 export function stripInlineRefs(text: string): string {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
 import { takeRunner, whenReady } from "../src/browse/script/host.ts";
+import { entry } from "../src/browse/changes/report.ts";
 import { labelFrames } from "../src/browse/snapshot/collect.ts";
 import { attrs, render, renderListed } from "../src/browse/snapshot/render.ts";
 import { CHILD_FRAME, FRAME_HANDLE, FRAME_SRC, Node } from "../src/browse/snapshot/tree.ts";
@@ -146,23 +147,31 @@ describe("page.context() in the prelude", () => {
     expect(result["value"]).toEqual([true, 1, ["A", "B"], true]);
   });
 
-  test("newPage, cookies and clearCookies map to tab new, every context cookie or Network.getCookies, and cookies clear", async () => {
+  test("newPage, cookies and clearCookies map to tab new, the browser's own cookie store filtered by address, and cookies clear", async () => {
     const source =
-      'const c = page.context(); const p = await c.newPage("https://n.test/"); const all = await c.cookies(); const some = await c.cookies("https://a.test/"); await c.clearCookies(); return [p.targetId, all.length, some.map((row) => row.name), c.browser()]';
+      'const c = page.context(); const p = await c.newPage("https://n.test/"); const all = await c.cookies(); const some = await c.cookies(["https://a.test/app/x", "http://b.test/"]); await c.clearCookies(); return [p.targetId, all.length, some.map((row) => row.name), c.browser()]';
+    const store = [
+      { name: "a", domain: "a.test", path: "/", secure: true },
+      { name: "sub", domain: ".a.test", path: "/app", secure: false },
+      { name: "other-path", domain: "a.test", path: "/admin", secure: false },
+      { name: "b-secure", domain: "b.test", path: "/", secure: true },
+      { name: "b", domain: ".b.test", path: "/", secure: false },
+      { name: "c", domain: "c.test", path: "/", secure: false },
+    ];
     const { requests, result } = await runMock(source, (request) => {
       const argv = argvOf(request);
       if (argv[0] === "tab" && argv[1] === "new") return ok({ targetId: "N1", tabId: "t5", url: "https://n.test/", openedBySession: true });
-      if (argv[0] === "cookies" && argv[1] === "get") return ok({ cookies: [{ name: "only-this-page" }] });
-      if (argv[0] === "cdp" && argv[1] === "Network.getAllCookies") return ok({ result: { cookies: [{ name: "a", domain: "a.test" }, { name: "b", domain: "b.test" }] } });
-      if (argv[0] === "cdp") return ok({ result: { cookies: [{ name: "sid" }] } });
+      if (argv[0] === "cdp" && argv[1] === "Storage.getCookies") return ok({ result: { cookies: store } });
       return ok();
     });
-    expect(result["value"]).toEqual(["N1", 2, ["sid"], null]);
+    expect(result["value"]).toEqual(["N1", 6, ["a", "sub", "b"], null]);
     const issued = calls(requests);
     expect(issued[0]).toEqual(["tab", "new", "https://n.test/"]);
-    expect(issued[1]?.slice(0, 2)).toEqual(["cdp", "Network.getAllCookies"]);
+    expect(issued.filter((argv) => argv[0] === "cdp")).toEqual([
+      ["cdp", "Storage.getCookies", "--target", "browser"],
+      ["cdp", "Storage.getCookies", "--target", "browser"],
+    ]);
     expect(issued.some((argv) => argv[0] === "cookies" && argv[1] === "get")).toBe(false);
-    expect(issued).toContainEqual(["cdp", "Network.getCookies", "--params", '{"urls":["https://a.test/"]}']);
     expect(issued.at(-1)).toEqual(["cookies", "clear"]);
   });
 });
@@ -252,6 +261,19 @@ describe("snapshot focused state and frame handles", () => {
       expect(line).toBe(`- Iframe [ref=e8, frame=f4, src=${shown}]`);
       expect(line).not.toContain("SECRET");
     }
+  });
+
+  test("an iframe's src never shows a session id kept in a path parameter", () => {
+    const frame = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f6"], [FRAME_SRC, "https://ex.test/e;jsessionid=SECRET6;v=2?x=1"]]), 8, [], "e10");
+    const shown = render([frame], { interactive: true });
+    expect(shown).toBe("- Iframe [ref=e10, frame=f6, src=https://ex.test/e;jsessionid=…;v=2?x=1]");
+  });
+
+  test("a change report row keeps the frame handle but not the iframe's src, so a src that rotates isn't reported as a change", () => {
+    const before = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f7"], [FRAME_SRC, "https://ads.test/slot?t=1"]]), 8, [], "e11");
+    const after = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f7"], [FRAME_SRC, "https://ads.test/slot?t=2"]]), 8, [], "e11");
+    expect(entry(0, before).attrs).toEqual(["frame=f7"]);
+    expect(entry(0, before).line).toBe(entry(0, after).line);
   });
 
   test("an iframe's src keeps the brackets of an IPv6 host", () => {

@@ -21,7 +21,7 @@ const head = headPoints;
 
 const NO_ATTRS: string[] = [];
 
-export function attrs(node: Node, urls: boolean, focus = false): string[] {
+export function attrs(node: Node, urls: boolean, listing = false): string[] {
   const props = node.props;
   if (props.size === 0 && !node.ref && !(urls && node.url)) return NO_ATTRS;
   const out: string[] = [];
@@ -39,11 +39,11 @@ export function attrs(node: Node, urls: boolean, focus = false): string[] {
   }
   if (truthy(props.get("disabled"))) out.push("disabled");
   if (truthy(props.get("required"))) out.push("required");
-  if (focus && node.ref && truthy(props.get("focused"))) out.push("focused");
+  if (listing && node.ref && truthy(props.get("focused"))) out.push("focused");
   if (node.ref) out.push(`ref=${node.ref}`);
   const handle = node.ref ? props.get(FRAME_HANDLE) : undefined;
   if (typeof handle === "string" && handle) out.push(`frame=${handle}`);
-  const src = node.ref && !node.name ? props.get(FRAME_SRC) : undefined;
+  const src = listing && node.ref && !node.name ? props.get(FRAME_SRC) : undefined;
   if (typeof src === "string" && src) out.push(`src=${frameSrc(src)}`);
   if (urls && node.url) out.push(`url=${node.url}`);
   return out;
@@ -69,10 +69,10 @@ export function shownName(name: string): string {
   return `${pyRstrip(head(name, SHOWN_NAME - 1))}…`;
 }
 
-export function line(node: Node, depth: number, urls: boolean, near?: string | null, note?: string | null, focus = false): string {
+export function line(node: Node, depth: number, urls: boolean, near?: string | null, note?: string | null, listing = false): string {
   let out = `${"  ".repeat(depth)}- ${node.role}`;
   if (node.name) out += ` ${quoted(node.role === "StaticText" ? node.name : shownName(node.name))}`;
-  const shown = attrs(node, urls, focus);
+  const shown = attrs(node, urls, listing);
   if (shown.length) out += ` [${shown.join(", ")}]`;
   if (node.value && node.value !== node.name && node.role !== "StaticText" && node.role !== "link" && node.role !== "heading") out += `: ${node.value.replaceAll("\n", " ")}`;
   if (node.hints && node.hints.length) out += ` clickable [${node.hints.join(", ")}]`;
