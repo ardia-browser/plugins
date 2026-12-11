@@ -445,7 +445,7 @@ export async function leaveOffscreen(ctx: Ctx, page: Page): Promise<Page> {
   if (state.registry.reserveClose(state.instance, old)) {
     const app = state.appTabs.get(old);
     try {
-      await (state.browser as Browser).send("Target.closeTarget", { targetId: old });
+      await state.sendClose(old, () => (state.browser as Browser).send("Target.closeTarget", { targetId: old }));
       state.dropRecorded(app);
     } catch (error) {
       if (!quiet(error)) throw error;

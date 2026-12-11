@@ -12,7 +12,7 @@ import type { State } from "../state/state.ts";
 import { SNAPSHOT_FROM, snapshotBackends, snapshotRefused } from "./domsnapshot.ts";
 import { Prober, pruneHidden } from "./probe.ts";
 import { axReader, maskSensitive } from "./mask.ts";
-import { ancestryOf, buildTree, clipped, INTERACTIVE, isAxList, MAX_SCOPES, Node, REF_ROLES, walk, walkInContext } from "./tree.ts";
+import { ancestryOf, buildTree, CHILD_FRAME, clipped, FRAME_HANDLE, FRAME_SRC, INTERACTIVE, isAxList, MAX_SCOPES, Node, REF_ROLES, walk, walkInContext } from "./tree.ts";
 
 export const CLICKABLES = `() => {
   if (!globalThis.ardiaBrowseBackends) Object.defineProperty(globalThis, "ardiaBrowseBackends", { value: new WeakMap() });
@@ -618,6 +618,7 @@ export async function stitchFrames(page: Page, nodes: Node[], frame: string, pro
       const probed = probeOutcome.value;
       const hidden = probed === null ? null : (probed.extras.get(target.child)?.hidden ?? null);
       target.node.children = buildFrameNodes(target.child, axOutcome.value, null, hidden, sink);
+      target.node.props.set(CHILD_FRAME, target.child);
       target.ok = true;
     });
     for (const { node, child, ok } of targets) {
@@ -885,6 +886,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
       node.ref = state.refForNode(page, node.frame as string, node.backend);
     }
   }
+  labelFrames(state, page, nodes);
   const maskedSecretVer = secretVersion(state);
   maskSecretValues(state, page, nodes);
   if (mainTitle !== undefined) collectedTitles.set(nodes, mainTitle);
@@ -944,6 +946,18 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
   }
   if (secretVersion(state) !== maskedSecretVer) maskSecretValues(state, page, nodes);
   return nodes;
+}
+
+export function labelFrames(state: Pick<Refs, "knownFramePrefix">, page: Page, nodes: readonly Node[]): void {
+  for (const node of walk(nodes)) {
+    if ((node.role !== "Iframe" && node.role !== "iframe") || !node.ref) continue;
+    const child = node.props.get(CHILD_FRAME);
+    if (typeof child !== "string") continue;
+    const handle = state.knownFramePrefix(page, child);
+    if (handle !== null) node.props.set(FRAME_HANDLE, handle);
+    const src = page.frames.get(child)?.url;
+    if (!node.name && typeof src === "string" && src && src !== "about:blank") node.props.set(FRAME_SRC, src);
+  }
 }
 
 export const DIALOG_ROLES: ReadonlySet<string> = new Set(["dialog", "alertdialog"]);

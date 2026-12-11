@@ -1,7 +1,8 @@
 import { equalsFalse, equalsTrue, pyStr, truthy } from "../../pylib/plain.ts";
 import { headPoints, joinedWords, pyLen, pyRstrip, pyStrip } from "../../pylib/str.ts";
+import { maskedUrl } from "../changes/urls.ts";
 import { flag } from "../metrics.ts";
-import type { Node } from "./tree.ts";
+import { FRAME_HANDLE, FRAME_SRC, type Node } from "./tree.ts";
 
 export const SHOWN_NAME = 100;
 export const DISABLED_RUN: Readonly<Record<string, number>> = { option: 6, link: 6, menuitem: 6, treeitem: 6, button: 12, radio: 12, checkbox: 12, switch: 12, tab: 12 };
@@ -11,6 +12,7 @@ export const NEAR_LEVELS = 4;
 export const UNLABELED_ROLES = new Set(["heading"]);
 export const NEAR_SCAN = 120;
 export const NEAR_CHARS = 60;
+export const FRAME_SRC_SHOWN = 80;
 const CHECKABLE = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
 
 export const pyStripped = pyStrip;
@@ -19,7 +21,7 @@ const head = headPoints;
 
 const NO_ATTRS: string[] = [];
 
-export function attrs(node: Node, urls: boolean): string[] {
+export function attrs(node: Node, urls: boolean, listing = false): string[] {
   const props = node.props;
   if (props.size === 0 && !node.ref && !(urls && node.url)) return NO_ATTRS;
   const out: string[] = [];
@@ -37,9 +39,23 @@ export function attrs(node: Node, urls: boolean): string[] {
   }
   if (truthy(props.get("disabled"))) out.push("disabled");
   if (truthy(props.get("required"))) out.push("required");
+  if (listing && node.ref && truthy(props.get("focused"))) out.push("focused");
   if (node.ref) out.push(`ref=${node.ref}`);
+  const handle = node.ref ? props.get(FRAME_HANDLE) : undefined;
+  if (typeof handle === "string" && handle) out.push(`frame=${handle}`);
+  const src = listing && node.ref && !node.name ? props.get(FRAME_SRC) : undefined;
+  if (typeof src === "string" && src) out.push(`src=${frameSrc(src)}`);
   if (urls && node.url) out.push(`url=${node.url}`);
   return out;
+}
+
+const BRACKETED_ORIGIN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\[[0-9A-Za-z:.%]+\](?::\d+)?/u;
+
+export function frameSrc(src: string): string {
+  const masked = maskedUrl(src);
+  const origin = BRACKETED_ORIGIN.exec(masked)?.[0] ?? "";
+  const flat = origin + masked.slice(origin.length).replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
+  return pyLen(flat) <= FRAME_SRC_SHOWN ? flat : `${head(flat, FRAME_SRC_SHOWN - 1)}…`;
 }
 
 export function quoted(text: string): string {
@@ -53,10 +69,10 @@ export function shownName(name: string): string {
   return `${pyRstrip(head(name, SHOWN_NAME - 1))}…`;
 }
 
-export function line(node: Node, depth: number, urls: boolean, near?: string | null, note?: string | null): string {
+export function line(node: Node, depth: number, urls: boolean, near?: string | null, note?: string | null, listing = false): string {
   let out = `${"  ".repeat(depth)}- ${node.role}`;
   if (node.name) out += ` ${quoted(node.role === "StaticText" ? node.name : shownName(node.name))}`;
-  const shown = attrs(node, urls);
+  const shown = attrs(node, urls, listing);
   if (shown.length) out += ` [${shown.join(", ")}]`;
   if (node.value && node.value !== node.name && node.role !== "StaticText" && node.role !== "link" && node.role !== "heading") out += `: ${node.value.replaceAll("\n", " ")}`;
   if (node.hints && node.hints.length) out += ` clickable [${node.hints.join(", ")}]`;
@@ -178,7 +194,7 @@ export function interactiveLines(rows: readonly Row[], urls: boolean, near: Read
 
 function listedNode(node: Node, level: number, urls: boolean, near: string | undefined, note?: string): Listed {
   return {
-    text: line(node, level, urls, near, note),
+    text: line(node, level, urls, near, note, true),
     ref: node.ref ?? null,
     key: line({ ...node, ref: null }, 0, urls, near).slice(2),
     level,
@@ -273,7 +289,7 @@ export function renderRows(nodes: readonly Node[], options: RenderOptions = {}, 
     if (node.role === "StaticText" && !pyStripped(node.name)) return;
     if (depth !== null && level > depth) return;
     const note = notes.get(node) ?? null;
-    rows.push({ text: line(node, level, urls, null, note), node, level, note });
+    rows.push({ text: line(node, level, urls, null, note, true), node, level, note });
     for (const child of node.children) emit(child, level + 1, node.name);
   };
   for (const node of nodes) emit(node, 0, "");

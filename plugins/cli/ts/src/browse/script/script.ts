@@ -28,6 +28,8 @@ import { closeTab } from "../commands/tabs.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
+import { monotonic } from "../state/wait.ts";
+import { type Signal, SIGNAL_KINDS, type SignalKind } from "../state/signals.ts";
 import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, notifyReplNavigated, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
 import { ArgumentsTooDeep, evaluateExpression, frameFunction, framesAnswer, selectorExpression, validEvaluate } from "./page-calls.ts";
 import { renderJson } from "./render.ts";
@@ -1172,6 +1174,68 @@ async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> 
   }
 }
 
+export const WAIT_EVENT_TIMEOUT = 30;
+export const WAIT_EVENT_CLEANUP_FLOOR = 2;
+export const WAIT_EVENTS: readonly SignalKind[] = ["popup", "download", "dialog"];
+
+export function signalData(state: State, signal: Signal): Record<string, unknown> {
+  if (signal.kind === "popup") {
+    const info = state.targetInfos.get(signal.target);
+    return { event: "popup", targetId: signal.target, tabId: state.tabId(signal.target), url: String(info?.["url"] || signal.url), title: String(info?.["title"] || signal.title), openedBySession: false };
+  }
+  if (signal.kind === "download") return { event: "download", filename: signal.name, state: signal.state, url: signal.url, guid: signal.target };
+  if (signal.kind === "dialog") return { event: "dialog", type: signal.dialogType, message: signal.message, defaultValue: signal.defaultPrompt, autoAccepted: signal.auto, url: signal.url, targetId: signal.target };
+  return { event: signal.kind, targetId: signal.target, url: signal.url };
+}
+
+async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer> {
+  const kind = String(request["event"] ?? "");
+  if (!SIGNAL_KINDS.has(kind) || !WAIT_EVENTS.includes(kind as SignalKind)) {
+    return { ok: false, error: `page.waitForEvent() takes ${WAIT_EVENTS.map((name) => JSON.stringify(name)).join(", ")}, not ${JSON.stringify(kind.slice(0, 40))}`, code: "usage" };
+  }
+  const state = run.ctx.state;
+  const asked = request["since"];
+  const since = typeof asked === "number" && Number.isSafeInteger(asked) && asked >= 0 && asked <= state.signals.seq ? asked : state.signals.seq;
+  const given = Number(request["timeout"]);
+  const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
+  const deadline = monotonic() + seconds;
+  const left = () => Math.max(deadline - monotonic(), 0);
+  const requestedTarget = typeof request["target"] === "string" && request["target"] ? request["target"] : null;
+  let target = requestedTarget ?? state.current;
+  run.started.add(request.id);
+  run.inflight.set(request.id, { argv: ["waitForEvent", kind], call: null, line: request["line"], type: "call" });
+  if (state.connected && state.browser !== null) {
+    try {
+      if (target === null && (kind === "dialog" || kind === "download")) {
+        await run.adoptActiveTab();
+        target = state.current;
+      }
+      if (target !== null && (kind === "dialog" || kind === "download") && !state.pages.has(target)) {
+        await withTarget(target, () => state.page());
+      }
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+      if (error instanceof BrowseError) return { ok: false, error: error.text, code: error.code ?? null };
+    }
+  }
+  let release: ((cleanup?: number | null) => Promise<void>) | null = null;
+  if (kind === "download" && state.connected && state.browser !== null) {
+    try {
+      release = await state.holdDownloads(null, left());
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+    }
+  }
+  try {
+    const found = await state.signals.wait(kind as SignalKind, target, since, left(), currentSignal());
+    if (found === null) return { ok: false, error: `No ${kind} event came within ${formatG(seconds)}s; start the action that opens it while page.waitForEvent("${kind}") waits`, code: "timeout" };
+    flag("script_wait_event", true);
+    return { ok: true, text: "", data: { ...signalData(state, found), since } };
+  } finally {
+    if (release !== null) await release(Math.max(left(), WAIT_EVENT_CLEANUP_FLOOR));
+  }
+}
+
 async function serve(run: ScriptRun, request: Request): Promise<void> {
   let answer: Answer;
   try {
@@ -1185,6 +1249,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
+    else if (request.op === "waitEvent") answer = await serveWaitEvent(run, request);
     else answer = { ok: false, error: `unknown script call ${JSON.stringify(request.op.slice(0, 40))}`, code: "usage" };
   } catch (error) {
     if (error instanceof Dropped) return;
