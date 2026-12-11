@@ -692,6 +692,7 @@
   const pageTrackers = new WeakMap();
   const managedTabs = new Map();
   const WAIT_EVENTS = ["popup", "download", "dialog"];
+  const WAIT_EVENT_DEFAULT_MS = 30000;
   let contextHandle = null;
   const snapshotBaselines = new Map();
   const isPageHandle = (value) => value !== null && (typeof value === "object" || typeof value === "function") && pageHandles.has(value);
@@ -1275,7 +1276,13 @@
       }
       if (given.event === "dialog") {
         const autoAccepted = given.autoAccepted === true;
-        const answer = (verb, value) => (autoAccepted ? Promise.resolve(undefined) : pBrowse("dialog", verb, ...(value === undefined || value === null ? [] : [String(value)])).then(() => undefined));
+        const dialogTarget = typeof given.targetId === "string" && given.targetId ? given.targetId : null;
+        const answer = (verb, value) => {
+          if (autoAccepted) return Promise.resolve(undefined);
+          const argv = ["dialog", verb, ...(value === undefined || value === null ? [] : [String(value)])];
+          const sent = dialogTarget === null ? pBrowse(argv) : request("call", { argv, target: dialogTarget }).then(track);
+          return sent.then(() => undefined);
+        };
         return Object.freeze({
           type: callableText(given.type),
           message: callableText(given.message),
@@ -1293,12 +1300,38 @@
       if (!WAIT_EVENTS.includes(name)) throw new TypeError(`page.waitForEvent() takes ${WAIT_EVENTS.map((item) => JSON.stringify(item)).join(", ")}, like page.waitForEvent("popup")`);
       const opts = typeof options === "function" ? { predicate: options } : typeof options === "number" ? { timeout: options } : plainObject(options) ? options : {};
       const limit = Number(opts.timeout);
-      const deadline = Number.isFinite(limit) && limit > 0 ? Date.now() + limit : null;
+      const span = Number.isFinite(limit) && limit > 0 ? limit : WAIT_EVENT_DEFAULT_MS;
+      const deadline = Date.now() + span;
+      const expired = () => {
+        const error = new Error(`No ${name} event matched within ${span / 1000}s; start the action that opens it while page.waitForEvent("${name}") waits`);
+        error.code = "timeout";
+        setInternalCode(error, "timeout");
+        return error;
+      };
+      const beforeDeadline = (work) => new Promise((resolve, reject) => {
+        const timer = setTimer(false)(() => reject(expired()), Math.max(deadline - Date.now(), 0));
+        work.then(
+          (value) => {
+            clearTimer(timer);
+            resolve(value);
+          },
+          (error) => {
+            clearTimer(timer);
+            reject(error);
+          },
+        );
+      });
+      let since = null;
       for (;;) {
-        const left = deadline === null ? null : Math.max(deadline - Date.now(), 1);
-        const answer = await request("waitEvent", bind({ argv: ["waitForEvent", name], event: name, ...(left === null ? {} : { timeout: left }) }));
-        const value = eventValue(answer.data);
-        if (typeof opts.predicate !== "function" || (await opts.predicate(value))) return value;
+        const left = deadline - Date.now();
+        if (left <= 0) throw expired();
+        const answer = await request("waitEvent", bind({ argv: ["waitForEvent", name], event: name, timeout: left, ...(since === null ? {} : { since }) }));
+        const facts = plainObject(answer.data) ? answer.data : {};
+        if (since === null && Number.isSafeInteger(facts.since)) since = facts.since;
+        const value = eventValue(facts);
+        if (typeof opts.predicate !== "function") return value;
+        if (Date.now() >= deadline) throw expired();
+        if (await beforeDeadline(Promise.resolve().then(() => opts.predicate(value)))) return value;
       }
     };
     Object.assign(pApi, {
@@ -1721,7 +1754,7 @@
   const contextCookies = async (urls) => {
     const list = urls === undefined || urls === null ? [] : Array.isArray(urls) ? urls.map(String) : [String(urls)];
     const rowsOf = (answer) => (Array.isArray(answer) ? answer : plainObject(answer) && Array.isArray(answer.cookies) ? answer.cookies : []);
-    if (list.length === 0) return rowsOf(await page.cookies());
+    if (list.length === 0) return rowsOf(await page.cdp("Network.getAllCookies", {}));
     return rowsOf(await page.cdp("Network.getCookies", { urls: list }));
   };
   const browserContext = () => {

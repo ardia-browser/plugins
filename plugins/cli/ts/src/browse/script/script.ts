@@ -454,11 +454,8 @@ export class ScriptRun {
   spill = 0;
   private readonly reactionsByTarget = new Map<string, SharedWait>();
   private readonly adopting = new SharedWait(() => this.signal);
-  readonly signalsAt: number;
 
-  constructor(readonly ctx: Ctx, readonly runner: Runner) {
-    this.signalsAt = ctx.state?.signals?.seq ?? 0;
-  }
+  constructor(readonly ctx: Ctx, readonly runner: Runner) {}
 
   async adoptActiveTab(): Promise<boolean> {
     if (!this.repl) return false;
@@ -1185,7 +1182,7 @@ export function signalData(state: State, signal: Signal): Record<string, unknown
     return { event: "popup", targetId: signal.target, tabId: state.tabId(signal.target), url: String(info?.["url"] || signal.url), title: String(info?.["title"] || signal.title), openedBySession: false };
   }
   if (signal.kind === "download") return { event: "download", filename: signal.name, state: signal.state, url: signal.url, guid: signal.target };
-  if (signal.kind === "dialog") return { event: "dialog", type: signal.dialogType, message: signal.message, defaultValue: signal.defaultPrompt, autoAccepted: signal.auto, url: signal.url };
+  if (signal.kind === "dialog") return { event: "dialog", type: signal.dialogType, message: signal.message, defaultValue: signal.defaultPrompt, autoAccepted: signal.auto, url: signal.url, targetId: signal.target };
   return { event: signal.kind, targetId: signal.target, url: signal.url };
 }
 
@@ -1195,6 +1192,8 @@ async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer>
     return { ok: false, error: `page.waitForEvent() takes ${WAIT_EVENTS.map((name) => JSON.stringify(name)).join(", ")}, not ${JSON.stringify(kind.slice(0, 40))}`, code: "usage" };
   }
   const state = run.ctx.state;
+  const asked = request["since"];
+  const since = typeof asked === "number" && Number.isSafeInteger(asked) && asked >= 0 && asked <= state.signals.seq ? asked : state.signals.seq;
   const given = Number(request["timeout"]);
   const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
   const target = typeof request["target"] === "string" && request["target"] ? request["target"] : state.current;
@@ -1210,10 +1209,10 @@ async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer>
     }
   }
   try {
-    const found = await state.signals.wait(kind as SignalKind, target, run.signalsAt, seconds, currentSignal());
+    const found = await state.signals.wait(kind as SignalKind, target, since, seconds, currentSignal());
     if (found === null) return { ok: false, error: `No ${kind} event came within ${formatG(seconds)}s; start the action that opens it while page.waitForEvent("${kind}") waits`, code: "timeout" };
     flag("script_wait_event", true);
-    return { ok: true, text: "", data: signalData(state, found) };
+    return { ok: true, text: "", data: { ...signalData(state, found), since } };
   } finally {
     if (eventsOn && state.browser !== null) await shield(() => (state.browser as NonNullable<State["browser"]>).send("Browser.setDownloadBehavior", { behavior: "default" }, { signal: null }).catch(() => ({})));
   }

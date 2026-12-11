@@ -1131,7 +1131,7 @@ export class Daemon {
       if (hooks.afterCommand) await hooks.afterCommand(this.state);
       const notice = this.state.notice;
       this.state.notice = null;
-      const steering = steeringNotice(this.state, options, answer[1] + answer[2]);
+      const steering = steeringNotice(this.state, options);
       answer = [answer[0], answer[1], (notice ? `${redact(notice)}\n` : "") + answer[2] + steering, ...(answer[3] ? [answer[3]] : [])] as Answer;
       const batchClose = hooks.closeAfterBatch ? hooks.closeAfterBatch(this.state) : false;
       closeAfter = (this.closeAfterBatch || batchClose) && name === "batch" && answer[0] === 0;
@@ -1322,8 +1322,7 @@ export class Daemon {
         }
         const app = state.appTabs.get(targetId);
         try {
-          state.closingTarget(targetId);
-          await state.browser?.send("Target.closeTarget", { targetId });
+          await state.sendClose(targetId, async () => state.browser?.send("Target.closeTarget", { targetId }));
           tally.closed += 1;
           state.dropRecorded(app);
         } finally {

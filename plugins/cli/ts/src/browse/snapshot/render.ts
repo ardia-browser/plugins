@@ -1,5 +1,6 @@
 import { equalsFalse, equalsTrue, pyStr, truthy } from "../../pylib/plain.ts";
 import { headPoints, joinedWords, pyLen, pyRstrip, pyStrip } from "../../pylib/str.ts";
+import { maskedUrl } from "../changes/urls.ts";
 import { flag } from "../metrics.ts";
 import { FRAME_HANDLE, FRAME_SRC, type Node } from "./tree.ts";
 
@@ -49,7 +50,7 @@ export function attrs(node: Node, urls: boolean, focus = false): string[] {
 }
 
 export function frameSrc(src: string): string {
-  const flat = src.replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
+  const flat = maskedUrl(src).replace(/[\s,\]]+/gu, " ").trim().replaceAll(" ", "%20");
   return pyLen(flat) <= FRAME_SRC_SHOWN ? flat : `${head(flat, FRAME_SRC_SHOWN - 1)}…`;
 }
 

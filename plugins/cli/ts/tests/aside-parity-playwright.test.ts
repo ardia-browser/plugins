@@ -44,7 +44,9 @@ describe("page.waitForEvent in the prelude", () => {
     const wait = requests.find((request) => request["op"] === "waitEvent") as Record<string, unknown>;
     expect(wait["event"]).toBe("popup");
     expect(wait["target"]).toBeUndefined();
-    expect(wait["timeout"]).toBeUndefined();
+    expect(Number(wait["timeout"])).toBeGreaterThan(29_000);
+    expect(Number(wait["timeout"])).toBeLessThanOrEqual(30_000);
+    expect(wait["since"]).toBeUndefined();
   });
 
   test("a tab handle waits on its own target with the given timeout", async () => {
@@ -68,6 +70,18 @@ describe("page.waitForEvent in the prelude", () => {
     expect(calls(requests)).toEqual([["dialog", "accept", "Ada"], ["dialog", "dismiss"]]);
   });
 
+  test("a dialog answers on the tab it opened on, even after the script moved to another tab", async () => {
+    const source = 'const d = await page.waitForEvent("dialog"); await useTab("t2"); await d.accept("yes"); await d.dismiss(); return "ok"';
+    const { requests, result } = await runMock(source, (request) => {
+      if (request["op"] === "waitEvent") return ok({ event: "dialog", type: "prompt", message: "Sure?", defaultValue: "", autoAccepted: false, targetId: "T1" });
+      return ok({ targetId: "T2", tabId: "t2", url: "https://two.test/" });
+    });
+    expect(result["value"]).toBe("ok");
+    const answers = requests.filter((request) => argvOf(request)[0] === "dialog");
+    expect(answers.map(argvOf)).toEqual([["dialog", "accept", "yes"], ["dialog", "dismiss"]]);
+    expect(answers.map((request) => request["target"])).toEqual(["T1", "T1"]);
+  });
+
   test("an alert Ardia already accepted needs no answer", async () => {
     const { requests, result } = await runMock('const d = await page.waitForEvent("dialog"); await d.accept(); return d.autoAccepted', (request) =>
       request["op"] === "waitEvent" ? ok({ event: "dialog", type: "alert", message: "Hi", defaultValue: "", autoAccepted: true }) : ok(),
@@ -82,10 +96,38 @@ describe("page.waitForEvent in the prelude", () => {
     const { requests, result } = await runMock(source, (request) => {
       if (request["op"] !== "waitEvent") return ok();
       round += 1;
-      return ok({ event: "popup", targetId: `P${round}`, tabId: `t${round}`, url: round === 1 ? "https://x.test/one" : "https://x.test/two" });
+      return ok({ event: "popup", targetId: `P${round}`, tabId: `t${round}`, url: round === 1 ? "https://x.test/one" : "https://x.test/two", since: 7 });
     });
     expect(result["value"]).toBe("P2");
-    expect(requests.filter((request) => request["op"] === "waitEvent").length).toBe(2);
+    const waits = requests.filter((request) => request["op"] === "waitEvent");
+    expect(waits.length).toBe(2);
+    expect(waits[1]?.["since"]).toBe(7);
+  });
+
+  test("retries after a rejected event share one default deadline instead of starting a fresh 30 seconds", async () => {
+    let round = 0;
+    const source = 'try { await page.waitForEvent("popup", (tab) => false); return "no"; } catch (e) { return e.code; }';
+    const { requests, result } = await runMock(source, (request) => {
+      if (request["op"] !== "waitEvent") return ok();
+      round += 1;
+      if (round < 3) return ok({ event: "popup", targetId: `P${round}`, tabId: `t${round}`, url: "https://x.test/", since: 4 });
+      return { ok: false, error: "No popup event came within 30s", code: "timeout" };
+    });
+    expect(result["value"]).toBe("timeout");
+    const timeouts = requests.filter((request) => request["op"] === "waitEvent").map((request) => Number(request["timeout"]));
+    expect(timeouts.length).toBe(3);
+    expect(timeouts.every((left) => left > 0 && left <= 30_000)).toBe(true);
+    expect(timeouts[2]).toBeLessThanOrEqual(timeouts[0] as number);
+  });
+
+  test("an expired deadline ends the wait, even while a slow predicate runs and more events are queued", async () => {
+    const source =
+      'const began = Date.now(); try { await page.waitForEvent("popup", { timeout: 200, predicate: () => new Promise((resolve) => setTimeout(() => resolve(false), 600)) }); return "no"; } catch (e) { return [e.code, Date.now() - began < 550]; }';
+    const { requests, result } = await runMock(source, (request) =>
+      request["op"] === "waitEvent" ? ok({ event: "popup", targetId: "P1", tabId: "t1", url: "https://x.test/", since: 2 }) : ok(),
+    );
+    expect(result["value"]).toEqual(["timeout", true]);
+    expect(requests.filter((request) => request["op"] === "waitEvent").length).toBe(1);
   });
 
   test("an event name it can't wait for is a TypeError and sends nothing", async () => {
@@ -104,19 +146,22 @@ describe("page.context() in the prelude", () => {
     expect(result["value"]).toEqual([true, 1, ["A", "B"], true]);
   });
 
-  test("newPage, cookies and clearCookies map to tab new, Network.getCookies and cookies clear", async () => {
+  test("newPage, cookies and clearCookies map to tab new, every context cookie or Network.getCookies, and cookies clear", async () => {
     const source =
       'const c = page.context(); const p = await c.newPage("https://n.test/"); const all = await c.cookies(); const some = await c.cookies("https://a.test/"); await c.clearCookies(); return [p.targetId, all.length, some.map((row) => row.name), c.browser()]';
     const { requests, result } = await runMock(source, (request) => {
       const argv = argvOf(request);
       if (argv[0] === "tab" && argv[1] === "new") return ok({ targetId: "N1", tabId: "t5", url: "https://n.test/", openedBySession: true });
-      if (argv[0] === "cookies" && argv[1] === "get") return ok({ cookies: [{ name: "a" }, { name: "b" }] });
+      if (argv[0] === "cookies" && argv[1] === "get") return ok({ cookies: [{ name: "only-this-page" }] });
+      if (argv[0] === "cdp" && argv[1] === "Network.getAllCookies") return ok({ result: { cookies: [{ name: "a", domain: "a.test" }, { name: "b", domain: "b.test" }] } });
       if (argv[0] === "cdp") return ok({ result: { cookies: [{ name: "sid" }] } });
       return ok();
     });
     expect(result["value"]).toEqual(["N1", 2, ["sid"], null]);
     const issued = calls(requests);
     expect(issued[0]).toEqual(["tab", "new", "https://n.test/"]);
+    expect(issued[1]?.slice(0, 2)).toEqual(["cdp", "Network.getAllCookies"]);
+    expect(issued.some((argv) => argv[0] === "cookies" && argv[1] === "get")).toBe(false);
     expect(issued).toContainEqual(["cdp", "Network.getCookies", "--params", '{"urls":["https://a.test/"]}']);
     expect(issued.at(-1)).toEqual(["cookies", "clear"]);
   });
@@ -183,6 +228,14 @@ describe("snapshot focused state and frame handles", () => {
     expect(render([frame], { interactive: true })).toBe('- Iframe [ref=e5, frame=f1, src=https://pay.test/embed?a=1%20b]\n  - button "Pay" [ref=f1e7]');
     const named = new Node("Iframe", "Checkout", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f2"], [FRAME_SRC, "https://pay.test/"]]), 8, [], "e6");
     expect(render([named], { interactive: true })).toBe('- Iframe "Checkout" [ref=e6, frame=f2]');
+  });
+
+  test("an iframe's src never shows a session or token value from its query or fragment", () => {
+    const frame = new Node("Iframe", "", "", new Map<string | null, unknown>([[FRAME_HANDLE, "f3"], [FRAME_SRC, "https://embed.test/w?session=private-session&lang=en#access_token=abc"]]), 8, [], "e7");
+    const shown = render([frame], { interactive: true });
+    expect(shown).toBe("- Iframe [ref=e7, frame=f3, src=https://embed.test/w?session=…&lang=en#…]");
+    expect(shown).not.toContain("private-session");
+    expect(shown).not.toContain("abc");
   });
 
   test("labelFrames gives only frames that already have refs a handle, without numbering new ones", () => {

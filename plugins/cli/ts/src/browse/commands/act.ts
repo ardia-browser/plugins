@@ -943,6 +943,7 @@ export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | nu
       if (!(error instanceof BrowseError)) throw error;
     }
   }
+  ctx.state.reportedDownload(seen.guid);
   if (outcome !== "completed") throw new BrowseError("The download was canceled");
   const target = destination || path.join(folder, path.basename(seen.name ?? "download"));
   const saved = path.join(folder, String(seen.guid));

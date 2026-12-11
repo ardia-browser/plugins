@@ -30,6 +30,14 @@ export type Signal = {
 
 export type SignalFields = Partial<Omit<Signal, "seq" | "kind" | "key" | "target">> & { kind: SignalKind; key: string; target: string };
 
+export function dialogSignalKey(targetId: string, dialogEvents: number): string {
+  return `dialog\u0000${targetId}\u0000${dialogEvents}`;
+}
+
+export function downloadSignalKey(guid: string): string {
+  return `download\u0000${guid}`;
+}
+
 export type SignalWaiter = { kind: SignalKind; source: string | null; after: number; resolve: (signal: Signal) => void };
 
 const BLANK: Omit<Signal, "seq" | "kind" | "key" | "target"> = {
@@ -77,6 +85,11 @@ export class Signals {
     if (this.closing.length > SELF_CLOSED_KEPT) this.closing.shift();
   }
 
+  notClosing(targetId: string): void {
+    const at = this.closing.indexOf(targetId);
+    if (at >= 0) this.closing.splice(at, 1);
+  }
+
   closedBySelf(targetId: string): boolean {
     const at = this.closing.indexOf(targetId);
     if (at < 0) return false;
@@ -115,6 +128,10 @@ export class Signals {
       this.pending.shift();
       this.dropped += 1;
     }
+  }
+
+  reported(key: string): void {
+    this.pending = this.pending.filter((signal) => signal.key !== key);
   }
 
   find(key: string): Signal | undefined {

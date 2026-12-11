@@ -26,6 +26,7 @@ export type TempTabState = {
   appTabOf?(targetId: string): string | undefined;
   dropRecorded?(app: string | undefined): void;
   closingTarget?(targetId: string): void;
+  notClosing?(targetId: string): void;
 };
 
 type DestroyWatch = {
@@ -78,6 +79,7 @@ function watchDestroyed(state: TempTabState, targetIds: readonly string[]): Dest
       }),
     stop: () => {
       wake(false);
+      for (const targetId of watched) if (!destroyed.has(targetId)) state.notClosing?.(targetId);
       const list = state.listeners;
       if (list !== undefined) {
         const at = list.indexOf(listener);

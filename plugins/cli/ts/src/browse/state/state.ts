@@ -18,7 +18,7 @@ import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
 import { isBareRef, parseRef, Refs } from "./refs.ts";
 import { MAX_SESSION_TABS, Registry, type SessionTab } from "./registry.ts";
-import { oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
+import { dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
 
@@ -723,6 +723,35 @@ export class State extends Refs implements temptabs.TempTabState {
     this.signals.selfClosing(targetId);
   }
 
+  notClosing(targetId: string): void {
+    this.signals.notClosing(targetId);
+  }
+
+  async sendClose<T>(targetId: string, send: () => Promise<T>): Promise<T> {
+    this.signals.selfClosing(targetId);
+    let result: T;
+    try {
+      result = await send();
+    } catch (error) {
+      if (!(error instanceof Cancelled)) this.signals.notClosing(targetId);
+      throw error;
+    }
+    if (record(result as Json)["success"] === false) this.signals.notClosing(targetId);
+    return result;
+  }
+
+  get replyShowsOwnReports(): boolean {
+    return this.topCommand !== "script" && this.scriptsRunning === 0;
+  }
+
+  reportedDialog(page: Pick<Page, "targetId" | "dialogEvents">, dialogEvents = page.dialogEvents): void {
+    if (this.replyShowsOwnReports) this.signals.reported(dialogSignalKey(page.targetId, dialogEvents));
+  }
+
+  reportedDownload(guid: unknown): void {
+    if (this.replyShowsOwnReports && typeof guid === "string" && guid) this.signals.reported(downloadSignalKey(guid));
+  }
+
   notePopup(method: string, info: Json): void {
     const targetId = info["targetId"];
     if (typeof targetId !== "string" || !targetId || info["type"] !== "page") return;
@@ -769,7 +798,7 @@ export class State extends Refs implements temptabs.TempTabState {
   noteDownload(page: Page | null, method: string, params: Json): void {
     const guid = params["guid"];
     if (typeof guid !== "string" || !guid) return;
-    const key = `download\u0000${guid}`;
+    const key = downloadSignalKey(guid);
     if (method.endsWith("downloadWillBegin")) {
       const source = this.downloadSource(page, params);
       if (source === null) return;
@@ -787,7 +816,7 @@ export class State extends Refs implements temptabs.TempTabState {
     const type = String(params["type"] ?? "dialog");
     this.signals.note({
       kind: "dialog",
-      key: `dialog\u0000${page.targetId}\u0000${page.dialogEvents}`,
+      key: dialogSignalKey(page.targetId, page.dialogEvents),
       target: page.targetId,
       source: page.targetId,
       url: String(params["url"] ?? page.url ?? ""),
@@ -824,14 +853,12 @@ export class State extends Refs implements temptabs.TempTabState {
     return `tab closed: ${id || "a tab of this session"}${url ? ` (${url})` : ""}`;
   }
 
-  drainSignals(shown = ""): { lines: string[]; openDialog: boolean } {
+  drainSignals(): { lines: string[]; openDialog: boolean } {
     if (this.signals.size === 0) return { lines: [], openDialog: false };
     const { signals, dropped } = this.signals.drain();
     const lines: string[] = [];
     let openDialog = false;
     for (const signal of signals) {
-      if (signal.kind === "dialog" && shown.includes(`${signal.dialogType} dialog`)) continue;
-      if (signal.kind === "download" && (shown.includes("Downloaded to") || shown.includes(`download "${signal.name}"`))) continue;
       const line = this.signalLine(signal);
       if (line === null) continue;
       if (signal.kind === "dialog" && !signal.auto && this.pages.get(signal.target)?.dialog) openDialog = true;
