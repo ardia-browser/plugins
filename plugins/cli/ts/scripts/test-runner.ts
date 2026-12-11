@@ -397,7 +397,16 @@ export function runTestFile(
   });
 }
 
+const NO_NAME_MATCH_RE = /^error: regex .* matched 0 tests\. Searched 1 file/m;
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+
+export function noTestsMatched(result: FileResult): boolean {
+  if (result.timedOut || result.spawnError !== null || result.signal !== null || result.code !== 1) return false;
+  return NO_NAME_MATCH_RE.test(result.output.replace(ANSI_RE, ""));
+}
+
 export function fileFailed(result: FileResult): boolean {
+  if (noTestsMatched(result)) return false;
   return result.timedOut || result.spawnError !== null || result.signal !== null || result.code !== 0;
 }
 
@@ -486,6 +495,7 @@ export async function runSuite(
 }
 
 function formatResult(result: FileResult): string {
+  if (noTestsMatched(result)) return "";
   const lines: string[] = [];
   if (result.output.length > 0) {
     lines.push(result.output.endsWith("\n") ? result.output : `${result.output}\n`);
@@ -534,10 +544,17 @@ async function main(): Promise<void> {
 
   const failed = suite.results.filter(fileFailed);
   const timedOut = failed.filter((r) => r.timedOut);
+  const unmatched = suite.results.filter(noTestsMatched);
   const seconds = (suite.elapsedMs / 1000).toFixed(2);
+  const unmatchedNote = unmatched.length > 0 ? `, ${unmatched.length} with no test matching the name filter` : "";
   process.stderr.write(
-    `\n${suite.results.length - failed.length} of ${suite.results.length} test files passed (${failed.length} failed, ${timedOut.length} timed out) in ${seconds}s [${Math.min(options.jobs, files.length)} workers]\n`,
+    `\n${suite.results.length - failed.length - unmatched.length} of ${suite.results.length} test files passed (${failed.length} failed, ${timedOut.length} timed out${unmatchedNote}) in ${seconds}s [${Math.min(options.jobs, files.length)} workers]\n`,
   );
+  if (unmatched.length === suite.results.length && !options.passWithNoTests) {
+    process.stderr.write("test-runner: no test in any file matched the name filter\n");
+    process.exitCode = 1;
+    return;
+  }
   if (failed.length > 0) {
     for (const item of failed) {
       const reason = item.timedOut

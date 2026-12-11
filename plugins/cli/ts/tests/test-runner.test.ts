@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { discoverTestFiles, fileFailed, matchGlob, parseRunnerArgs, runSuite } from "../scripts/test-runner.ts";
+import { discoverTestFiles, fileFailed, matchGlob, noTestsMatched, parseRunnerArgs, runSuite } from "../scripts/test-runner.ts";
 import { killPidIfCommandMatches } from "./reap-pid.ts";
 
 const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -165,6 +165,33 @@ describe("test-runner process isolation, timeout, and pipe hygiene", () => {
     expect(fileFailed(byFile.get("ok.test.ts")!)).toBe(false);
     expect(fileFailed(byFile.get("bad.test.ts")!)).toBe(true);
     expect(byFile.get("bad.test.ts")!.code).not.toBe(0);
+  }, 30_000);
+
+  test("a name filter that matches nothing in one file does not fail that file, as with a single bun test process", async () => {
+    const dir = makeScratch("ardia-tr-filter-");
+    fs.writeFileSync(
+      path.join(dir, "match.test.ts"),
+      'import { expect, test } from "bun:test";\ntest("needle passes", () => { expect(1).toBe(1); });\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, "other.test.ts"),
+      'import { expect, test } from "bun:test";\ntest("haystack fails", () => { expect(1).toBe(2); });\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, "bad.test.ts"),
+      'import { expect, test } from "bun:test";\ntest("needle fails", () => { expect(1).toBe(2); });\n',
+    );
+
+    const suite = await runSuite(["match.test.ts", "other.test.ts", "bad.test.ts"], {
+      cwd: dir,
+      jobs: 3,
+      fileTimeoutMs: 20_000,
+      bunArgs: ["-t", "needle"],
+    });
+    const byFile = new Map(suite.results.map((r) => [r.file, r]));
+    expect([fileFailed(byFile.get("match.test.ts")!), noTestsMatched(byFile.get("match.test.ts")!)]).toEqual([false, false]);
+    expect([fileFailed(byFile.get("other.test.ts")!), noTestsMatched(byFile.get("other.test.ts")!)]).toEqual([false, true]);
+    expect([fileFailed(byFile.get("bad.test.ts")!), noTestsMatched(byFile.get("bad.test.ts")!)]).toEqual([true, false]);
   }, 30_000);
 
   test("enforces per-file timeout and reaps the hung worker's child process group", async () => {
