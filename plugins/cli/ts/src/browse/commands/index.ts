@@ -1,12 +1,13 @@
 import { BrowseError, StaleRef, Usage } from "../daemon-errors.ts";
-import { ALIASES, canonical, MUTATING, SKIPPED } from "../daemon/names.ts";
+import { MUTATING, SKIPPED } from "../daemon/names.ts";
+import { ALIASES } from "../tables.ts";
 import { Result } from "../daemon/render.ts";
 import { commandHelp } from "../help.ts";
 import type { Ctx, Handler } from "./ctx.ts";
 import { flag } from "../metrics.ts";
 import { closest } from "../suggest.ts";
 
-export { ALIASES, canonical, MUTATING, SKIPPED };
+export { MUTATING, SKIPPED };
 
 
 export const OWNERS: Readonly<Record<string, string>> = {

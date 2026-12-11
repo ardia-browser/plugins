@@ -7,7 +7,6 @@ import { cleanMetrics, exitOf, outputChars, processStatus, textOf } from "./answ
 import { allowedFlags, commandName, hasHelpFlag, hoist, hoistFailure, jsonIntent, jsonIntentOfArgv, plainJsonIntent, refusalJsonIntent, splitGlobals, truthy, Usage } from "./args.ts";
 import { codeJsonAnswer, decorateFailure } from "./answer-codes.ts";
 import { inferredCode, remedyFor } from "./remedies.ts";
-import { ALIASES } from "./tables.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
 import { Interrupted } from "./exchange.ts";
 import { Printer } from "./output.ts";
@@ -25,6 +24,7 @@ import { AS_TEXT, takeOut } from "./outfile.ts";
 import { Usage as DaemonUsage } from "./daemon-errors.ts";
 import { NoDaemon } from "./session.ts";
 import { pythonStdioErrors } from "./stdio.ts";
+import { canonical } from "./engine/command.ts";
 
 const HELP_WORDS = ["help", "--help", "-h", "--help-all"];
 const CLOSED = 141;
@@ -164,7 +164,7 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
   }
   try {
     if (outPath !== null) {
-      const given = ALIASES[rest[0] as string] ?? (rest[0] as string);
+      const given = canonical(rest[0] as string);
       const command = given === "repl" ? "script" : given;
       const again = splitGlobals(AS_TEXT.includes(command) ? [...stripped, "--max-output", "0"] : ["--json", ...stripped]);
       again.found.flags.set("out_only", true);

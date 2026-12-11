@@ -1,7 +1,8 @@
 import { opaqueSlot } from "./opaque.ts";
 import { decimalDigit } from "../pystr.ts";
 import { isNumberSpace, isSpace, strip } from "../py.ts";
-import { ALIASES, BOOL_FLAGS, COMMAND_FLAGS, COMMAND_NAME, COMMAND_OWNS, LAUNCH_HINTS, LAUNCH_ONLY, VALUE_FLAGS } from "./tables.ts";
+import { BOOL_FLAGS, COMMAND_FLAGS, COMMAND_NAME, COMMAND_OWNS, LAUNCH_HINTS, LAUNCH_ONLY, VALUE_FLAGS } from "./tables.ts";
+import { canonical, own } from "./engine/command.ts";
 
 const SHARED_VALUE_FLAGS = ["--port", "--ws", "--data-dir", "--timeout"];
 const BROWSE_SHARED_FLAGS = ["--port", "--ws", "--data-dir", "--json"];
@@ -84,7 +85,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       continue;
     }
     let inline = split ? token.slice(token.indexOf("=") + 1) : undefined;
-    const owned = (COMMAND_OWNS[command ?? ""] ?? []).includes(name);
+    const owned = (own(COMMAND_OWNS, command ?? "") ?? []).includes(name);
     if (VALUE_FLAGS.includes(name) && !owned) {
       if (inline === undefined) {
         if (index >= argv.length) throw new Usage(`${name} needs a value`, found);
@@ -100,7 +101,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       found.flags.set(keyOf(name), inline === undefined ? true : truthy(inline));
       continue;
     }
-    if (command !== undefined && COMMAND_LAUNCH_NAMES[command]?.includes(name)) {
+    if (command !== undefined && own(COMMAND_LAUNCH_NAMES, command)?.includes(name)) {
       rest.push(token);
       if (!split && index < argv.length) {
         rest.push(argv[index] as string);
@@ -108,12 +109,12 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       }
       continue;
     }
-    const hint = LAUNCH_HINTS[name];
+    const hint = own(LAUNCH_HINTS, name);
     if (hint !== undefined) throw new Usage(`${name} is a launch option agent-browser applies when it starts its own browser; ${hint}`, found);
     if (LAUNCH_ONLY.includes(name)) {
       throw new Usage(`${name} doesn't apply to Ardia: ardia browse drives the browser you're running, so launch options have no effect`, found);
     }
-    if (command === undefined && !token.startsWith("-")) command = ALIASES[token] ?? token;
+    if (command === undefined && !token.startsWith("-")) command = canonical(token);
     else if (command !== undefined && !token.startsWith("-")) positionals.push(token);
     rest.push(token);
   }
@@ -121,7 +122,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
 }
 
 export function hasHelpFlag(rest: readonly string[]): boolean {
-  const command = rest[0] === undefined ? undefined : (ALIASES[rest[0]] ?? rest[0]);
+  const command = rest[0] === undefined ? undefined : canonical(rest[0]);
   for (let i = 1; i < rest.length; i += 1) {
     const token = rest[i] as string;
     if (command === "wait" && WAIT_VALUE_FLAGS.has(token) && i + 1 < rest.length) {

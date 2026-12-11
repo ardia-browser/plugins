@@ -3,6 +3,7 @@ import { reprStr } from "../py.ts";
 import { plainNumber, pythonFloat, secondsOf } from "./args.ts";
 import { builtinCrash, type PythonCrash } from "./errors.ts";
 import { BEHIND_SCRIPT_WAIT, COMMAND_LIMIT, DEFAULT_TIMEOUT_MS, LIMIT_MARGIN, LONG_COMMANDS, QUEUE_WAIT, SCRIPT_DEFAULT } from "./tables.ts";
+import { own } from "./engine/command.ts";
 
 const PYTIME_LIMIT = 2 ** 63;
 
@@ -34,7 +35,7 @@ export function commandLimit(name: string, argv: readonly string[], timeout: num
     return pyMax(COMMAND_LIMIT, (pyOr(given, plain, timeout) as number) + LIMIT_MARGIN);
   }
   if (name === "script") return (pyOr(given, SCRIPT_DEFAULT) as number) + LIMIT_MARGIN;
-  return pyMax(LONG_COMMANDS[name] ?? COMMAND_LIMIT, (pyOr(given, 0) as number) + LIMIT_MARGIN);
+  return pyMax(own(LONG_COMMANDS, name) ?? COMMAND_LIMIT, (pyOr(given, 0) as number) + LIMIT_MARGIN);
 }
 
 export function queueWait(name: string, argv: readonly string[], patient: boolean): number {

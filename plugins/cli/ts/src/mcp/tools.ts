@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { BOUNDARY_CLOSE, BOUNDARY_OPEN, safeHead, skeleton, stripLoneSurrogates, UNTRUSTED_NOTICE, untrustedText } from "../browse/untrusted.ts";
-import { ALIASES } from "../browse/tables.ts";
 import { INVALID_PARAMS, RpcError } from "./protocol.ts";
+import { canonical } from "../browse/engine/command.ts";
 
 export type DaemonRequest = {
   argv: string[];
@@ -249,7 +249,7 @@ export function actCall(args: Record<string, unknown>): ActCall {
   const words = given.trim().split(/\s+/u);
   const head = (words[0] as string).toLowerCase();
   if (!COMMAND_NAME.test(head)) throw new RpcError(INVALID_PARAMS, "command must be a browse command name such as here, open or click");
-  const command = ALIASES[head] ?? head;
+  const command = canonical(head);
   if (NOT_OVER_MCP.has(command)) throw new RpcError(INVALID_PARAMS, `${command} isn't available over MCP; run \`ardia browse ${command}\` in a shell`);
   const extra = field(args, "args", isStrings, `a list of at most ${MAX_ARGS} strings`) ?? [];
   const rest = [...words.slice(1), ...extra];

@@ -1,3 +1,5 @@
+import { own } from "../engine/command.ts";
+
 const CODE_BOOL_FLAGS: Readonly<Record<string, readonly string[]>> = {
   eval: ["--stdin", "--main-world", "--isolated"],
   script: [],
@@ -54,7 +56,7 @@ function words(line: string): Word[] | null {
 export function codeLine(line: string): string[] | null {
   const split = words(line);
   const first = line.trimStart().split(/\s/u, 1)[0] ?? "";
-  const valueFlags = CODE_COMMANDS[first];
+  const valueFlags = own(CODE_COMMANDS, first);
   if (valueFlags === undefined) return null;
   const start = line.indexOf(first) + first.length;
   const argv = [first];
@@ -81,7 +83,7 @@ export function codeLine(line: string): string[] | null {
   }
   let end = split.length;
   const trailing: string[] = [];
-  const bools = CODE_BOOL_FLAGS[first] ?? [];
+  const bools = own(CODE_BOOL_FLAGS, first) ?? [];
   for (;;) {
     const last = split[end - 1] as Word;
     const before = split[end - 2] as Word | undefined;
