@@ -256,7 +256,7 @@ export function commandName(browse: readonly string[]): string {
     throw error;
   }
   const first = rest[0] ?? "help";
-  const name = ({ "--help": "help", "-h": "help", "--version": "version", "-V": "version" } as Record<string, string>)[first] ?? first;
+  const name = ({ "--help": "help", "--help-all": "help", "-h": "help", "--version": "version", "-V": "version" } as Record<string, string>)[first] ?? first;
   return COMMAND_PATTERN.test(name) ? name : "other";
 }
 

@@ -48,7 +48,7 @@ test("the help gives get attr's real order and documents the guessed forms", () 
   expect(allowedFlags("links")).toEqual(expect.arrayContaining(["--limit"]));
   expect(allowedFlags("links")).not.toContain("--links");
   expect(commandHelp("find")).toContain("--nth <n> picks match n of several");
-  expect(commandHelp(undefined)).toContain("links [pattern]");
+  expect(commandHelp("--all")).toContain("links [pattern]");
 });
 
 test("telemetry knows links and the new flags", () => {

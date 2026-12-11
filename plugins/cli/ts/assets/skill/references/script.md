@@ -105,7 +105,7 @@ Prefer these over manual DOM scraping when they fit:
 - `p.paginateAll({ extract, next, maxPages?, dedupeBy?, waitMs?, changeTimeoutMs?, waitForSelector? })`: extracts and deduplicates structured rows across multiple pages in one turn, stopping when `next` disappears, disables, or rows stop changing.
 - `p.fetch(url, { method?, headers?, body? })`: runs `fetch()` inside the page with browser cookies and parses `.json` automatically.
 - `readUrls(urls, { selector?, concurrency?, maxChars? })`: fetches multiple same-site URLs in parallel using the tab's cookies without opening tabs.
-- `read(urls | { links, selector, limit, http, auto })`: reads multiple pages in parallel background tabs (`auto: true` tries HTTP first and falls back on SPA shells).
+- `read(urls | { links, selector, limit, http, auto, tabs, fetch, maxChars })`: reads multiple pages in parallel, as `ardia browse read` does: same-origin URLs through an in-tab fetch first, everything else (and any page the fetch can't read whole) in background tabs. `tabs: true` always uses background tabs (pages that need their scripts to run), `fetch: true` uses only the in-tab fetch, `maxChars` caps each page's text, and `auto: true` tries plain HTTP first and falls back on SPA shells.
 
 ## Page Methods & DOM Evaluation
 

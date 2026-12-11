@@ -10,7 +10,7 @@ import { ALIASES, COMMAND_FLAGS, COMMAND_OWNS, KNOWN_COMMANDS } from "./browse/t
 export type Example = { file: string; line: number; text: string; batch: boolean };
 export type Problem = { example: Example; problem: string };
 
-const HELP_WORDS = ["--help", "-h", "help", "--version", "-V"];
+const HELP_WORDS = ["--help", "--help-all", "-h", "help", "--version", "-V"];
 const ALWAYS_FLAGS = ["--help", "-h"];
 const STOP_WORDS = new Set(["|", "||", "&&", ";", ">", ">>", "2>", "2>&1", "<", "&"]);
 const HEREDOC = /<<-?\s*['"]?([A-Za-z_]+)['"]?/u;
@@ -144,6 +144,7 @@ export function checkArdia(words: readonly string[]): string[] {
   const command = words[at];
   if (command === undefined) return [];
   if (placeholder(command)) return [];
+  if (command === "--help-all") return [];
   if (command === "browse") return checkBrowse([...words.slice(0, at), ...words.slice(at + 1)]);
   if (command === "repl") return checkBrowse([...words.slice(0, at), "script", "--repl", ...words.slice(at + 1)]);
   if (command === "guide") return [];
