@@ -1,9 +1,9 @@
 import { dumps, object, parseText, type Value } from "../json.ts";
 import { exitOf } from "./answer.ts";
-import { ALIASES } from "./tables.ts";
 import { PythonCrash } from "./errors.ts";
 import { ANSWER_JSON_DEPTH } from "./serve.ts";
 import { inferredCode, remedyFor, remedyLine, tagged } from "./remedies.ts";
+import { canonical } from "./engine/command.ts";
 
 const INTERNAL_ERROR = "internal_error";
 const TEXT_ERROR = "✗ ";
@@ -53,7 +53,7 @@ export function codeJsonAnswer(answer: Map<string, Value>, command: string): voi
   const given = answer.get("out");
   const out = typeof given === "string" ? given : "";
   const parsed = parsedLine(out);
-  if (Array.isArray(parsed) && (ALIASES[command] ?? command) === "batch") {
+  if (Array.isArray(parsed) && canonical(command) === "batch") {
     if (codedRows(parsed)) answer.set("out", `${dumps(parsed, "compact")}\n`);
     return;
   }
@@ -62,7 +62,7 @@ export function codeJsonAnswer(answer: Map<string, Value>, command: string): voi
     if (coded !== undefined) answer.set("out", coded);
     return;
   }
-  if ((ALIASES[command] ?? command) === "read" && parsed instanceof Map && parsed.get("success") === true && pagesPayload(parsed.get("data"))) return;
+  if (canonical(command) === "read" && parsed instanceof Map && parsed.get("success") === true && pagesPayload(parsed.get("data"))) return;
   if (parsed !== undefined) {
     answer.set("out", errorLine(out.trim()));
     return;

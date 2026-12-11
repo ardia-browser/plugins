@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { rebound, SHORT_VALUE_FLAGS, VALUE_FLAGS_TAKEN } from "../src/browse/commands/batch.ts";
+import { rebound, SHORT_VALUE_FLAGS, VALUE_FLAGS_TAKEN } from "../src/browse/engine/heal.ts";
 import { asksHelp } from "../src/browse/commands/index.ts";
 import { labelShaped } from "../src/browse/commands/act.ts";
 import { type Field, fieldLine, fieldSpecs, formSummary, maskedValue, rowsText, secretFacts, shownInvalid, splitTop } from "../src/browse/commands/extract.ts";

@@ -9,10 +9,12 @@ import { PyException, pyLen } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { Ctx } from "../commands/ctx.ts";
 import { listensOnly } from "../commands/cdp-args.ts";
-import { canonical, dispatch, OWNERS, register, SKIPPED } from "../commands/index.ts";
+import { OWNERS, register, SKIPPED } from "../commands/index.ts";
+import { canonical } from "../engine/command.ts";
+import { ACTION_NOT_FOLLOWED, actionNotFollowed } from "../engine/heal.ts";
+import { type Healed, runHealed } from "../engine/step.ts";
 import { parse } from "../commands/parse.ts";
-import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
-import { ACTION_NOT_FOLLOWED, actionNotFollowed, followsRedrawnRefs, rebound, refuseRedrawnAction } from "../commands/batch.ts";
+import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { MUTATING } from "../daemon/names.ts";
 import { safeCode } from "../codes.ts";
 import { Result } from "../daemon/render.ts";
@@ -191,19 +193,6 @@ export function splitCommandLine(argv: string[]): string[] {
   return words;
 }
 
-export async function runOne(ctx: Ctx, argv: string[]): Promise<[Result | null, BrowseError | null]> {
-  if (argv.length === 0) return [null, new BrowseError("No command given")];
-  const name = canonical(argv[0] as string);
-  const sub = new Ctx(ctx.state, { ...ctx.options }, ctx.cwd, ctx.env, ctx.stdin, name);
-  sub.boundTarget = ctx.boundTarget;
-  try {
-    return [await dispatch(sub, name, argv.slice(1)), null];
-  } catch (error) {
-    if (error instanceof BrowseError) return [null, error];
-    throw error;
-  }
-}
-
 function bigintReplacer(_key: string, item: unknown): unknown {
   return typeof item === "bigint" ? item.toString() : item;
 }
@@ -272,38 +261,23 @@ export function refusedCall(given: unknown): Answer | null {
   return null;
 }
 
-const SCRIPT_MAX_HEALS = 4;
 
 async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolean, full = false, target: string | null = null, runHeals?: string[]): Promise<Answer> {
   const name = canonical(argv[0] as string);
-  const options: Record<string, unknown> = light ? { ...ctx.options, settle_only: true } : { ...ctx.options };
+  const options: Record<string, unknown> = light ? { settle_only: true } : {};
   if (full) options["full"] = true;
+  const onHeal = (note: string): void => {
+    runHeals?.push(note);
+    flag("followed_redrawn_ref", true);
+  };
   ctx.state.scriptsRunning += 1;
-  let current = argv;
-  const heals: string[] = [];
-  let ran: Awaited<ReturnType<typeof runOne>>;
+  let healed: Healed;
   try {
-    for (;;) {
-      const willHeal = (err: StaleRef): boolean =>
-        followsRedrawnRefs(current) && heals.length < SCRIPT_MAX_HEALS && err.successor !== null && err.successor !== err.staleRef && rebound(current, err.staleRef, err.successor) !== null;
-      const sub = new Ctx(ctx.state, { ...options, will_heal_stale_ref: willHeal }, ctx.cwd, ctx.env, null, name);
-      if (target !== null) sub.boundTarget = target;
-      ran = await withTarget(target, () => runOne(sub, current));
-      const err = ran[1];
-      refuseRedrawnAction(current, err);
-      if (!(err instanceof StaleRef) || err.successor === null || err.successor === err.staleRef || heals.length >= SCRIPT_MAX_HEALS) break;
-      const swapped = rebound(current, err.staleRef, err.successor);
-      if (swapped === null) break;
-      const note = `↻ @${err.staleRef}→@${err.successor}`;
-      heals.push(note);
-      runHeals?.push(note);
-      current = swapped;
-      flag("followed_redrawn_ref", true);
-    }
+    healed = await runHealed(ctx, argv, { options, stdin: null, target, onHeal });
   } finally {
     ctx.state.scriptsRunning -= 1;
   }
-  const [result, error] = ran;
+  const { result, error, heals } = healed;
   if (error instanceof OutcomeUnknown || error instanceof ConnectionLost) throw error;
   if (error !== null) {
     const prefix = heals.length > 0 ? `${heals.join("\n")}\n` : "";

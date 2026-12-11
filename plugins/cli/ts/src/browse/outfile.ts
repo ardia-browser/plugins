@@ -9,8 +9,9 @@ import { groupThousands } from "../pylib/format.ts";
 import { joinedWords, splitlines } from "../pylib/str.ts";
 import { redact, redactJson } from "../redact.ts";
 import { Usage } from "./daemon-errors.ts";
-import { ALIASES, AS_TEXT, TAKES_OUT } from "./tables.ts";
+import { AS_TEXT, TAKES_OUT } from "./tables.ts";
 import { wellFormed, writeAllFd } from "./paths.ts";
+import { canonical } from "./engine/command.ts";
 
 export { AS_TEXT, TAKES_OUT };
 const PREVIEW = 300;
@@ -55,8 +56,8 @@ function isRows(value: Value | undefined): value is JsonObject[] {
 }
 
 export function takeOut(argv: readonly string[], command: string | undefined): [string[], string | null] {
-  const name = command === undefined ? undefined : (ALIASES[command] ?? command);
-  const at = name === undefined ? -1 : argv.findIndex((token) => (ALIASES[token] ?? token) === name);
+  const name = command === undefined ? undefined : canonical(command);
+  const at = name === undefined ? -1 : argv.findIndex((token) => canonical(token) === name);
   if (name === undefined || !TAKES_OUT.includes(name) || at < 0) return [[...argv], null];
   const start = at + 1;
   for (let index = start; index < argv.length; index += 1) {

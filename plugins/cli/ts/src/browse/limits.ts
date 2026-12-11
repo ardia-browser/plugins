@@ -1,5 +1,6 @@
 import { isSpace, strip } from "../py.ts";
 import { decimalDigits } from "../pylib/str.ts";
+import { own } from "./engine/command.ts";
 
 export const QUEUE_WAIT = 30.0;
 export const BEHIND_SCRIPT_WAIT = 300.0;
@@ -81,7 +82,7 @@ function unboundedCommandLimit(name: string, argv: readonly string[], timeout: n
     return max(COMMAND_LIMIT, (or(given, plain, timeout) as number) + LIMIT_MARGIN);
   }
   if (name === "script") return (or(given, SCRIPT_DEFAULT) as number) + LIMIT_MARGIN;
-  return max(LONG_COMMANDS[name] ?? COMMAND_LIMIT, (or(given, 0) as number) + LIMIT_MARGIN);
+  return max(own(LONG_COMMANDS, name) ?? COMMAND_LIMIT, (or(given, 0) as number) + LIMIT_MARGIN);
 }
 
 export function queueWait(name: string, argv: readonly string[], base = QUEUE_WAIT, patient = false): number {

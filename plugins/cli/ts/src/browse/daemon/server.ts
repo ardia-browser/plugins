@@ -28,7 +28,7 @@ import { bindCommandLock } from "../capture/store.ts";
 import { closeCaptures } from "../capture/close.ts";
 import { type Caller, parseCaller } from "./announce.ts";
 import { log } from "./log.ts";
-import { canonical } from "./names.ts";
+import { canonical } from "../engine/command.ts";
 import { type Answer, encodeAnswer, joinedBatch, MAX_REQUEST, MAX_RESPONSE, type Options, pyValue, render, replyBytes, replyFloorBytes, Result, timedOut } from "./render.ts";
 import { redact } from "../../redact.ts";
 import { steeringNotice } from "./steering.ts";

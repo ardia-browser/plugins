@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pyLen } from "../pylib/str.ts";
 import { roundHalfEven } from "../pylib/format.ts";
-import { ALIASES, KNOWN_COMMANDS } from "./tables.ts";
+import { KNOWN_COMMANDS } from "./tables.ts";
 import { safeCode } from "./codes.ts";
 import { PRECISION_COUNTS, PRECISION_FLAGS } from "./act/precision-metrics.ts";
+import { canonical } from "./engine/command.ts";
 
 export const MAX_MS = 3_600_000;
 export const MAX_COUNT = 100_000_000;
@@ -172,8 +173,8 @@ function isDict(data: unknown): boolean {
 }
 
 export function stepCommand(name: string): string {
-  const canonical = ALIASES[name] ?? name;
-  return KNOWN_COMMANDS.includes(canonical) ? canonical : "other";
+  const known = canonical(name);
+  return KNOWN_COMMANDS.includes(known) ? known : "other";
 }
 
 export function failedStep(index: number, name: string, code: string | null | undefined, provisional = false): void {

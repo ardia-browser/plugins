@@ -1,5 +1,6 @@
 import { CODES } from "./codes.ts";
-import { ALIASES, KNOWN_COMMANDS } from "./tables.ts";
+import { KNOWN_COMMANDS } from "./tables.ts";
+import { canonical } from "./engine/command.ts";
 
 export type CodeHelp = { means: string; remedy?: string };
 
@@ -62,7 +63,7 @@ export const TAGGED_CODES: ReadonlySet<string> = new Set([...CODES, ...Object.ke
 
 export function canonicalCommand(command: string | undefined): string | undefined {
   if (command === undefined || command === "") return undefined;
-  const name = Object.hasOwn(ALIASES, command) ? (ALIASES[command] as string) : command;
+  const name = canonical(command);
   return KNOWN_COMMANDS.includes(name) ? name : undefined;
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import { navHealable, navSuccessor, noteOrigins, originOf, rebound, type NavOrigins } from "../src/browse/commands/batch.ts";
+import { navHealable, navSuccessor, noteOrigins, originOf, rebound, type NavOrigins } from "../src/browse/engine/heal.ts";
 import { StaleRef, SUPERSEDED } from "../src/browse/daemon-errors.ts";
 import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { frameLines, frameOf, imageSize, markOf, parseRegion, parseScale } from "../src/browse/media/marks.ts";
