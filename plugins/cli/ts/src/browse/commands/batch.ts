@@ -18,7 +18,7 @@ import { Ctx } from "./ctx.ts";
 import { asksHelp, hooks, register } from "./index.ts";
 import { canonical, own } from "../engine/command.ts";
 import { type NavOrigins, navSuccessor, noteOrigins, staleMatches } from "../engine/heal.ts";
-import { type HealPlan, runHealed } from "../engine/step.ts";
+import { type Healed, type HealPlan, runHealed } from "../engine/step.ts";
 import { isSelectorFlag, parse } from "./parse.ts";
 import { FIND_FLAGS, findArguments, guessedFind } from "./find.ts";
 import { WITHIN_FLAG as WITHIN_OPT } from "./find-act.ts";
@@ -601,6 +601,30 @@ function extras(ctx: Ctx): BatchExtras {
   return found;
 }
 
+function stepOutcome(state: State, shown: unknown, { result, error, heals }: Pick<Healed, "result" | "error" | "heals">): Outcome {
+  const failed = error === null && Boolean(result?.failed);
+  const outcome: Outcome = {
+    command: shown,
+    success: error === null && !failed,
+    result: result ? result.data : null,
+    error: error ? error.message : failed ? "the command reported a failure" : null,
+    text: result ? result.text : null,
+  };
+  if (error !== null && error.code) outcome.code = error.code;
+  if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
+  if (heals.length > 0) {
+    outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
+    if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
+  }
+  if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
+    if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
+    outcome.matches = [...error.matches];
+    outcome.text = `${failureLine(outcome)}\n${staleMatches(state, error)}`;
+    flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
+  }
+  return outcome;
+}
+
 function batchHeals(options: Record<string, unknown>, reloaded: HealPlan["reloaded"]): HealPlan {
   return {
     options,
@@ -896,27 +920,8 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
         cursor += 1;
         try {
           const { result, error, command, heals } = await runHealed(ctx, entry.command, batchHeals(entry.lineOptions, healNav ? serializedNavSuccessor : undefined));
-          const failed = error === null && Boolean(result?.failed);
           if (result?.pageContent || error !== null) fromPage = true;
-          const outcome: Outcome = {
-            command: entry.item,
-            success: error === null && !failed,
-            result: result ? result.data : null,
-            error: error ? error.message : failed ? "the command reported a failure" : null,
-            text: result ? result.text : null,
-          };
-          if (error !== null && error.code) outcome.code = error.code;
-          if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
-          if (heals.length > 0) {
-            outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
-            if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
-          }
-          if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
-            if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
-            outcome.matches = [...error.matches];
-            outcome.text = `${failureLine(outcome)}\n${staleMatches(ctx.state, error)}`;
-            flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
-          }
+          const outcome = stepOutcome(ctx.state, entry.item, { result, error, heals });
           let wrote = false;
           if (entry.saving && outcome.success && result) {
             [outcome.text, wrote] = saveBatchLine(ctx, entry.ran, result, entry.saving);
@@ -1079,29 +1084,10 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
       observing.flushed = null;
       observing.flushedPartly = false;
     }
-    const failed = error === null && Boolean(result?.failed);
     if (result?.pageContent || error !== null) fromPage = true;
     const sensitiveStep = isSensitiveData(result?.data) || (error instanceof BrowseError && isSensitiveData(error.data)) || isSensitiveCommand(command, ctx.state);
     const shownCommand = sensitiveStep ? maskSensitiveCommand(command) : command;
-    const outcome: Outcome = {
-      command: sensitiveStep ? maskSensitiveCommand(command) : item,
-      success: error === null && !failed,
-      result: result ? result.data : null,
-      error: error ? error.message : failed ? "the command reported a failure" : null,
-      text: result ? result.text : null,
-    };
-    if (error !== null && error.code) outcome.code = error.code;
-    if (result?.notice && outcome.text?.endsWith(result.notice)) outcome.text = outcome.text.slice(0, outcome.text.length - result.notice.length).replace(/\n$/u, "");
-    if (heals.length > 0) {
-      outcome.healed = heals.map((heal) => heal.slice(2).replace(/ \(.*$/u, ""));
-      if (outcome.success) outcome.text = `${heals.join("\n")}\n${outcome.text || "✓ Done"}`;
-    }
-    if (error instanceof StaleRef && error.successor === null && error.matches.length > 0) {
-      if (error.text.includes(" is now @")) flag("batch_ref_not_followed", true);
-      outcome.matches = [...error.matches];
-      outcome.text = `${failureLine(outcome)}\n${staleMatches(ctx.state, error)}`;
-      flag(error.ambiguous ? "batch_ref_ambiguous" : "batch_ref_missing", true);
-    }
+    const outcome = stepOutcome(ctx.state, sensitiveStep ? shownCommand : item, healed);
     const commandSucceeded = outcome.success;
     let wrote = false;
     if (saving && outcome.success && result) {
