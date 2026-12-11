@@ -339,6 +339,40 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     expect(String(fetchPages[0]?.["note"])).toContain("size limit");
   });
 
+  test("falls back on non-HTML fetch responses when a selector was requested and errors in --fetch mode", async () => {
+    const { state } = makeState("https://docs.example/");
+    const tabCalls: string[] = [];
+    readers.fetchInTab = async (_page, urls) => ({
+      overall: 15,
+      raw: urls.map((url) => ({
+        url,
+        finalUrl: url,
+        status: 200,
+        ok: true,
+        contentType: "application/json",
+        wasHtml: false,
+        binary: false,
+        body: '{"status":"ok"}',
+      })),
+    });
+    readers.readIn = async (_page, url): Promise<PageRecord> => {
+      tabCalls.push(url);
+      return { url, finalUrl: url, source: "browser", error: "nothing on the page matches .missing" };
+    };
+    const ctx = { state, options: {}, stdin: null } as never;
+    const unified = await cmdRead(ctx, ["-s", ".missing", "https://docs.example/api.json"]);
+    const unifiedPages = (unified.data as Record<string, unknown>)["pages"] as PageRecord[];
+    expect(tabCalls).toEqual(["https://docs.example/api.json"]);
+    expect(unifiedPages[0]?.["source"]).toBe("browser");
+    expect(String(unifiedPages[0]?.["error"])).toContain("matches .missing");
+
+    const fetchOnly = await cmdRead(ctx, ["--fetch", "-s", ".missing", "https://docs.example/api.json"]);
+    const fetchPages = (fetchOnly.data as Record<string, unknown>)["pages"] as PageRecord[];
+    expect(tabCalls).toEqual(["https://docs.example/api.json"]);
+    expect(fetchPages[0]?.["source"]).toBe("fetch");
+    expect(String(fetchPages[0]?.["error"])).toContain("matches .missing");
+  });
+
   test("metrics allowlist keeps read_fetch_pages and read_fetch_fallbacks", () => {
     const cleaned = cleanMetrics(
       new Map<string, unknown>([

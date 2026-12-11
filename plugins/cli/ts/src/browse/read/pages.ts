@@ -1273,7 +1273,7 @@ function fetchedRecordOf(
   if (fallbackAllowed && finalUrl && hashRouted(finalUrl)) return null;
   if (fallbackAllowed && looksLikeLoginRedirect(url, finalUrl)) return null;
   const selectorMatched = typeof rawItem["selectorMatched"] === "number" ? rawItem["selectorMatched"] : null;
-  if (selector !== null && selectorMatched === 0) {
+  if (selector !== null && (selectorMatched === null || selectorMatched === 0)) {
     if (fallbackAllowed) return null;
     return { url, finalUrl, status, source: "fetch", error: `nothing on the page matches ${selector}` };
   }
