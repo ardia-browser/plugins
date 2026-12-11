@@ -83,6 +83,10 @@ describe("test-runner argument and glob handling", () => {
     expect(fromEnv.fileTimeoutMs).toBe(45_000);
 
     expect(() => parseRunnerArgs(["--jobs=0"], {}, TS_DIR)).toThrow("invalid --jobs");
+    expect(() => parseRunnerArgs(["--jobs="], {}, TS_DIR)).toThrow("invalid --jobs");
+    expect(() => parseRunnerArgs(["--jobs", ""], {}, TS_DIR)).toThrow("invalid --jobs");
+    expect(() => parseRunnerArgs(["--file-timeout="], {}, TS_DIR)).toThrow("invalid --file-timeout");
+    expect(parseRunnerArgs([], { ARDIA_TEST_JOBS: "", ARDIA_TEST_FILE_TIMEOUT_MS: "" }, TS_DIR).jobs).toBeGreaterThan(0);
     expect(() => parseRunnerArgs(["--file-timeout=abc"], {}, TS_DIR)).toThrow("invalid --file-timeout");
   });
 

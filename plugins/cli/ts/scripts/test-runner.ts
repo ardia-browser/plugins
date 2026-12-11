@@ -70,6 +70,12 @@ function parsePositiveInt(raw: string | undefined, label: string): number | unde
   return value;
 }
 
+function requirePositiveInt(raw: string, label: string): number {
+  const value = parsePositiveInt(raw, label);
+  if (value === undefined) throw new Error(`invalid ${label}: a positive whole number is required`);
+  return value;
+}
+
 export function normalizePosix(filePath: string): string {
   const normalized = filePath.split(path.sep).join("/").replace(/^\.\//, "");
   return normalized === "" ? "." : normalized;
@@ -179,22 +185,22 @@ export function parseRunnerArgs(
       continue;
     }
     if (arg.startsWith("--jobs=")) {
-      jobs = parsePositiveInt(arg.slice("--jobs=".length), "--jobs") as number;
+      jobs = requirePositiveInt(arg.slice("--jobs=".length), "--jobs");
       continue;
     }
     if (arg === "--jobs" || arg === "-j") {
       const [val, nextIdx] = takeValue(arg, i);
-      jobs = parsePositiveInt(val, arg) as number;
+      jobs = requirePositiveInt(val, arg);
       i = nextIdx;
       continue;
     }
     if (arg.startsWith("--file-timeout=")) {
-      fileTimeoutMs = parsePositiveInt(arg.slice("--file-timeout=".length), "--file-timeout") as number;
+      fileTimeoutMs = requirePositiveInt(arg.slice("--file-timeout=".length), "--file-timeout");
       continue;
     }
     if (arg === "--file-timeout") {
       const [val, nextIdx] = takeValue(arg, i);
-      fileTimeoutMs = parsePositiveInt(val, arg) as number;
+      fileTimeoutMs = requirePositiveInt(val, arg);
       i = nextIdx;
       continue;
     }
