@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { ConfigError, readText } from "../configfiles.ts";
 import { checkEvents, DECIDE_EVENTS, EVENTS, EventNameError, isIdleEvent, NAMED_ONLY_EVENTS } from "../events.ts";
 import { dumps, Float, type JsonObject, type Value } from "../json.ts";
-import { didYouMean } from "../pylib/close.ts";
-import { intOfDigits, isDigits, PyException } from "../pylib/str.ts";
-import { JsonDecodeError, JsonTooDeep, JsonValueError, parseConfigJson } from "../pylib/jsonloads.ts";
-import { isSpace, PythonError, strip } from "../py.ts";
-import { codePoints } from "../pystr.ts";
-import { formatG } from "../stream.ts";
 import { matches, parse as parsePattern, PatternError, type Spec, split } from "../urlmatch.ts";
 import { knownZone } from "./zones.ts";
+import { didYouMean } from "../util/diff.ts";
+import { formatG, intOfDigits, isDigits } from "../util/numbers.ts";
+import { PythonError, TypedError } from "../util/exceptions.ts";
+import { JsonDecodeError, JsonTooDeep, JsonValueError, parseConfigJson } from "../util/json-decode.ts";
+import { isSpace, trimSpace } from "../util/space.ts";
+import { codePoints } from "../util/codepoints.ts";
 
 export const HOOKS_FILE = "hooks.json";
 export const DEFAULT_TIMEOUT = 60;
@@ -230,14 +230,14 @@ function pyInt(text: string): bigint {
   try {
     return intOfDigits(text);
   } catch (error) {
-    if (error instanceof PyException) throw new HookValueError(error.message);
+    if (error instanceof TypedError) throw new HookValueError(error.message);
     throw error;
   }
 }
 
 export function parseDurationExact(value: Value | undefined): bigint | null {
   if (typeof value !== "string") return null;
-  const text = strip(value, isSpace);
+  const text = trimSpace(value);
   const points = codePoints(text);
   if (points.length < 2) return null;
   const unit = points[points.length - 1] as string;
@@ -413,24 +413,20 @@ function checkRules(item: JsonObject, decide: string | null): void {
   if (answers.length > 1 && !(decide === "tab.opening" && item.has("rewrite") && !item.has("cancel"))) throw new HookValueError("give one answer: one of the decide keys");
 }
 
-function isSpaceChar(ch: string): boolean {
-  return isSpace(ch);
-}
-
 function checkOmnibox(value: Value | undefined): Omnibox {
   if (!(value instanceof Map) || [...value.keys()].some((key) => !["title", "keyword", "global"].includes(key))) {
     throw new HookValueError('omnibox is {"title", "keyword"} or {"title", "global": true}');
   }
   const title = value.get("title");
-  if (typeof title !== "string" || strip(title, isSpace) === "") throw new HookValueError("omnibox needs a title");
+  if (typeof title !== "string" || trimSpace(title) === "") throw new HookValueError("omnibox needs a title");
   const keyword = value.get("keyword");
   if (keyword !== undefined && keyword !== null) {
     const points = typeof keyword === "string" ? codePoints(keyword) : [];
-    if (typeof keyword !== "string" || points.length < 1 || points.length > 32 || points.some(isSpaceChar)) throw new HookValueError("omnibox.keyword must be one word");
+    if (typeof keyword !== "string" || points.length < 1 || points.length > 32 || points.some(isSpace)) throw new HookValueError("omnibox.keyword must be one word");
   }
   if (value.has("global") && value.get("global") !== true) throw new HookValueError("omnibox.global must be true");
   if (value.has("keyword") === value.has("global")) throw new HookValueError("omnibox takes a keyword or global: true, not both");
-  return { title: strip(title, isSpace), keyword: typeof keyword === "string" ? keyword : null, global: value.get("global") === true };
+  return { title: trimSpace(title), keyword: typeof keyword === "string" ? keyword : null, global: value.get("global") === true };
 }
 
 export function hookFrom(item: JsonObject): Hook {
@@ -538,7 +534,7 @@ export function parseHooks(text: string): Hook[] {
       return;
     }
     const name = item.get("name");
-    if (typeof name !== "string" || strip(name, isSpace) === "") {
+    if (typeof name !== "string" || trimSpace(name) === "") {
       problems.push(`${label} needs a name`);
       return;
     }

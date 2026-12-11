@@ -1,5 +1,5 @@
-import { codePoints, utf8 } from "./pystr.ts";
-import { PyException } from "./pylib/str.ts";
+import { codePoints, utf8 } from "./util/codepoints.ts";
+import { TypedError } from "./util/exceptions.ts";
 
 export const MASK = "***";
 const TOKEN = "token=";
@@ -16,7 +16,7 @@ function stops(unit: number): boolean {
 
 function urlQuote(text: string): string {
   if (/[\ud800-\udfff]/.test(text.replaceAll(/[\ud800-\udbff][\udc00-\udfff]/g, ""))) {
-    throw new PyException("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
+    throw new TypedError("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
   }
   return percentEncoded(text);
 }

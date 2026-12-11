@@ -1,3 +1,5 @@
+import { own } from "./engine/command.ts";
+
 export const SUBCOMMAND_FLAGS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   perf: {
     trace: ["--duration", "--reload", "--out"],
@@ -21,7 +23,7 @@ export const SUBCOMMAND_FLAGS: Readonly<Record<string, Readonly<Record<string, r
 const ALWAYS = ["--help", "-h"];
 
 export function subcommandFlagProblem(command: string, subcommand: string | undefined, words: readonly string[]): string | undefined {
-  const table = SUBCOMMAND_FLAGS[command];
+  const table = own(SUBCOMMAND_FLAGS, command);
   if (table === undefined || subcommand === undefined || !Object.hasOwn(table, subcommand)) return undefined;
   const allowed = table[subcommand] as readonly string[];
   for (const word of words) {

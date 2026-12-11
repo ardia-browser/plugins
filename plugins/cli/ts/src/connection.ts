@@ -3,8 +3,8 @@ import type { Socket } from "node:net";
 import { dumps, field, object, parse, TooDeep, type Value } from "./json.ts";
 import { errnoOf, strerror } from "./paths.ts";
 import { MAX_LINE_BYTES } from "./protocol.ts";
-import { utf8 } from "./pystr.ts";
-import { formatG } from "./py.ts";
+import { utf8 } from "./util/codepoints.ts";
+import { formatG } from "./util/numbers.ts";
 
 const CONTROL_JSON_DEPTH = 9991;
 const HIGH_WATER = 64 * 1024;

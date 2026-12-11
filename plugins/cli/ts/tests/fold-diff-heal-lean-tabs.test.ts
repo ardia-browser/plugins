@@ -7,7 +7,8 @@ import { entry, foldSameOriginChrome, markRowChrome, type Row, type View } from 
 import { Node } from "../src/browse/snapshot/tree.ts";
 import { renderReport } from "../src/browse/changes/text.ts";
 import { shownOf } from "../src/browse/changes/views.ts";
-import { followsRedrawnRefs, rebound } from "../src/browse/commands/batch.ts";
+import "../src/browse/commands/batch.ts";
+import { followsRedrawnRefs, rebound } from "../src/browse/engine/heal.ts";
 import { cmdOpen } from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";

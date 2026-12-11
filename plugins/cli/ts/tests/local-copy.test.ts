@@ -2,31 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { close, closeDir, openPrivate, takeLock } from "../src/privatefs.ts";
 import { discardSpool, isLocalFile, keepLocalCopy } from "../src/spool.ts";
 import { oracle } from "./oracle-fixtures.ts";
 
-const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MAX_LOCAL_BYTES = 4 * 1024 * 1024;
 const OTHER_DIGITS = "cli-١٩٩٩-٠١-٠١.jsonl";
 const FROZEN = oracle<{ names: [string, boolean][]; keep_local_copy: { kept: boolean; date_mark: string; copies: Record<string, number> } }>("local-copy");
-
-test("the shared table of decimal digits is sorted, disjoint ranges of hex code points, starting with ASCII", () => {
-  const lines = fs.readFileSync(path.join(CLI, "ts", "assets", "py-decimals.txt"), "utf8").split("\n").filter((line) => line !== "");
-  assert.ok(lines.length > 50);
-  assert.equal(lines[0], "0030 0039");
-  let last = -1;
-  for (const line of lines) {
-    const match = /^([0-9A-F]{4,6}) ([0-9A-F]{4,6})$/.exec(line);
-    assert.ok(match, line);
-    const [low, high] = [Number.parseInt(match[1] as string, 16), Number.parseInt(match[2] as string, 16)];
-    assert.ok(low > last + 1 && high >= low && high <= 0x10ffff, line);
-    last = high;
-  }
-});
 
 test("a local copy's name matches as Python's pattern does", () => {
   assert.equal(FROZEN.names.length, 9);

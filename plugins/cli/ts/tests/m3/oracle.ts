@@ -2,9 +2,9 @@ import { inert, jsonSafe, shown } from "../../src/printable.ts";
 import { BrowseError } from "../../src/browse/daemon-errors.ts";
 import { Unsafe } from "../../src/browse/flowurl.ts";
 import { dumps, parseText, type Value } from "../../src/json.ts";
-import { PyException } from "../../src/pylib/str.ts";
 import { PURE } from "./oracle-fns.ts";
 import { toValue } from "./values.ts";
+import { TypedError } from "../../src/util/exceptions.ts";
 
 type Twin = (...args: never[]) => unknown;
 
@@ -29,7 +29,7 @@ function failure(error: unknown): Map<string, Value> {
       ["exit", BigInt(error.exitCode)],
     ]);
   }
-  if (error instanceof PyException) return new Map<string, Value>([["error", UNWORDED.has(error.type) ? error.type : `${error.type}: ${error.message}`]]);
+  if (error instanceof TypedError) return new Map<string, Value>([["error", UNWORDED.has(error.type) ? error.type : `${error.type}: ${error.message}`]]);
   if (error instanceof Unsafe) return new Map<string, Value>([["error", `Unsafe: ${error.message}`]]);
   if (error instanceof RangeError && /call stack/i.test(error.message)) return new Map<string, Value>([["error", "RecursionError"]]);
   return new Map<string, Value>([["error", `TS:${errorName(error)}`]]);

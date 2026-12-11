@@ -8,7 +8,7 @@ import * as observeModule from "../src/browse/changes/observe.ts";
 import { arrival } from "../src/browse/changes/observe.ts";
 import { entry, foldSameOriginChrome, type Row, type View } from "../src/browse/changes/report.ts";
 import "../src/browse/commands/act.ts";
-import { rebound } from "../src/browse/commands/batch.ts";
+import { rebound } from "../src/browse/engine/heal.ts";
 import { cmdOpen } from "../src/browse/commands/core.ts";
 import * as findAct from "../src/browse/commands/find-act.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";

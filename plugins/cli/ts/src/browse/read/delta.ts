@@ -1,4 +1,4 @@
-import { pyStrip } from "../../pylib/str.ts";
+import { trimSpace } from "../../util/space.ts";
 
 export const MIN_DELTA_LINES = 8;
 export const MIN_UNCHANGED_SHARE = 0.4;
@@ -52,7 +52,7 @@ function alignedPrevIndex(prevNorm: readonly string[], currNorm: readonly string
 }
 
 export function deltaRead(previous: string, current: string): { text: string; omitted: number; unchanged: boolean } {
-  if (pyStrip(previous) === pyStrip(current)) {
+  if (trimSpace(previous) === trimSpace(current)) {
     const count = current.split("\n").length;
     return { text: "(unchanged since last read; --full shows all)", omitted: count, unchanged: true };
   }
@@ -61,13 +61,13 @@ export function deltaRead(previous: string, current: string): { text: string; om
   if (currLines.length < MIN_DELTA_LINES) return { text: current, omitted: 0, unchanged: false };
   const prevNorm: string[] = [];
   for (const raw of prevLines) {
-    const line = pyStrip(raw);
+    const line = trimSpace(raw);
     if (line) prevNorm.push(line);
   }
   const currNorm: string[] = [];
   const currIdx: number[] = [];
   currLines.forEach((raw, idx) => {
-    const line = pyStrip(raw);
+    const line = trimSpace(raw);
     if (line) {
       currNorm.push(line);
       currIdx.push(idx);
@@ -80,7 +80,7 @@ export function deltaRead(previous: string, current: string): { text: string; om
   let matched = 0;
   const linePrev = new Int32Array(currLines.length).fill(-2);
   currLines.forEach((raw, idx) => {
-    if (pyStrip(raw) === "") linePrev[idx] = -1;
+    if (trimSpace(raw) === "") linePrev[idx] = -1;
   });
   for (let pos = 0; pos < nonEmpty; pos += 1) {
     const mapped = prevPos[pos] as number;
@@ -123,14 +123,14 @@ export function deltaRead(previous: string, current: string): { text: string; om
       end += 1;
     }
     if (gapBefore > 0) out.push(`[… ${gapBefore} line${gapBefore === 1 ? "" : "s"} removed]`);
-    const nonBlankInRun = currLines.slice(index, end).filter((line) => pyStrip(line) !== "").length;
+    const nonBlankInRun = currLines.slice(index, end).filter((line) => trimSpace(line) !== "").length;
     if (nonBlankInRun >= MIN_COLLAPSE_RUN) {
       const keepStart = index > 0 || gapBefore > 0 ? 1 : 0;
       const hasTrailingGap = end < currLines.length || (runLastPrev >= 0 && runLastPrev < prevNorm.length - 1);
       const keepEnd = hasTrailingGap ? 1 : 0;
       const dropStart = index + keepStart;
       const dropEnd = end - keepEnd;
-      const dropped = currLines.slice(dropStart, dropEnd).filter((line) => pyStrip(line) !== "").length;
+      const dropped = currLines.slice(dropStart, dropEnd).filter((line) => trimSpace(line) !== "").length;
       if (dropped >= MIN_COLLAPSE_RUN) {
         if (keepStart) out.push(currLines[index] as string);
         out.push(`[… ${dropped} unchanged lines omitted; --full shows all]`);

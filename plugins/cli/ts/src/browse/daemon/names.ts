@@ -1,25 +1,6 @@
-export const ALIASES: Readonly<Record<string, string>> = {
-  goto: "open",
-  navigate: "open",
-  key: "press",
-  scrollinto: "scrollintoview",
-  quit: "close",
-  exit: "close",
-  geolocation: "geo",
-  visit: "open",
-  refresh: "reload",
-  evaluate: "eval",
-  js: "eval",
-  snap: "snapshot",
-  shot: "screenshot",
-};
+import { MUTATING as MUTATING_COMMANDS } from "../tables.ts";
 
-export const MUTATING: ReadonlySet<string> = new Set([
-  "open", "click", "dblclick", "type", "fill", "press", "keyboard", "keydown", "keyup", "hover", "check", "uncheck",
-  "select", "drag", "upload", "download", "scroll", "scrollintoview", "mouse", "back", "forward", "reload", "tab",
-  "find", "auth", "pushstate", "eval", "dialog", "batch", "storage", "cookies", "set", "state", "clipboard", "close", "script", "flow", "cdp", "tool",
-  "logpoint", "here", "fill-otp", "edit-cell",
-]);
+export const MUTATING: ReadonlySet<string> = new Set(MUTATING_COMMANDS);
 
 export const SKIPPED: Readonly<Record<string, string>> = {
   connect: "ardia browse always drives the running Ardia (pick the endpoint with --data-dir, --port or --ws)",
@@ -38,7 +19,3 @@ export const SKIPPED: Readonly<Record<string, string>> = {
   device: "iOS isn't supported",
   skills: "use `ardia --skill` (or `ardia skills get --full`) to print the skill, `ardia skills install` to copy it",
 };
-
-export function canonical(name: string): string {
-  return Object.hasOwn(ALIASES, name) ? (ALIASES[name] as string) : name;
-}

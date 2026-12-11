@@ -1,10 +1,10 @@
-import { rng } from "../../pylib/random.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { inputOf } from "../input/input.ts";
 import { frameOffset } from "../state/frames.ts";
 import type { Element, Page } from "../state/page.ts";
 import { expectInput, overFrame, rect, viewport } from "./common.ts";
 import { scrollWheel } from "./pointer.ts";
+import { rng } from "../../util/mersenne.ts";
 
 export const SCROLL_DEFAULT = 300;
 

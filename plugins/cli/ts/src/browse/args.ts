@@ -1,7 +1,8 @@
 import { opaqueSlot } from "./opaque.ts";
-import { decimalDigit } from "../pystr.ts";
-import { isNumberSpace, isSpace, strip } from "../py.ts";
-import { ALIASES, BOOL_FLAGS, COMMAND_FLAGS, COMMAND_NAME, COMMAND_OWNS, LAUNCH_HINTS, LAUNCH_ONLY, VALUE_FLAGS } from "./tables.ts";
+import { BOOL_FLAGS, COMMAND_FLAGS, COMMAND_NAME, COMMAND_OWNS, LAUNCH_HINTS, LAUNCH_ONLY, VALUE_FLAGS } from "./tables.ts";
+import { canonical, own } from "./engine/command.ts";
+import { decimalDigit } from "../util/codepoints.ts";
+import { isWhitespace, strip, trimSpace } from "../util/space.ts";
 
 const SHARED_VALUE_FLAGS = ["--port", "--ws", "--data-dir", "--timeout"];
 const BROWSE_SHARED_FLAGS = ["--port", "--ws", "--data-dir", "--json"];
@@ -41,7 +42,7 @@ export class Found {
 }
 
 export function truthy(value: string | undefined): boolean {
-  return !["", "0", "false", "no", "off"].includes(strip(value ?? "", isSpace).toLowerCase());
+  return !["", "0", "false", "no", "off"].includes(trimSpace(value ?? "").toLowerCase());
 }
 
 function keyOf(name: string): string {
@@ -84,7 +85,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       continue;
     }
     let inline = split ? token.slice(token.indexOf("=") + 1) : undefined;
-    const owned = (COMMAND_OWNS[command ?? ""] ?? []).includes(name);
+    const owned = (own(COMMAND_OWNS, command ?? "") ?? []).includes(name);
     if (VALUE_FLAGS.includes(name) && !owned) {
       if (inline === undefined) {
         if (index >= argv.length) throw new Usage(`${name} needs a value`, found);
@@ -100,7 +101,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       found.flags.set(keyOf(name), inline === undefined ? true : truthy(inline));
       continue;
     }
-    if (command !== undefined && COMMAND_LAUNCH_NAMES[command]?.includes(name)) {
+    if (command !== undefined && own(COMMAND_LAUNCH_NAMES, command)?.includes(name)) {
       rest.push(token);
       if (!split && index < argv.length) {
         rest.push(argv[index] as string);
@@ -108,12 +109,12 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
       }
       continue;
     }
-    const hint = LAUNCH_HINTS[name];
+    const hint = own(LAUNCH_HINTS, name);
     if (hint !== undefined) throw new Usage(`${name} is a launch option agent-browser applies when it starts its own browser; ${hint}`, found);
     if (LAUNCH_ONLY.includes(name)) {
       throw new Usage(`${name} doesn't apply to Ardia: ardia browse drives the browser you're running, so launch options have no effect`, found);
     }
-    if (command === undefined && !token.startsWith("-")) command = ALIASES[token] ?? token;
+    if (command === undefined && !token.startsWith("-")) command = canonical(token);
     else if (command !== undefined && !token.startsWith("-")) positionals.push(token);
     rest.push(token);
   }
@@ -121,7 +122,7 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
 }
 
 export function hasHelpFlag(rest: readonly string[]): boolean {
-  const command = rest[0] === undefined ? undefined : (ALIASES[rest[0]] ?? rest[0]);
+  const command = rest[0] === undefined ? undefined : canonical(rest[0]);
   for (let i = 1; i < rest.length; i += 1) {
     const token = rest[i] as string;
     if (command === "wait" && WAIT_VALUE_FLAGS.has(token) && i + 1 < rest.length) {
@@ -256,7 +257,7 @@ export function commandName(browse: readonly string[]): string {
     throw error;
   }
   const first = rest[0] ?? "help";
-  const name = ({ "--help": "help", "-h": "help", "--version": "version", "-V": "version" } as Record<string, string>)[first] ?? first;
+  const name = ({ "--help": "help", "--help-all": "help", "-h": "help", "--version": "version", "-V": "version" } as Record<string, string>)[first] ?? first;
   return COMMAND_PATTERN.test(name) ? name : "other";
 }
 
@@ -293,7 +294,7 @@ function underscored(text: string): string | undefined {
 export type PyInt = { value: bigint } | { invalid: true };
 
 export function pythonInt(text: string): PyInt {
-  const body = strip(text, isNumberSpace);
+  const body = strip(text, isWhitespace);
   const sign = body.startsWith("-") ? -1n : 1n;
   const unsigned = body.startsWith("-") || body.startsWith("+") ? body.slice(1) : body;
   const digits = underscored(unsigned);
@@ -302,7 +303,7 @@ export function pythonInt(text: string): PyInt {
 }
 
 export function pythonFloat(text: string): number | undefined {
-  const body = strip(text, isNumberSpace);
+  const body = strip(text, isWhitespace);
   const sign = body.startsWith("-") ? -1 : 1;
   const unsigned = (body.startsWith("-") || body.startsWith("+") ? body.slice(1) : body).toLowerCase();
   if (unsigned === "inf" || unsigned === "infinity") return sign * Number.POSITIVE_INFINITY;
@@ -346,7 +347,7 @@ function unitSplit(text: string, units: readonly string[]): [string, string | un
 export type Duration = { ms: bigint } | { invalid: true } | { infinite: true };
 
 export function parseDuration(value: string): Duration {
-  const [number, unit] = unitSplit(strip(value, isSpace), ["ms", "s", "m", "h"]);
+  const [number, unit] = unitSplit(trimSpace(value), ["ms", "s", "m", "h"]);
   const digits = decimalNumber(number);
   if (digits === undefined) return { invalid: true };
   const product = Number(digits) * (DURATION_UNITS[unit ?? "ms"] as number);
@@ -354,14 +355,3 @@ export function parseDuration(value: string): Duration {
   return { ms: BigInt(Math.trunc(product)) };
 }
 
-export function secondsOf(text: string | undefined): number | undefined {
-  if (!text) return undefined;
-  const [number, unit] = unitSplit(strip(text, isSpace), ["ms", "s", "m"]);
-  const digits = decimalNumber(number);
-  if (digits === undefined) return undefined;
-  return Number(digits) * ({ ms: 0.001, s: 1, m: 60 } as Record<string, number>)[unit ?? "ms"]!;
-}
-
-export function plainNumber(text: string): boolean {
-  return decimalNumber(text) !== undefined;
-}

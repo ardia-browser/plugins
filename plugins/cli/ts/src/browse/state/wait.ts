@@ -1,8 +1,8 @@
-import { formatG } from "../../pylib/format.ts";
 import { Cancelled, checkCancelled, currentSignal, sleep } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import type { Page } from "./page.ts";
 import type { Listener } from "./state.ts";
+import { formatG } from "../../util/numbers.ts";
 
 export function monotonic(): number {
   return performance.now() / 1000;

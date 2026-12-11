@@ -1,5 +1,5 @@
-import { hypot } from "../../pylib/math.ts";
-import { type Random, rng } from "../../pylib/random.ts";
+import { hypot } from "../../util/hypot.ts";
+import { type Random, rng } from "../../util/mersenne.ts";
 
 export const BUTTON_MASK: Readonly<Record<string, number>> = { left: 1, right: 2, middle: 4, back: 8, forward: 16 };
 export const PRESSED_FORCE = 0.5;

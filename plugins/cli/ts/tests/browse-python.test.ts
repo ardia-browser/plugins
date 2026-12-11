@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { parseDuration, pythonFloat, pythonInt } from "../src/browse/args.ts";
-import { formatG, PythonCrash } from "../src/browse/errors.ts";
-import { loadAnswer } from "../src/browse/pyjson.ts";
+import { PythonCrash } from "../src/browse/errors.ts";
 import { Secrets } from "../src/redact.ts";
 import { decodeStdin } from "../src/browse/stdio.ts";
 import { oracle } from "./oracle-fixtures.ts";
+import { formatG } from "../src/util/numbers.ts";
+import { loadAnswer } from "../src/browse/answer-json.ts";
 
 type Pairs<I, O> = [I, O][];
 const FROZEN = oracle<{

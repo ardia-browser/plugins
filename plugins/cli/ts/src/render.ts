@@ -1,8 +1,12 @@
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { type Kind, type Listing, type Rendered, rendered } from "./listing.ts";
 import { shown } from "./printable.ts";
-import { charCount, dict, getOrNull, iterateOrEmpty, left, length, PythonError, rstrip, strOf, truthy, Unsupported } from "./py.ts";
 import { groups, tabs } from "./render-tabs.ts";
+import { alignLeft, codePointCount } from "./util/codepoints.ts";
+import { dict, getOrNull, iterateOrEmpty, length, truthy } from "./util/values.ts";
+import { PythonError, Unsupported } from "./util/exceptions.ts";
+import { trimSpaceEnd } from "./util/space.ts";
+import { strOf } from "./util/repr.ts";
 
 export function pretty(value: Value): string {
   return dumps(value, "indented", false, true);
@@ -48,7 +52,7 @@ function windowLines(result: Value, out: string[]): void {
     const profileValue = firstTruthy(window.get("profileName"), window.get("profile"));
     const profile = profileValue === undefined ? "" : strOf(profileValue);
     const id = strOf(window.get("id") ?? null);
-    out.push(shown(rstrip(`window ${id}  ${flags.join(", ")}  ${profile}`)));
+    out.push(shown(trimSpaceEnd(`window ${id}  ${flags.join(", ")}  ${profile}`)));
     for (const tabValue of iterateOrEmpty(window.get("tabs") ?? null)) {
       const tab = dict(tabValue);
       const marks = `${truthy(tab.get("active")) ? "*" : " "}${truthy(tab.get("pinned")) ? "p" : " "}`;
@@ -66,13 +70,13 @@ function commands(listing: Listing, result: Value): Rendered {
   if (listing.json) return rendered([pretty(result)]);
   const rows = iterateOrEmpty(result).filter((row): row is JsonObject => row instanceof Map);
   const ids = rows.map((row) => strOf(row.has("id") ? row.get("id") : ""));
-  const width = Math.min(40, Math.max(0, ...ids.map(charCount)));
+  const width = Math.min(40, Math.max(0, ...ids.map(codePointCount)));
   const out: string[] = [];
   rows.forEach((row, index) => {
     const variants = row.get("variants");
     const tail = truthy(variants) ? `  [${iterateOrEmpty(variants).map(strOf).join(", ")}]` : "";
     const title = strOf(row.has("title") ? row.get("title") : "");
-    out.push(shown(`${left(ids[index] ?? "", width)}  ${title}${tail}`));
+    out.push(shown(`${alignLeft(ids[index] ?? "", width)}  ${title}${tail}`));
   });
   return rendered(out);
 }
@@ -174,7 +178,7 @@ export function tabLine(tab: Value, prefix: string): string {
   const active = truthy(fields.get("active")) ? "*" : " ";
   const id = shownOf(fields.get("id") ?? null);
   const url = shownOf(fields.get("url") ?? null);
-  return rstrip(`${active} ${prefix}${id}  ${title}  ${url}${tail}`);
+  return trimSpaceEnd(`${active} ${prefix}${id}  ${title}  ${url}${tail}`);
 }
 
 export function groupLine(group: Value, indent: string): string {

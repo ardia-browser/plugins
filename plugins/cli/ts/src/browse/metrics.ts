@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { pyLen } from "../pylib/str.ts";
-import { roundHalfEven } from "../pylib/format.ts";
-import { ALIASES, KNOWN_COMMANDS } from "./tables.ts";
+import { KNOWN_COMMANDS } from "./tables.ts";
 import { safeCode } from "./codes.ts";
 import { PRECISION_COUNTS, PRECISION_FLAGS } from "./act/precision-metrics.ts";
+import { canonical } from "./engine/command.ts";
+import { codePointCount } from "../util/codepoints.ts";
+import { roundHalfEven } from "../util/numbers.ts";
 
 export const MAX_MS = 3_600_000;
 export const MAX_COUNT = 100_000_000;
@@ -16,7 +17,7 @@ export const COUNTS = new Set([
   "script_calls", "script_concurrent_peak", "script_receipts_skipped", "script_repl_autoclosed", "script_repl_runs",
   "snapshot_oopif_count", "snapshot_lines_dropped", "snapshot_new_lines", "snapshot_find_matches",
   "fill_otp_boxes", "hover_revealed_items", "script_display_images", "snapshot_child_frame_count",
-  "batch_refs_healed", "form_fields", "query_rows", "read_urls_count", "read_urls_failed", "snapshot_lean_lines", "snapshot_cache_hit", "read_auto_browser", "read_auto_http",
+  "batch_refs_healed", "form_fields", "query_rows", "read_urls_count", "read_urls_failed", "snapshot_lean_lines", "snapshot_cache_hit", "read_auto_browser", "read_auto_http", "read_fetch_fallbacks", "read_fetch_pages",
 ]);
 export const READ_FLAGS = new Set([
   "read_data", "read_data_shaped", "read_scrolled", "read_matched", "read_virtualized_grid", "read_pdf", "read_waited_for_content", "read_reread_after_navigation", "read_beside_busy",
@@ -55,7 +56,7 @@ export const FLAGS = new Set([
   "eval_main_world", "eval_isolated_reference_error", "permission_granted", "guessed_syntax", "find_closest_ref", "select_retyped", "select_word_match", "open_here", "stale_ref_after_open", "snapshot_diff", "snapshot_diff_full", "settle_ignored_background", "frame_point_unconfirmed",
   "script_eval_args", "script_selector_eval", "script_frames_listed", "script_frame_eval", "script_missing_api", "script_runner_warm", "script_runner_unconfined",
   "script_runner_crashed", "script_memory_limit", "script_sandbox_hint",
-  "script_repl", "script_repl_auto_tab", "script_repl_autoclose", "script_repl_lost", "script_repl_reset", "script_repl_logs_spilled", "script_repl_value_spilled", "script_tab_detached",
+  "script_repl", "script_repl_auto_tab", "script_repl_autoclose", "script_repl_lost", "script_repl_reset", "script_repl_logs_spilled", "script_repl_value_spilled", "script_tab_detached", "script_wait_event",
   "snapshot_budget_trimmed", "snapshot_modal_scoped", "snapshot_hidden_text_dropped", "snapshot_closed_shadow", "snapshot_dom_depth_retry", "snapshot_find", "snapshot_paired", "snapshot_paired_unstable",
   "did_you_mean", "perf_crux", "logpoint_source_mapped",
   "find_visible_text_match", "find_within", "act_within", "borrowed_nav_tracked",
@@ -172,8 +173,8 @@ function isDict(data: unknown): boolean {
 }
 
 export function stepCommand(name: string): string {
-  const canonical = ALIASES[name] ?? name;
-  return KNOWN_COMMANDS.includes(canonical) ? canonical : "other";
+  const known = canonical(name);
+  return KNOWN_COMMANDS.includes(known) ? known : "other";
 }
 
 export function failedStep(index: number, name: string, code: string | null | undefined, provisional = false): void {
@@ -198,7 +199,7 @@ export function recordAnswer(metrics: Metrics, name: string, result: RenderedRes
   recordFailure(metrics, result, error);
   if (kept !== null) metrics.errorCode = kept;
   const diffed = name === "snapshot" && isDict(result?.data) && entry(result?.data, "diff") !== undefined;
-  if (diffed && typeof result?.text === "string") metrics.values.set("snapshot_chars", pyLen(result.text));
+  if (diffed && typeof result?.text === "string") metrics.values.set("snapshot_chars", codePointCount(result.text));
 }
 
 export function recordRendered(metrics: Metrics, name: string, result: RenderedResult, error: { code?: string | null } | null | undefined, out: string): void {
@@ -209,7 +210,7 @@ export function recordRendered(metrics: Metrics, name: string, result: RenderedR
     const tree = name === "snapshot" ? entry(data, "snapshot") : undefined;
     if (typeof tree === "string") {
       metrics.values.set("snapshot_nodes", tree ? tree.split("\n").length : 0);
-      metrics.values.set("snapshot_chars", pyLen(tree));
+      metrics.values.set("snapshot_chars", codePointCount(tree));
     }
     const report = entry(data, "changes");
     const network = entry(report, "network");

@@ -5,12 +5,13 @@ import { splitGlobals, Usage } from "./browse/args.ts";
 import { SKIPPED } from "./browse/daemon/names.ts";
 import { closest } from "./browse/suggest.ts";
 import { subcommandFlagProblem } from "./browse/subcommand-flags.ts";
-import { ALIASES, COMMAND_FLAGS, COMMAND_OWNS, KNOWN_COMMANDS } from "./browse/tables.ts";
+import { COMMAND_FLAGS, COMMAND_OWNS, KNOWN_COMMANDS } from "./browse/tables.ts";
+import { canonical } from "./browse/engine/command.ts";
 
 export type Example = { file: string; line: number; text: string; batch: boolean };
 export type Problem = { example: Example; problem: string };
 
-const HELP_WORDS = ["--help", "-h", "help", "--version", "-V"];
+const HELP_WORDS = ["--help", "--help-all", "-h", "help", "--version", "-V"];
 const ALWAYS_FLAGS = ["--help", "-h"];
 const STOP_WORDS = new Set(["|", "||", "&&", ";", ">", ">>", "2>", "2>&1", "<", "&"]);
 const HEREDOC = /<<-?\s*['"]?([A-Za-z_]+)['"]?/u;
@@ -88,7 +89,7 @@ export function checkBrowse(words: readonly string[]): string[] {
   const command = rest[0];
   if (command === undefined) return [];
   if (HELP_WORDS.includes(command) || placeholder(command)) return [];
-  const name = Object.hasOwn(ALIASES, command) ? (ALIASES[command] as string) : command;
+  const name = canonical(command);
   if (Object.hasOwn(SKIPPED, name)) return [`\`${command}\` isn't part of ardia browse`];
   if (!KNOWN_COMMANDS.includes(name)) {
     const guess = closest(command, KNOWN_COMMANDS);
@@ -144,6 +145,7 @@ export function checkArdia(words: readonly string[]): string[] {
   const command = words[at];
   if (command === undefined) return [];
   if (placeholder(command)) return [];
+  if (command === "--help-all") return [];
   if (command === "browse") return checkBrowse([...words.slice(0, at), ...words.slice(at + 1)]);
   if (command === "repl") return checkBrowse([...words.slice(0, at), "script", "--repl", ...words.slice(at + 1)]);
   if (command === "guide") return [];

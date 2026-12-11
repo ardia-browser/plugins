@@ -1,8 +1,9 @@
-import { joinedWords, pyLen } from "../../pylib/str.ts";
 import type { Tier, TierCounts } from "./budget.ts";
 import { attrs, quoted, shownName } from "./render.ts";
 import type { Line } from "./take.ts";
 import type { Node } from "./tree.ts";
+import { joinedWords } from "../../util/space.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export const MIN_FOLD_RUN = 4;
 export const MAX_FOLD_SUBTREE = 16;
@@ -133,7 +134,7 @@ function formatCell(
   const node = entry.node as Node;
   const parts: string[] = [];
   if (node.name) parts.push(quoted(node.role === "StaticText" ? node.name : shownName(node.name)));
-  const shown = attrs(node, urls).map((item) => {
+  const shown = attrs(node, urls, true).map((item) => {
     if (node.ref && item === `ref=${node.ref}`) return `@${node.ref}`;
     if (urls && node.url && item === `url=${node.url}` && (node.url.includes("|") || node.url.includes(",") || node.url.includes("]"))) {
       return `url=${quoted(node.url)}`;
@@ -314,10 +315,10 @@ function foldRun(run: readonly Block[], urls: boolean, containerRole?: string): 
   }
   let unfoldedChars = 0;
   for (const block of run) {
-    for (const entry of block) unfoldedChars += pyLen(entry.text) + 1;
+    for (const entry of block) unfoldedChars += codePointCount(entry.text) + 1;
   }
-  let foldedChars = pyLen(header.text) + 1;
-  for (const row of foldedRows) foldedChars += pyLen(row.text) + 1;
+  let foldedChars = codePointCount(header.text) + 1;
+  for (const row of foldedRows) foldedChars += codePointCount(row.text) + 1;
   if (foldedChars >= unfoldedChars) return null;
   return [header, ...foldedRows];
 }

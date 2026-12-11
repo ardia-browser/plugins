@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMANDS, OVERVIEW } from "../../src/browse/help-text.ts";
+import { renderAt as renderRootHelp } from "../../src/help.ts";
 import { TAGGED_CODES } from "../../src/browse/remedies.ts";
 import { SKILL_FILES } from "../../src/skill-files.ts";
-import { codePointCount } from "../../src/pystr.ts";
 import type { Body, Comparable } from "./compare.ts";
 import type { Py } from "./pyjson.ts";
 import { stripEnvelopeRemedies } from "../remedy-strip.ts";
+import { codePointCount } from "../../src/util/codepoints.ts";
 
 const FROZEN = join(import.meta.dir, "fixtures", "frozen");
 const TS_ONLY_METRICS = ["remedy_shown", "did_you_mean"];
@@ -23,7 +24,7 @@ export const RULES: Record<string, string> = {
     "the `(code)` tag the client adds at the end of a `✗` failure, the `  remedy: <command>` line after it, a `--json` failure's `\"remedy\"` key and the `remedy_shown` and `did_you_mean` telemetry flags are dropped from what the program printed and sent, since the captured outcomes predate them (src/browse/remedies.ts)",
   "skill-docs":
     "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the raw CDP part of references/automation.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
-  "help-text": "the browse overview and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
+  "help-text": "the top-level help (fixtures/frozen/root-help.json), the browse overview, and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
   "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
 };
 
@@ -39,6 +40,7 @@ function frozenSwaps(): Swap[] {
   if (swaps !== undefined) return swaps;
   const shipped = new Map(SKILL_FILES);
   const help = JSON.parse(readFileSync(join(FROZEN, "browse-help.json"), "utf8")) as { overview: string; commands: Record<string, string> };
+  const rootHelp = JSON.parse(readFileSync(join(FROZEN, "root-help.json"), "utf8")) as Record<string, string>;
   const skillNow = shipped.get("SKILL.md") as string;
   const skillThen = readFileSync(join(FROZEN, "SKILL.md"), "utf8");
   const found: Swap[] = [
@@ -53,6 +55,10 @@ function frozenSwaps(): Swap[] {
   if (descNow !== null && descThen !== null && descNow !== descThen) found.push({ now: descNow, then: descThen });
   for (const [name, then] of Object.entries(help.commands)) {
     const now = COMMANDS[name];
+    if (now !== undefined && now !== then) found.push({ now, then });
+  }
+  for (const [width, then] of Object.entries(rootHelp)) {
+    const now = renderRootHelp(Number(width));
     if (now !== undefined && now !== then) found.push({ now, then });
   }
   swaps = found.filter((swap) => swap.now !== swap.then).sort((a, b) => b.now.length - a.now.length);

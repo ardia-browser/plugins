@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { contentOf, fetchedOf } from "../src/browse/commands/read-urls.ts";
+import { fetchedOf } from "../src/browse/commands/read-urls.ts";
+import { contentOf } from "../src/browse/read/tabfetch.ts";
 import { dedupeChrome } from "../src/browse/read/chrome.ts";
 import { extractHtml } from "../src/browse/read/readurl.ts";
 

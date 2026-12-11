@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
 import { errnoOf, join, LINUX, strerror } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
-import { reprStr, strOf, truthy } from "./py.ts";
+import { reprText, strOf } from "./util/repr.ts";
+import { truthy } from "./util/values.ts";
 
 const DEFAULT_PROFILE_ID = "default";
 const WEBKIT_EPOCH_OFFSET = 11644473600;
@@ -353,7 +354,7 @@ function pickProfiles(found: [Value, string][], profile: string | undefined): [V
   const chosen = found.filter(([label, folder]) => label === profile || baseName(folder) === profile);
   if (chosen.length === 0) {
     const known = [...new Set(found.map(([label]) => strOf(label)))].sort().join(", ") || "none";
-    throw new BrowsingDataError(`no profile named ${reprStr(profile)} has history (known: ${known})`);
+    throw new BrowsingDataError(`no profile named ${reprText(profile)} has history (known: ${known})`);
   }
   return chosen;
 }

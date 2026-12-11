@@ -1,4 +1,3 @@
-import { pyFloat, pyInt } from "../../pylib/str.ts";
 import { plainParams, pyLoads } from "../cdp/params.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
@@ -9,11 +8,13 @@ import { refuseOnBorrowed } from "./borrowed.ts";
 import { allow, PERMISSIONS } from "./permissions.ts";
 import { engineOffscreen, leaveOffscreen } from "./core.ts";
 import type { Ctx } from "./ctx.ts";
-import { canonical, register } from "./index.ts";
+import { canonical } from "../engine/command.ts";
+import { register } from "./index.ts";
 import { enableCredentials } from "../capture/network.ts";
 import { need, parse } from "./parse.ts";
 import { noteManagedThrottle } from "../changes/throttle.ts";
 import { LEAN_UNSUPPORTED, setInstantMotion, setLeanMode } from "./setup.ts";
+import { parseFloatText, parseIntText } from "../../util/numbers.ts";
 
 export const OFFSCREEN_TIMEOUT = 10.0;
 export const NEEDS_HIDDEN_TAB =
@@ -47,7 +48,7 @@ async function overridden(page: Page, method: string, params: Record<string, unk
 }
 
 function int(text: string): number {
-  return Number(pyInt(text));
+  return Number(parseIntText(text));
 }
 
 async function goOffscreen(ctx: Ctx, page: Page): Promise<boolean> {
@@ -134,7 +135,7 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
       need(args, 3, "set viewport <w> <h> [scale] | reset");
       const width = int(args[1] as string);
       const height = int(args[2] as string);
-      const scale = args.length > 3 ? pyFloat(args[3] as string) : 1.0;
+      const scale = args.length > 3 ? parseFloatText(args[3] as string) : 1.0;
       const offscreen = await goOffscreen(ctx, page);
       await overridden(page, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
       if (!offscreen) ctx.state.leases.add("emulation");
@@ -155,8 +156,8 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     if (setting === "geo") {
       need(args, 3, "set geo <lat> <lng>");
-      const latitude = pyFloat(args[1] as string);
-      const longitude = pyFloat(args[2] as string);
+      const latitude = parseFloatText(args[1] as string);
+      const longitude = parseFloatText(args[2] as string);
       await overridden(page, "Emulation.setGeolocationOverride", { latitude, longitude, accuracy: 10 });
       ctx.state.leases.add("emulation");
       return new Result({ latitude, longitude });

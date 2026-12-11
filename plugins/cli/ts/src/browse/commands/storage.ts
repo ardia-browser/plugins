@@ -1,15 +1,15 @@
 import type { Value } from "../../json.ts";
 import { opaqueSlot } from "../opaque.ts";
-import { pyStrip } from "../../pylib/str.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
-import { pyError, pyFloat } from "../pyerror.ts";
 import { record } from "../state/records.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
-import { loadsPy, readTextPy, writePrivateJson } from "./pyfile.ts";
 import { frameOrMain, refuseOnBorrowed } from "./shared.ts";
+import { trimSpace } from "../../util/space.ts";
+import { namedError, rawFloat } from "../errors.ts";
+import { loadJsonText, readTextFile, writePrivateJson } from "./text-files.ts";
 
 const STORAGE_OPS = ["get", "set", "clear", "remove"];
 const CURL_COOKIE = /(?:-b|--cookie)\s+(['"])([\s\S]*?)\1/u;
@@ -48,14 +48,14 @@ export async function cmdStorage(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 export function parseCookieFile(given: string): [string, string][] {
-  const text = pyStrip(given);
+  const text = trimSpace(given);
   if (text.startsWith("[")) {
-    const items = loadsPy(text);
-    if (!Array.isArray(items)) throw pyError("TypeError", "list indices must be integers or slices, not str");
+    const items = loadJsonText(text);
+    if (!Array.isArray(items)) throw namedError("TypeError", "list indices must be integers or slices, not str");
     return items.map((item) => {
-      if (!(item instanceof Map)) throw pyError("TypeError", "string indices must be integers, not 'str'");
-      if (!item.has("name")) throw pyError("KeyError", "'name'");
-      if (!item.has("value")) throw pyError("KeyError", "'value'");
+      if (!(item instanceof Map)) throw namedError("TypeError", "string indices must be integers, not 'str'");
+      if (!item.has("name")) throw namedError("KeyError", "'name'");
+      if (!item.has("value")) throw namedError("KeyError", "'value'");
       return [String(item.get("name")), pyText(item.get("value") as Value)];
     });
   }
@@ -64,9 +64,9 @@ export function parseCookieFile(given: string): [string, string][] {
   const pairs: [string, string][] = [];
   for (const part of header.split(";")) {
     if (!part.includes("=")) continue;
-    const trimmed = pyStrip(part);
+    const trimmed = trimSpace(part);
     const at = trimmed.indexOf("=");
-    pairs.push([pyStrip(trimmed.slice(0, at)), pyStrip(trimmed.slice(at + 1))]);
+    pairs.push([trimSpace(trimmed.slice(0, at)), trimSpace(trimmed.slice(at + 1))]);
   }
   if (pairs.length === 0) throw new BrowseError("No cookies found in that file (JSON array, cURL command or Cookie header)");
   return pairs;
@@ -111,7 +111,7 @@ export async function cmdCookies(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     if (action === "set") {
       if (options["curl"]) {
-        const cookies = parseCookieFile(readTextPy(ctx.path(options["curl"] as string)));
+        const cookies = parseCookieFile(readTextFile(ctx.path(options["curl"] as string)));
         const domain = options["domain"] as string | undefined;
         for (const [name, value] of cookies) {
           await page.send("Network.setCookie", { name, value, ...(domain ? { domain } : { url: page.url }) });
@@ -126,11 +126,11 @@ export async function cmdCookies(ctx: Ctx, argv: string[]): Promise<Result> {
       if (options["secure"]) params["secure"] = true;
       if (options["sameSite"]) params["sameSite"] = capitalize(options["sameSite"] as string);
       if (options["expires"]) {
-        const expires = Number(pyStrip(options["expires"] as string));
-        if (Number.isNaN(expires) && !/^[+-]?nan$/iu.test(pyStrip(options["expires"] as string))) {
-          throw pyError("ValueError", `could not convert string to float: '${options["expires"]}'`);
+        const expires = Number(trimSpace(options["expires"] as string));
+        if (Number.isNaN(expires) && !/^[+-]?nan$/iu.test(trimSpace(options["expires"] as string))) {
+          throw namedError("ValueError", `could not convert string to float: '${options["expires"]}'`);
         }
-        params["expires"] = pyFloat(expires);
+        params["expires"] = rawFloat(expires);
       }
       const result = await page.send("Network.setCookie", params);
       if (result["success"] === false) throw new BrowseError("The browser refused that cookie");
@@ -159,7 +159,7 @@ export async function cmdState(ctx: Ctx, argv: string[]): Promise<Result> {
       return new Result({ path: args[1] }, `✓ State saved to ${args[1]}`);
     }
     if (args[0] === "load") {
-      const saved = loadsPy(readTextPy(file));
+      const saved = loadJsonText(readTextFile(file));
       const field = (value: Value, key: string): Value | undefined => (value instanceof Map ? value.get(key) : undefined);
       const cookies = field(saved, "cookies");
       if (cookies && (!Array.isArray(cookies) || cookies.length)) await page.send("Network.setCookies", { cookies: plainOf(cookies) });

@@ -1,7 +1,4 @@
 import { dumps, parseText, type Value } from "../../json.ts";
-import { reprText, pyLen, pyStrip } from "../../pylib/str.ts";
-import { groupThousands } from "../../pylib/format.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { PAGEDATA_SCRIPTS } from "../js/index.ts";
@@ -9,6 +6,10 @@ import { count, flag } from "../metrics.ts";
 import { apply, itemFields, mainList, parseShape } from "../shape.ts";
 import type { Page } from "../state/page.ts";
 import { record } from "../state/records.ts";
+import { reprText } from "../../util/repr.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
+import { groupThousands } from "../../util/numbers.ts";
 
 export const KEY_PREVIEW = 12;
 export const FIELD_PREVIEW = 8;
@@ -16,7 +17,7 @@ const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu;
 const ATTRIBUTE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/gu;
 const WORD = "\\p{L}\\p{N}\\p{Mn}\\p{Mc}\\p{Pc}";
 const ASSIGNED = new RegExp(
-  `^[${PY_SPACE_CLASS}]*(?:(?:window|self|globalThis)\\.|var[${PY_SPACE_CLASS}]+|let[${PY_SPACE_CLASS}]+|const[${PY_SPACE_CLASS}]+)?([A-Za-z_$][${WORD}$.]*(?:\\[[${PY_SPACE_CLASS}]*['"][^'"]+['"][${PY_SPACE_CLASS}]*\\])*)[${PY_SPACE_CLASS}]*=[${PY_SPACE_CLASS}]*([\\s\\S]+?)[${PY_SPACE_CLASS}]*;?[${PY_SPACE_CLASS}]*$`,
+  `^[${SPACE_CLASS}]*(?:(?:window|self|globalThis)\\.|var[${SPACE_CLASS}]+|let[${SPACE_CLASS}]+|const[${SPACE_CLASS}]+)?([A-Za-z_$][${WORD}$.]*(?:\\[[${SPACE_CLASS}]*['"][^'"]+['"][${SPACE_CLASS}]*\\])*)[${SPACE_CLASS}]*=[${SPACE_CLASS}]*([\\s\\S]+?)[${SPACE_CLASS}]*;?[${SPACE_CLASS}]*$`,
   "u",
 );
 
@@ -40,11 +41,11 @@ export function embeddedJson(html: string): [Record<string, unknown>, Value, num
     const attrs = attributes(match[1] as string);
     const kind = (attrs.get("type") ?? "").toLowerCase();
     if (kind && !kind.includes("json") && !["text/javascript", "application/javascript", "module"].includes(kind)) continue;
-    let content = pyStrip(match[2] as string);
+    let content = trimSpace(match[2] as string);
     if (!kind.includes("json")) {
       const assigned = ASSIGNED.exec(content);
       if (!assigned) continue;
-      content = pyStrip(assigned[2] as string);
+      content = trimSpace(assigned[2] as string);
     }
     if (!content.startsWith("{") && !content.startsWith("[")) continue;
     let value: Value | undefined;
@@ -56,7 +57,7 @@ export function embeddedJson(html: string): [Record<string, unknown>, Value, num
     if (value === undefined) continue;
     const spec = attrs.get("id") ? { scriptId: attrs.get("id") } : { scriptIndex: index };
     index += 1;
-    out.push([spec, value, pyLen(content)]);
+    out.push([spec, value, codePointCount(content)]);
   }
   return out;
 }

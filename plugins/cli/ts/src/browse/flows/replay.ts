@@ -1,8 +1,8 @@
-import { codePoints } from "../../pystr.ts";
 import { redact } from "../../redact.ts";
 import { ConnectionLost, BrowseError, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { type Action, candidateArgv, fingerprintArgv, isElementAction, pageArgv, unfilled } from "./actions.ts";
 import { type Candidate, selectorOf } from "./locators.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const FATAL = new Set([
   "outcome_unknown", "policy_refused", "tab_gone", "tab_detached", "session_busy", "page_busy", "navigation_failed", "connection_lost", "fetch_interrupted",

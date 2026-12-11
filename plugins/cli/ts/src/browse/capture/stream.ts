@@ -5,20 +5,20 @@ import type { Server, ServerWebSocket } from "bun";
 import { dumps, type Value } from "../../json.ts";
 import { mkdirAt, removeDirAt, renameExclusiveAt, statAt } from "../../libc.ts";
 import { expandUser } from "../../paths.ts";
+import { osError } from "../../util/os-errors.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
-import { osError } from "../commands/pyfile.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { log } from "../daemon/log.ts";
 import { pyValue, Result } from "../daemon/render.ts";
 import { closeFd, openPrivateDirAt, openPrivateFile, unlinkQuietly } from "../paths.ts";
-import { pyError, pyIntArg } from "../pyerror.ts";
 import type { Page } from "../state/page.ts";
 import { type Json } from "../state/records.ts";
 import { Screencast } from "./screencast.ts";
 import { activate, captureOf, commandLockOf, releaseClaim } from "./store.ts";
+import { intArg, namedError } from "../errors.ts";
 
 export const STREAM_CLIENTS = 4;
 export const STREAM_MESSAGE_LIMIT = 64 * 1024;
@@ -155,7 +155,7 @@ function sendFrame(stream: Stream, socket: Socket): void {
 
 function bindError(error: unknown, port: number): unknown {
   const code = (error as { code?: unknown } | null)?.code;
-  if (code === "EADDRINUSE") return pyError("OSError", `[Errno 48] error while attempting to bind on address ('127.0.0.1', ${port}): address already in use`);
+  if (code === "EADDRINUSE") return namedError("OSError", `[Errno 48] error while attempting to bind on address ('127.0.0.1', ${port}): address already in use`);
   return error;
 }
 
@@ -299,13 +299,13 @@ export async function cmdStream(ctx: Ctx, argv: string[]): Promise<Result> {
   const page = await ctx.state.page();
   await page.requireVisible();
   const env = (name: string) => (ctx.env[name] as string | undefined) || "";
-  const port = pyIntArg((options["port"] as string | undefined) || env("AGENT_BROWSER_STREAM_PORT") || "0");
-  const quality = pyIntArg(env("AGENT_BROWSER_STREAM_QUALITY") || "80");
+  const port = intArg((options["port"] as string | undefined) || env("AGENT_BROWSER_STREAM_PORT") || "0");
+  const quality = intArg(env("AGENT_BROWSER_STREAM_QUALITY") || "80");
   const cast = new Screencast(
     page,
     Math.max(0, Math.min(100, quality)),
-    pyIntArg(env("AGENT_BROWSER_STREAM_MAX_WIDTH") || "0") || null,
-    pyIntArg(env("AGENT_BROWSER_STREAM_MAX_HEIGHT") || "0") || null,
+    intArg(env("AGENT_BROWSER_STREAM_MAX_WIDTH") || "0") || null,
+    intArg(env("AGENT_BROWSER_STREAM_MAX_HEIGHT") || "0") || null,
   );
   await activate(ctx, page, "stream", async () => {
     try {

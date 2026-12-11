@@ -1,4 +1,4 @@
-import { codePoints } from "../../pystr.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const MAX_TOOLS = 64;
 export const MAX_DESCRIPTION = 200;

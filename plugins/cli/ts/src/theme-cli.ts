@@ -5,11 +5,12 @@ import * as files from "./config-files.ts";
 import { ConfigError, Exists, type Places } from "./config-files.ts";
 import type { JsonObject, Value } from "./json.ts";
 import { expandUser, purePath } from "./paths.ts";
-import { JsonDecodeError, JsonValueError } from "./pyjson.ts";
-import { exists, isFile, lexists, mkdirs, PyOSError } from "./pyos.ts";
-import { copy, isDict, pyEqual, reprText } from "./pyvalue.ts";
 import { didYouMean, formatPath, type Path, type PathPart, type Problem } from "./schema-check.ts";
 import { checkThemeFile, LOOK_NOUNS, lookSpecs, report, themeProblems, unknownKey } from "./theme-check.ts";
+import { JsonDecodeError, JsonValueError } from "./util/json-decode.ts";
+import { exists, isFile, lexists, mkdirs, OsError } from "./util/os-errors.ts";
+import { deepCopy, isDict, valuesEqual } from "./util/values.ts";
+import { reprText } from "./util/repr.ts";
 
 const CUSTOM_THEME = "custom";
 
@@ -26,7 +27,7 @@ function themeDefaults(schema: JsonObject | undefined, mode: string): JsonObject
 }
 
 export function lookDefault(spec: JsonObject): Value | undefined {
-  if (spec.has("default")) return copy(spec.get("default") as Value);
+  if (spec.has("default")) return deepCopy(spec.get("default") as Value);
   const properties = spec.get("properties");
   if (!isDict(properties)) return undefined;
   const defaults: JsonObject = new Map();
@@ -47,10 +48,10 @@ function lookDefaults(schema: JsonObject | undefined): JsonObject {
 }
 
 function merged(fallback: Value, given: Value): Value {
-  if (!isDict(fallback)) return copy(given);
+  if (!isDict(fallback)) return deepCopy(given);
   if (!isDict(given)) return fallback;
   const result: JsonObject = new Map(fallback);
-  for (const [key, value] of given) result.set(key, fallback.has(key) ? merged(fallback.get(key) as Value, value) : copy(value));
+  for (const [key, value] of given) result.set(key, fallback.has(key) ? merged(fallback.get(key) as Value, value) : deepCopy(value));
   return result;
 }
 
@@ -72,7 +73,7 @@ function themeNew(args: Args, where: Places, io: Io): number {
     try {
       source = files.readObject(path, where.show(path));
     } catch (error) {
-      if (error instanceof PyOSError && error.notFound) throw new ConfigError(`no theme named ${sourceName}${didYouMean(sourceName, files.themeNames(where))}`);
+      if (error instanceof OsError && error.notFound) throw new ConfigError(`no theme named ${sourceName}${didYouMean(sourceName, files.themeNames(where))}`);
       throw error;
     }
   }
@@ -117,7 +118,7 @@ function activeTheme(where: Places): string | undefined {
   try {
     document = files.readObject(where.config, files.CONFIG_FILE);
   } catch (error) {
-    if (error instanceof PyOSError && error.notFound) return undefined;
+    if (error instanceof OsError && error.notFound) return undefined;
     throw error;
   }
   const theme = document.get("theme");
@@ -251,7 +252,7 @@ function themeValue(document: JsonObject, path: string[]): Value | undefined {
 }
 
 function withThemeValue(document: JsonObject, path: string[], value: Value, label: string): JsonObject {
-  const updated = copy(document) as JsonObject;
+  const updated = deepCopy(document) as JsonObject;
   let holder = updated;
   for (const [depth, part] of path.slice(0, -1).entries()) {
     if (!holder.has(part)) holder.set(part, new Map());
@@ -286,9 +287,9 @@ function namedTheme(args: Args, where: Places): [string, string] {
 
 function removeIfUnchanged(path: string, written: JsonObject): void {
   try {
-    if (pyEqual(files.parseJson(files.readText(path)), written)) fs.unlinkSync(path);
+    if (valuesEqual(files.parseJson(files.readText(path)), written)) fs.unlinkSync(path);
   } catch (error) {
-    if (error instanceof JsonDecodeError || error instanceof JsonValueError || error instanceof PyOSError) return;
+    if (error instanceof JsonDecodeError || error instanceof JsonValueError || error instanceof OsError) return;
     if (typeof (error as { code?: unknown }).code === "string") return;
     throw error;
   }
@@ -347,7 +348,7 @@ function themeSet(args: Args, where: Places, io: Io): number {
     try {
       activate(where, name as string, io);
     } catch (error) {
-      if (error instanceof ConfigError || error instanceof PyOSError || error instanceof Exists) removeIfUnchanged(target, updated);
+      if (error instanceof ConfigError || error instanceof OsError || error instanceof Exists) removeIfUnchanged(target, updated);
       throw error;
     }
     io.complain(`ardia theme: no theme was active, so this created ${label} and made it the active theme`);

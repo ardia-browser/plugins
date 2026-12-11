@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { dumps, Float, type Value } from "../../../src/json.ts";
-import { loads } from "../../../src/pyjson.ts";
 import { compared, LIVE } from "./compare.ts";
 import { capturesConsole, checks, daemonOf, namesFor, rewriter } from "./divergences.ts";
 import { FixtureServer, Ports } from "./infra.ts";
@@ -13,6 +12,7 @@ import { SCENARIOS, TRANSCRIPTS } from "./paths.ts";
 import { violations } from "./protocol.ts";
 import { isRecord, type Json, type JsonRecord, PyFloat, pyLoads } from "./pyvalues.ts";
 import { type ReplayRun, type Scenario, Side } from "./side.ts";
+import { loadJson } from "../../../src/util/json-decode.ts";
 
 export type Outcome = { name: string; mode: string; ok: boolean; differences?: string[]; skipped?: string; requests?: number; bytes?: number; attempts?: number };
 export type Source = { transcript: string; result: string };
@@ -105,7 +105,7 @@ export function recordedResultText(result: ReplayRun): string {
   const steps = result.steps.map((step, index): Value => {
     const shaped = pyValue(step) as Map<string, Value>;
     const lines = result.answerLines?.[index];
-    if (lines !== undefined && !step["teardown"]) shaped.set("answers", lines.map((line) => sortedValue(loads(line))));
+    if (lines !== undefined && !step["teardown"]) shaped.set("answers", lines.map((line) => sortedValue(loadJson(line))));
     return shaped;
   });
   const top = new Map<string, Value>([["files", pyValue(result.files)], ["recorder", RECORDER], ["steps", steps], ["subs", pyValue(result.subs)]]);
@@ -113,7 +113,7 @@ export function recordedResultText(result: ReplayRun): string {
 }
 
 export function linkResultText(outcomeLine: string | null, subs: JsonRecord): string {
-  const outcomes = outcomeLine === null ? null : loads(outcomeLine);
+  const outcomes = outcomeLine === null ? null : loadJson(outcomeLine);
   return dumps(new Map<string, Value>([["outcomes", outcomes], ["subs", pyValue(subs, false)]]), "spaced", true);
 }
 

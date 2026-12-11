@@ -219,7 +219,7 @@ plugins#108 re-records them from TypeScript.
 
 The client's spawn hook adds `harness_seed` (`ARDIA_M3_SEED`: the scenario's `seed` or a hash of its name) to the
 daemon's spawn config, and appends each config to `$HOME/spawn-config.jsonl`, which the protocol check reads. Only
-then does the daemon seed its randomness with `pylib/random.ts` (MT19937), the generator the recordings were made
+then does the daemon seed its randomness with `util/mersenne.ts` (MT19937), the generator the recordings were made
 with: humanized paths, watch IDs, nonces and tab slots come out as recorded.
 
 ## Faults

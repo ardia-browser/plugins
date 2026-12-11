@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { type JsonObject, type Value } from "../../json.ts";
-import { strOf } from "../../py.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { closeFd, listNames, lockWithin, lockHeld, openPrivateDirAt, openPrivateFile, readPrivateJson, unlinkQuietly, writePrivateJson } from "../paths.ts";
+import { strOf } from "../../util/repr.ts";
 
 function nameOf(targetId: string): string {
   return `${createHash("sha256").update(Buffer.from(targetId, "utf8")).digest("hex").slice(0, 24)}.json`;

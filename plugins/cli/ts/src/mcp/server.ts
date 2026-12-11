@@ -1,8 +1,4 @@
-import { ALIASES } from "../browse/tables.ts";
 import { codeLine } from "../browse/commands/batch-line.ts";
-import { shlexSplit } from "../pylib/shlex.ts";
-import { splitlines } from "../pylib/str.ts";
-import { isSpace, strip } from "../py.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -53,6 +49,9 @@ import {
   type ToolResult,
   TOOLS,
 } from "./tools.ts";
+import { canonical } from "../browse/engine/command.ts";
+import { splitShellWords } from "../util/shell-words.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const DEFAULT_PROTOCOL = "2025-03-26";
@@ -83,13 +82,13 @@ const RUNS_NESTED: ReadonlySet<string> = new Set(["script", "repl"]);
 const BATCH_VALUE_FLAGS: ReadonlySet<string> = new Set(["--out"]);
 
 function picks(word: string): boolean {
-  const name = ALIASES[word] ?? word;
+  const name = canonical(word);
   return PICKS_TAB.has(name) || RUNS_NESTED.has(name);
 }
 
 function lineWords(line: string): string[] | null {
   try {
-    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? shlexSplit(line));
+    const item: unknown = line.startsWith("[") ? JSON.parse(line) : (codeLine(line) ?? splitShellWords(line));
     return Array.isArray(item) && item.every((word) => typeof word === "string") ? (item as string[]) : null;
   } catch {
     return null;
@@ -124,14 +123,14 @@ function batchLines(args: readonly string[], stdin: string | null): string[] {
     else if (!arg.startsWith("-")) lines.push(arg);
   }
   for (const line of splitlines(stdin ?? "")) {
-    const trimmed = strip(line, isSpace);
+    const trimmed = trimSpace(line);
     if (trimmed && !trimmed.startsWith("#")) lines.push(trimmed);
   }
   return lines;
 }
 
 function mayPickTab(command: string, args: readonly string[], stdin: string | null): boolean {
-  const name = ALIASES[command] ?? command;
+  const name = canonical(command);
   if (picks(name)) return true;
   if (name !== "batch") return false;
   return batchLines(args, stdin).some(lineMayPick);

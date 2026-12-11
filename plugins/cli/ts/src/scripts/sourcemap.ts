@@ -1,5 +1,6 @@
 import { abspath, normpath } from "../paths.ts";
-import { PyException, reprText } from "../pylib/str.ts";
+import { TypedError } from "../util/exceptions.ts";
+import { reprText } from "../util/repr.ts";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -12,7 +13,7 @@ export function vlq(segment: string): number[] {
   let value = 0;
   for (const char of segment) {
     const digit = BASE64.indexOf(char);
-    if (digit < 0) throw new PyException("KeyError", reprText(char));
+    if (digit < 0) throw new TypedError("KeyError", reprText(char));
     value += (digit & 31) * 2 ** shift;
     if (digit & 32) {
       shift += 5;
@@ -46,7 +47,7 @@ export class SourceMap {
       for (const segment of text.split(",")) {
         if (!segment) continue;
         const values = vlq(segment);
-        if (values.length === 0) throw new PyException("IndexError", "list index out of range");
+        if (values.length === 0) throw new TypedError("IndexError", "list index out of range");
         generated += values[0] as number;
         if (values.length >= 4) {
           source += values[1] as number;

@@ -1,14 +1,12 @@
-import type { Attr } from "../../pylib/html.ts";
-import { HTMLParser } from "../../pylib/htmlparser.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
-import { isSpaceCode, pyStrip, splitlines } from "../../pylib/str.ts";
-import { urljoin, urlsplit, urlunsplit } from "../../pylib/urllib.ts";
 import { URL_FLAGS } from "./args.ts";
+import { type Attr, HTMLParser } from "../../util/html.ts";
+import { isSpaceCode, SPACE_CLASS, splitlines, trimSpace } from "../../util/space.ts";
+import { urljoin, urlsplit, urlunsplit } from "../../util/url.ts";
 
 export const FLAGS: Readonly<Record<string, string>> = URL_FLAGS;
 export const MAX_BODY = 8 * 1024 * 1024;
 export const MARKDOWN_TYPES = ["text/markdown", "text/x-markdown"];
-const LINK = new RegExp(`\\[([^\\]]+)\\]\\(([^)${PY_SPACE_CLASS}]+)\\)`, "g");
+const LINK = new RegExp(`\\[([^\\]]+)\\]\\(([^)${SPACE_CLASS}]+)\\)`, "g");
 const SKIP_BASE = new Set(["script", "style", "noscript", "template", "svg", "head"]);
 const SKIP = new Set([...SKIP_BASE, "nav", "footer"]);
 const BLOCK = new Set(["p", "div", "section", "article", "main", "header", "ul", "ol", "table", "tr", "blockquote", "pre", "br", "hr", "form", "dl", "dt", "dd"]);
@@ -46,7 +44,7 @@ function codeLanguage(attrs: readonly Attr[] | undefined): string {
   for (const [key, value] of attrs) {
     if (value === null) continue;
     if (key === "data-language" || key === "data-lang") {
-      const cleaned = pyStrip(value).split(/\s+/u)[0] ?? "";
+      const cleaned = trimSpace(value).split(/\s+/u)[0] ?? "";
       if (/^[a-zA-Z0-9_+#.-]+$/u.test(cleaned)) return cleaned;
     }
     if (key === "class") {
@@ -71,7 +69,7 @@ const LINK_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "mailto:",
 
 function resolveHref(raw: string | null, baseUrl: string): string | null {
   if (raw === null) return null;
-  const trimmed = pyStrip(raw);
+  const trimmed = trimSpace(raw);
   if (!trimmed || trimmed.startsWith("#")) return null;
   let parsed: URL | null = null;
   try {
@@ -139,7 +137,7 @@ export class TextExtractor {
     if (this.linkBuf === null) return;
     const href = this.linkHref;
     const raw = collapseSpaces(this.linkBuf.join(""));
-    const label = pyStrip(raw);
+    const label = trimSpace(raw);
     this.linkHref = null;
     this.linkBuf = null;
     if (!label) return;
@@ -158,7 +156,7 @@ export class TextExtractor {
     this.preHref = null;
     this.preDepth = 0;
     if (!code) return;
-    const label = pyStrip(collapseSpaces(code.split("\n").find((line) => pyStrip(line) !== "") ?? ""));
+    const label = trimSpace(collapseSpaces(code.split("\n").find((line) => trimSpace(line) !== "") ?? ""));
     if (href !== null && label) this.lines.push(label === href ? href : `[${linkLabel(label)}](${href})`);
     const fence = codeFence(code);
     this.lines.push(`${fence}${lang}`, code, fence);
@@ -166,7 +164,7 @@ export class TextExtractor {
 
   private flush(): void {
     this.finishLink();
-    const text = pyStrip(collapseSpaces(this.buffer.join("")));
+    const text = trimSpace(collapseSpaces(this.buffer.join("")));
     if (text) this.lines.push(text);
     this.buffer = [];
   }
@@ -174,7 +172,7 @@ export class TextExtractor {
   private finishCell(): void {
     this.finishLink();
     if (this.cellBuf !== null && this.rowCells !== null) {
-      this.rowCells.push(pyStrip(collapseSpaces(this.cellBuf.join(""))));
+      this.rowCells.push(trimSpace(collapseSpaces(this.cellBuf.join(""))));
       this.cellBuf = null;
     }
   }
@@ -197,11 +195,11 @@ export class TextExtractor {
     if (this.readable && this.preDepth > 0) {
       if (tag === "pre") this.preDepth += 1;
       else if (tag === "br") this.preBuf.push("\n");
-      else if (tag === "code" && !this.preLang && this.preBuf.every((part) => !pyStrip(part))) this.preLang = codeLanguage(attrs);
+      else if (tag === "code" && !this.preLang && this.preBuf.every((part) => !trimSpace(part))) this.preLang = codeLanguage(attrs);
       return;
     }
     if (this.readable && tag === "pre") {
-      const bareHref = this.linkBuf !== null && pyStrip(this.linkBuf.join("")) === "" ? this.linkHref : null;
+      const bareHref = this.linkBuf !== null && trimSpace(this.linkBuf.join("")) === "" ? this.linkHref : null;
       if (bareHref !== null) {
         this.linkBuf = null;
         this.linkHref = null;
@@ -320,7 +318,7 @@ export class TextExtractor {
     }
     if (HEADING.test(tag) && this.heading) {
       this.finishLink();
-      const text = pyStrip(collapseSpaces(this.buffer.join("")));
+      const text = trimSpace(collapseSpaces(this.buffer.join("")));
       this.buffer = [];
       if (text) this.lines.push("", `${"#".repeat(this.heading)} ${text}`, "");
       this.heading = null;
@@ -348,7 +346,7 @@ export class TextExtractor {
       if (line === "" && (out.length === 0 || out.at(-1) === "")) continue;
       out.push(line);
     }
-    return pyStrip(out.join("\n"));
+    return trimSpace(out.join("\n"));
   }
 }
 
@@ -356,7 +354,7 @@ export function extractHtml(html: string, readable = false, keepChrome = false, 
   const extractor = new TextExtractor(readable, keepChrome, baseUrl);
   extractor.feed(html);
   const content = extractor.text();
-  return { content, title: pyStrip(collapseSpaces(extractor.title)) };
+  return { content, title: trimSpace(collapseSpaces(extractor.title)) };
 }
 
 export function htmlLinks(html: string, pageUrl: string): string[] {
@@ -367,8 +365,8 @@ export function htmlLinks(html: string, pageUrl: string): string[] {
     if (templates > 0) return;
     const href = attrValue(attrs, "href");
     if (href === null) return;
-    if (tag === "base") base ??= pyStrip(href);
-    else if (tag === "a") hrefs.push(pyStrip(href));
+    if (tag === "base") base ??= trimSpace(href);
+    else if (tag === "a") hrefs.push(trimSpace(href));
   };
   const parser = new HTMLParser({
     starttag: (tag, attrs) => {
@@ -423,12 +421,12 @@ export function postProcess(content: string, options: { outline?: unknown; filte
       const wanted = options.filter.toLowerCase();
       headings = headings.filter((line) => line.toLowerCase().includes(wanted));
     }
-    return headings.map((line) => "  ".repeat(Math.max(0, line.length - stripHashes(line).length - 1)) + pyStrip(stripHashes(line))).join("\n");
+    return headings.map((line) => "  ".repeat(Math.max(0, line.length - stripHashes(line).length - 1)) + trimSpace(stripHashes(line))).join("\n");
   }
   if (options.filter) {
     const wanted = options.filter.toLowerCase();
-    let kept = sections(content).filter(([heading]) => heading && heading.toLowerCase().includes(wanted)).map(([, lines]) => pyStrip(lines.join("\n")));
-    if (kept.length === 0) kept = sections(content).filter(([, lines]) => lines.join("\n").toLowerCase().includes(wanted)).map(([, lines]) => pyStrip(lines.join("\n")));
+    let kept = sections(content).filter(([heading]) => heading && heading.toLowerCase().includes(wanted)).map(([, lines]) => trimSpace(lines.join("\n")));
+    if (kept.length === 0) kept = sections(content).filter(([, lines]) => lines.join("\n").toLowerCase().includes(wanted)).map(([, lines]) => trimSpace(lines.join("\n")));
     return kept.join("\n\n");
   }
   return content;

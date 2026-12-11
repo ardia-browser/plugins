@@ -4,14 +4,15 @@ import { now } from "./clock.ts";
 import { dumps, Float, type JsonObject, parse, TELEMETRY_JSON_DEPTH, type Value } from "./json.ts";
 import { envSet, expandUser, home, join, LINUX, purePath, xdgDir } from "./paths.ts";
 import { close, closeDir, type Dir, openPrivate, readPrivate, takeLockRetrying, writePrivate } from "./privatefs.ts";
-import { isSpace, iterateOrEmpty, strip, truthy } from "./py.ts";
 import { type Call, dataDirArg, leadingTokens, namesTestEndpoint, TEST_ENDPOINT_ENV } from "./telemetry.ts";
 import { installedDataDir } from "./control.ts";
 import { realpath } from "./paths.ts";
 import { writeAll } from "./printable.ts";
 import { STAR_PROMPT, TASK_COMMANDS } from "./browse/tables.ts";
 import { isDevBuild } from "./version.ts";
-import { utf8 } from "./pystr.ts";
+import { trimSpace } from "./util/space.ts";
+import { iterateOrEmpty, truthy } from "./util/values.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 const FOLDER = "Usage";
 const STATE = "usage.json";
@@ -25,7 +26,7 @@ const OFF_VALUES = ["0", "false", "off", "no"];
 const CI_ENV = ["CI", "GITHUB_ACTIONS", "BUILDKITE", "JENKINS_URL"];
 
 function lowered(name: string): string {
-  return strip(process.env[name] ?? "", isSpace).toLowerCase();
+  return trimSpace(process.env[name] ?? "").toLowerCase();
 }
 
 function promptAllowed(): boolean {

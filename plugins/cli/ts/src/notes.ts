@@ -1,9 +1,9 @@
 import { domainToASCII } from "node:url";
-import { isSpace, strip } from "./py.ts";
-import { isAscii } from "./pylib/unicode.ts";
-import { hostnameOf, portOf, urlsplit } from "./pylib/urllib.ts";
-import { reprText } from "./pylib/str.ts";
 import { BrowseError, Usage } from "./browse/daemon-errors.ts";
+import { isSpace, trimSpace } from "./util/space.ts";
+import { isAscii } from "./util/unicode.ts";
+import { hostnameOf, portOf, urlsplit } from "./util/url.ts";
+import { reprText } from "./util/repr.ts";
 
 export const ACTIONS = ["get", "set", "append", "list", "rm", "approve"];
 const LABEL = "[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?";
@@ -27,7 +27,7 @@ function badSite(value: string, why = "isn't a host or host:port"): BrowseError 
 }
 
 export function siteOf(value: string): string {
-  const raw = strip(value, isSpace);
+  const raw = trimSpace(value);
   let host: string;
   let port: number | null;
   if (raw.includes("://")) {

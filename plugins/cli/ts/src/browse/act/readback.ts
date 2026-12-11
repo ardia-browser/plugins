@@ -1,10 +1,10 @@
-import { headPoints } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
 import type { Element, Page } from "../state/page.ts";
 import { isSecret, markSecret } from "../state/secrets.ts";
 import { asRecord } from "./common.ts";
+import { headPoints } from "../../util/codepoints.ts";
 
 export type ReadbackStatus = "ok" | "did_not_commit" | "unverified";
 export type FieldKind = "password" | "card" | "phone" | "date" | "number" | "email" | "rich" | "text";

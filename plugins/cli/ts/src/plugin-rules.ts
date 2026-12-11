@@ -2,14 +2,13 @@ import type { Args } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import type { JsonObject, Value } from "./json.ts";
 import { NeedsPython } from "./paths.ts";
-import { truthy } from "./py.ts";
-import { loads } from "./pyjson.ts";
-import { codePoints } from "./pystr.ts";
-import { isDict, isList, isNumber, isStr, less, pyEqual, pyStr } from "./pyvalue.ts";
 import { formatPath, validate } from "./schema-check.ts";
 import { v2Defaults, v2Problems } from "./plugin-v2.ts";
 import { isV3Id, v3Problems } from "./plugin-v3.ts";
 import shippedSchema from "../assets/plugin.schema.json" with { type: "text" };
+import { isDict, isList, isNumber, less, scalarText, truthy, valuesEqual } from "./util/values.ts";
+import { loadJson } from "./util/json-decode.ts";
+import { codePoints } from "./util/codepoints.ts";
 
 export const MANIFEST = "plugin.json";
 export const SCHEMA = "plugin.schema.json";
@@ -45,7 +44,7 @@ function wellFormed(value: string): boolean {
 }
 
 function contains(values: Value[], wanted: Value | undefined): boolean {
-  return values.some((value) => pyEqual(value, wanted));
+  return values.some((value) => valuesEqual(value, wanted));
 }
 
 function isPluginPath(value: Value | undefined): boolean {
@@ -110,7 +109,7 @@ function commandProblems(commands: JsonObject[], rows: JsonObject[], tools: Json
     }
     if (hasTool) {
       for (const key of ["context", "side", "sideSetting", "path"]) if (command.has(key)) problems.push(`${at}.${key} only goes with open`);
-      if (!contains(toolNames, command.get("tool"))) problems.push(`${at}.tool: ${pyStr(command.get("tool") as Value)} isn't one of this plugin's tools`);
+      if (!contains(toolNames, command.get("tool"))) problems.push(`${at}.tool: ${scalarText(command.get("tool") as Value)} isn't one of this plugin's tools`);
       return;
     }
     if (command.has("input")) problems.push(`${at}.input only goes with tool`);
@@ -118,7 +117,7 @@ function commandProblems(commands: JsonObject[], rows: JsonObject[], tools: Json
     if (page === undefined) problems.push(`${at}.open needs a page`);
     if (command.get("context") === true && !contains(permissions, "tabs")) problems.push(`${at}.context needs the tabs permission`);
     if (command.has("sideSetting")) {
-      const row = rows.find((candidate) => pyEqual(candidate.get("key") ?? null, command.get("sideSetting")));
+      const row = rows.find((candidate) => valuesEqual(candidate.get("key") ?? null, command.get("sideSetting")));
       const sided = row !== undefined && row.get("type") === "choice" && named(row.get("choices")).every((choice) => contains(SIDES, choice.get("value") ?? null));
       if (!sided) problems.push(`${at}.sideSetting must name a choice row whose values are left, right, top or bottom`);
     }
@@ -157,7 +156,7 @@ function ruleProblems(doc: JsonObject, rules: JsonObject): string[] {
     if (page.has("served")) problems.push("page.served is gone: a page is static files from the plugin's folder (page.file), and it talks to its helper with window.ardia.send");
     else if (!isPluginPath(page.get("file"))) problems.push("page.file must be a path inside the plugin's folder, like page/index.html");
     if (contains(stringsOf(rules.get("reservedPageNames")), doc.get("name") ?? null)) {
-      problems.push(`name: ${pyStr(doc.get("name") ?? null)} is one of Ardia's own pages (ardia://${pyStr(doc.get("name") ?? null)}), so a plugin with a page can't use it`);
+      problems.push(`name: ${scalarText(doc.get("name") ?? null)} is one of Ardia's own pages (ardia://${scalarText(doc.get("name") ?? null)}), so a plugin with a page can't use it`);
     }
   }
   if (process !== undefined) {
@@ -207,13 +206,13 @@ function schemaProblems(where: files.Places, doc: JsonObject, schema: JsonObject
 export function pluginSchema(where: files.Places): JsonObject {
   const written = files.findSchema(where, SCHEMA).document;
   if (written !== undefined) return written;
-  const shipped = loads(shippedSchema as unknown as string);
+  const shipped = loadJson(shippedSchema as unknown as string);
   if (!isDict(shipped)) throw new NeedsPython("a shipped plugin schema that isn't an object");
   return shipped;
 }
 
 function numberText(value: Value): string {
-  return pyStr(value);
+  return scalarText(value);
 }
 
 const LEGACY_MANIFEST = 1n;
@@ -264,4 +263,3 @@ export function manifestProblems(args: Args, manifest: JsonObject): string[] {
   return [...new Set(problems)];
 }
 
-export { isStr };

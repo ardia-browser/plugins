@@ -6,19 +6,19 @@ import type { Value } from "./json.ts";
 import { failed, type Kind, type Listing, methodFailed, methodOf, paramsOf, type Rendered } from "./listing.ts";
 import { codeOf, errnoOf, NeedsPython } from "./paths.ts";
 import { exceptionLine, inert, Output, reportCrash, stdoutFlushFailed, toStderr, writeAll, writeAsPythonBuffers } from "./printable.ts";
-import { utf8 } from "./pystr.ts";
-import { Unsupported } from "./py.ts";
 import { render } from "./render.ts";
 import { Call, finish } from "./telemetry.ts";
 import { crashValue, osCrash } from "./crash.ts";
+import { utf8 } from "./util/codepoints.ts";
+import { Unsupported } from "./util/exceptions.ts";
 
-const TOP_FLAGS = ["-h", "--help", "--version", "--skill"];
+const TOP_FLAGS = ["-h", "--help", "--help-all", "--version", "--skill"];
 const LISTING_FLAGS = [...TOP_FLAGS, "--data-dir", "--json"];
 const GROUPS_FLAGS = [...LISTING_FLAGS, "--window", "--profile"];
 const TABS_FLAGS = [...GROUPS_FLAGS, "--flat", "--usage", "--pid"];
 
-export function serveHelp(argv: string[], python: string | null): number {
-  const text = renderHelp() ?? helpFor(ROOT);
+export function serveHelp(argv: string[], python: string | null, all = false): number {
+  const text = renderHelp(all) ?? helpFor(ROOT);
   const call = new Call(argv);
   call.allowedFlags = TOP_FLAGS;
   const shown = utf8(inert(text));

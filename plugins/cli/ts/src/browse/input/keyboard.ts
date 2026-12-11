@@ -1,8 +1,8 @@
-import { rng } from "../../pylib/random.ts";
 import { sleep } from "../cdp/cancel.ts";
 import type { Element, Page } from "../state/page.ts";
 import { nativeKey } from "../state/tabtools.ts";
 import { type KeyCommand, keyEvents, TYPING, pauseAfter } from "./human.ts";
+import { rng } from "../../util/mersenne.ts";
 
 export type HeldKeys = Map<string, Record<string, unknown>>;
 

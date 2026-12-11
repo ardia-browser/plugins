@@ -11,7 +11,7 @@ import { parseScripts, type ScriptsArgs } from "./scripts/args.ts";
 
 export type Route =
   | { kind: "version" }
-  | { kind: "help" }
+  | { kind: "help"; all?: boolean }
   | { kind: "listing"; what: Kind; listing: Listing }
   | { kind: "command"; route: CommandRoute }
   | { kind: "config"; command: Command }
@@ -87,6 +87,7 @@ function same(argv: string[], words: string[]): boolean {
 
 export function parseRoute(argv: string[]): Route {
   if (same(argv, ["--version"])) return { kind: "version" };
+  if (same(argv, ["--help-all"])) return { kind: "help", all: true };
   if (argv.length === 0 || same(argv, ["--help"]) || same(argv, ["-h"])) return { kind: "help" };
   const config = parseConfigCommand(argv);
   if (config !== undefined) return { kind: "config", command: config };

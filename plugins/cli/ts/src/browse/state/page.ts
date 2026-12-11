@@ -1,4 +1,3 @@
-import { formatG } from "../../pylib/format.ts";
 import { type Browser, type CdpResult, DETACH_WAIT, isMutation } from "../cdp/browser.ts";
 import { envelopeGone } from "../cdp/raw.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
@@ -10,6 +9,7 @@ import * as oopif from "./oopif.ts";
 import { CONSOLE_LIMIT, consoleEntry, ERROR_LIMIT, errorEntry, type Json, NetworkLog, record, Ring } from "./records.ts";
 import type { State } from "./state.ts";
 import { monotonic, waitUntil } from "./wait.ts";
+import { formatG } from "../../util/numbers.ts";
 
 export const WORLD_NAME = "ardia-browse";
 export const LIVE_WAIT = 0.5;

@@ -5,7 +5,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[1] / "src" / "pylib" / "unicode-data.ts"
+OUT = Path(__file__).resolve().parents[1] / "src" / "util" / "unicode-data.ts"
 
 
 def ranges(test) -> list[tuple[int, int]]:
@@ -56,7 +56,6 @@ def source() -> str:
         "NOT_PRINTABLE": packed(ranges(lambda char: not char.isprintable())),
         "DIGIT": packed(ranges(str.isdigit)),
         "WORD": packed(ranges(lambda char: char.isalnum() or char == "_")),
-        "ALPHA": packed(ranges(str.isalpha)),
         "DECIMAL_ZEROS": " ".join(f"{code:x}" for code in decimal_starts()),
         "CASEFOLD": casefolds(),
     }
@@ -70,8 +69,8 @@ def json_string(value: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Writes ts/src/pylib/unicode-data.ts from this Python's str methods "
-                                     "(isprintable, isdigit, isalnum, isalpha, isdecimal, casefold) and html.entities.html5. --check compares instead.")
+    parser = argparse.ArgumentParser(description="Writes ts/src/util/unicode-data.ts from this Python's str methods "
+                                     "(isprintable, isdigit, isalnum, isdecimal, casefold) and html.entities.html5. --check compares instead.")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     text = source()

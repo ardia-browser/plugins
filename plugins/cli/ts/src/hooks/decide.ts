@@ -1,12 +1,12 @@
 import { dumps, Float, type JsonObject, type Value } from "../json.ts";
-import { strOf } from "../py.ts";
-import { pyStrip } from "../pystrings.ts";
-import { loads } from "../pylib/jsonloads.ts";
 import { strerror } from "../paths.ts";
 import { type GroupChild, SpawnFailed, spawnGroup } from "../proc/group.ts";
 import type { Hook } from "./model.ts";
 import type { LogSink } from "./log.ts";
 import { baseEnv, EVENT_VARIABLES, programArgv } from "./runner.ts";
+import { strOf } from "../util/repr.ts";
+import { trimSpace } from "../util/space.ts";
+import { decodeJson } from "../util/json-decode.ts";
 
 export const OUTPUT_LIMIT = 64 * 1024;
 const MAX_RUNNING = 16;
@@ -30,11 +30,11 @@ export function minimizedUrl(url: string): string {
 }
 
 export function parseAnswer(output: Buffer): Value | undefined {
-  const text = pyStrip(new TextDecoder("utf-8", { fatal: false }).decode(output));
+  const text = trimSpace(new TextDecoder("utf-8", { fatal: false }).decode(output));
   if (text === "") return undefined;
   let value: Value;
   try {
-    value = loads(text);
+    value = decodeJson(text);
   } catch {
     return undefined;
   }

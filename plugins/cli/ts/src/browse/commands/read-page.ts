@@ -1,6 +1,3 @@
-import { urljoin } from "../../pylib/urllib.ts";
-import { formatG } from "../../pylib/format.ts";
-import { pyLen } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
@@ -27,6 +24,9 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
+import { urljoin } from "../../util/url.ts";
+import { formatG } from "../../util/numbers.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export async function readScoped(page: Page, given: string, selector: string): Promise<[string, string]> {
   let frame = given;
@@ -80,10 +80,21 @@ export async function pageScope(page: Page, frame: string): Promise<string> {
 export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, pages.flags(), pages.ALIASES);
   pages.refuseAutoConflicts(options);
+  const maxChars = pages.parseMaxChars(options["max_chars"]);
+  if (options["tabs"] || options["fetch"]) {
+    const mode = options["fetch"] ? "--fetch" : "--tabs";
+    if (options["data"]) throw new Usage(`${mode} reads explicit URLs, so it can't go with --data, which reads this tab's embedded JSON; drop one of them`);
+    if (scrolls(options)) throw new Usage(`${mode} reads explicit URLs, so it can't go with --scroll, which scrolls this tab's list; drop one of them`);
+    if (!pages.wantsPages(options, args)) throw new Usage(`read ${mode} needs URLs to read (or --stdin)`);
+  }
   if (options["auto"]) {
     if (options["data"]) throw new Usage("--auto reads pages over HTTP, so it can't go with --data, which reads this tab's embedded JSON; drop one of them");
     if (scrolls(options)) throw new Usage("--auto reads pages over HTTP, so it can't go with --scroll, which scrolls this tab's list; drop one of them");
     if (!pages.wantsPages(options, args)) throw new Usage("read --auto needs URLs to read (or --stdin), or --links <pattern>");
+  }
+  if (maxChars !== null && (options["data"] || scrolls(options))) throw new Usage("--max-chars caps page text, so it can't go with --data or --scroll, which print rows; use --limit");
+  if (maxChars !== null && !pages.wantsPages(options, args) && (options["fast"] || pages.fetchOnly(options))) {
+    throw new Usage("--max-chars caps the text of a full read, so it can't go with --fast/--http/--raw/--llms/--require-md on this tab; drop one of them");
   }
   if (options["data"]) {
     if (args.length || options["links"] !== undefined) throw new Usage("read --data reads this tab's embedded JSON; open the page first, then run `read --data`");
@@ -91,7 +102,7 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
     return pagedata.run(page, frameOrMain(ctx, page), options);
   }
   if (scrolls(options)) return runScroll(ctx, options, args);
-  if (pages.singleFetch(options, args)) {
+  if (maxChars === null && pages.singleFetch(options, args)) {
     const given = args[0] as string;
     if (!pages.relative(given)) return fetchRun(given, options, ctx.options);
     const page = await ctx.state.page();
@@ -111,7 +122,8 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
   const frame = frameOrMain(ctx, page);
   const selector = (options["selector"] as string | undefined) ?? null;
   if (frame === page.mainFrame && (await pageIsPdf(page))) {
-    const content = postProcess(await pageText(page), options);
+    const whole = postProcess(await pageText(page), options);
+    const content = maxChars !== null && pages.len(whole) > maxChars ? pages.cut(whole, maxChars) : whole;
     return new Result({ content, contentType: "application/pdf", finalUrl: page.url, source: "pdf", truncated: false, url: page.url }, content, true);
   }
   let emptyNote = "";
@@ -126,6 +138,7 @@ export async function cmdRead(ctx: Ctx, argv: string[]): Promise<Result> {
     if (framed) content = content ? `${content}\n\n${framed}` : framed;
   }
   content = postProcess(content, options);
+  if (maxChars !== null && pages.len(content) > maxChars) content = pages.cut(content, maxChars);
   pages.noteVirtualized(content);
   const scope = options["selector"] ? "" : await pageScope(page, frame);
   const readTime = pages.readAt();
@@ -179,7 +192,7 @@ export function applyReadDelta(
   }
   let shown = delta.scope ? `${displayed}\n[scope: ${delta.scope}]` : displayed || delta.emptyNote;
   shown = shown ? `${shown}\n[read ${delta.readTime}]` : shown;
-  const shownFits = !delta.overCap && (delta.cap <= 0 || pyLen(neutralize(redact(stripLoneSurrogates(shown)))) <= delta.cap);
+  const shownFits = !delta.overCap && (delta.cap <= 0 || codePointCount(neutralize(redact(stripLoneSurrogates(shown)))) <= delta.cap);
   if (delta.canRemember) {
     if (shownFits) state.rememberRead(delta.readKey, delta.origin, delta.content);
     else state.noteDeferredRead?.(delta.readKey, delta.origin, delta.content);

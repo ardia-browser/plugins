@@ -1,18 +1,14 @@
 import { parseText, type Value } from "../../json.ts";
-import { isSpace, strip } from "../../py.ts";
 import { redact } from "../../redact.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
-import { codePoints } from "../../pystr.ts";
-import { formatG, groupThousands } from "../../pylib/format.ts";
-import { shlexQuote, shlexSplit } from "../../pylib/shlex.ts";
-import { PyException, pyLen } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { Ctx } from "../commands/ctx.ts";
 import { listensOnly } from "../commands/cdp-args.ts";
-import { canonical, dispatch, OWNERS, register, SKIPPED } from "../commands/index.ts";
+import { OWNERS, register, SKIPPED } from "../commands/index.ts";
+import { canonical } from "../engine/command.ts";
+import { ACTION_NOT_FOLLOWED, actionNotFollowed } from "../engine/heal.ts";
+import { type Healed, runHealed } from "../engine/step.ts";
 import { parse } from "../commands/parse.ts";
-import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
-import { ACTION_NOT_FOLLOWED, actionNotFollowed, followsRedrawnRefs, rebound, refuseRedrawnAction } from "../commands/batch.ts";
+import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { MUTATING } from "../daemon/names.ts";
 import { safeCode } from "../codes.ts";
 import { Result } from "../daemon/render.ts";
@@ -28,6 +24,8 @@ import { closeTab } from "../commands/tabs.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
+import { monotonic } from "../state/wait.ts";
+import { type Signal, SIGNAL_KINDS, type SignalKind } from "../state/signals.ts";
 import { Dropped, dropRepl, Gate, SharedWait, MEMORY_LIMIT, notifyReplClosed, notifyReplNavigated, releaseRepl, type Runner, type RunnerEvent, takeRepl, takeRunner, whenReady } from "./host.ts";
 import { ArgumentsTooDeep, evaluateExpression, frameFunction, framesAnswer, selectorExpression, validEvaluate } from "./page-calls.ts";
 import { renderJson } from "./render.ts";
@@ -35,6 +33,11 @@ import { overBytes, SPILL_CHARS } from "./runner.ts";
 import { MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
 import { EVAL_TIMEOUT } from "../commands/pagejs.ts";
 import { hasPendingReaction, reactionWaits, settleReaction } from "../changes/observe.ts";
+import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
+import { codePointCount, codePoints } from "../../util/codepoints.ts";
+import { formatG, groupThousands } from "../../util/numbers.ts";
+import { quoteShellWord, splitShellWords } from "../../util/shell-words.ts";
+import { TypedError } from "../../util/exceptions.ts";
 
 export { DEFAULT_TIMEOUT, MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
 export { SOURCE_URL } from "./runner.ts";
@@ -100,7 +103,7 @@ export function shotTaken(state: State, file: string): DisplayImage | null {
 }
 
 export const LIGHT_CALLS: ReadonlySet<string> = new Set(["click", "dblclick", "fill", "type", "press", "keyboard", "mouse", "select", "check", "uncheck", "hover", "focus", "scroll"]);
-const PY_WHITESPACE = new RegExp(`[${PY_SPACE_CLASS}]+`, "u");
+const PY_WHITESPACE = new RegExp(`[${SPACE_CLASS}]+`, "u");
 const PAGE_GLOBAL = /\b(document|window|localStorage|sessionStorage|getComputedStyle) is not defined/u;
 const PAGE_MISSING = /ReferenceError: ([\p{L}\p{N}_]+) is not defined/u;
 
@@ -121,7 +124,7 @@ export function sourceLine(source: string, wrappedLine: unknown): number | null 
 }
 
 export function showArgv(argv: unknown): string {
-  return (Array.isArray(argv) ? argv : []).map((word) => shlexQuote(String(word))).join(" ");
+  return (Array.isArray(argv) ? argv : []).map((word) => quoteShellWord(String(word))).join(" ");
 }
 
 function renderValue(message: Message): string | null {
@@ -176,30 +179,17 @@ function knownCommand(word: string): boolean {
 
 export function splitCommandLine(argv: string[]): string[] {
   const only = argv[0] ?? "";
-  if (argv.length !== 1 || !strip(only, isSpace) || only.split(PY_WHITESPACE).filter((word) => word)[0] === only) return argv;
+  if (argv.length !== 1 || !trimSpace(only) || only.split(PY_WHITESPACE).filter((word) => word)[0] === only) return argv;
   let words: string[];
   try {
-    words = shlexSplit(only);
+    words = splitShellWords(only);
   } catch (error) {
-    if (error instanceof PyException) return argv;
+    if (error instanceof TypedError) return argv;
     throw error;
   }
   if (words.length === 0 || !knownCommand(words[0] as string)) return argv;
   flag("script_command_line_split", true);
   return words;
-}
-
-export async function runOne(ctx: Ctx, argv: string[]): Promise<[Result | null, BrowseError | null]> {
-  if (argv.length === 0) return [null, new BrowseError("No command given")];
-  const name = canonical(argv[0] as string);
-  const sub = new Ctx(ctx.state, { ...ctx.options }, ctx.cwd, ctx.env, ctx.stdin, name);
-  sub.boundTarget = ctx.boundTarget;
-  try {
-    return [await dispatch(sub, name, argv.slice(1)), null];
-  } catch (error) {
-    if (error instanceof BrowseError) return [null, error];
-    throw error;
-  }
 }
 
 function bigintReplacer(_key: string, item: unknown): unknown {
@@ -270,38 +260,23 @@ export function refusedCall(given: unknown): Answer | null {
   return null;
 }
 
-const SCRIPT_MAX_HEALS = 4;
 
 async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolean, full = false, target: string | null = null, runHeals?: string[]): Promise<Answer> {
   const name = canonical(argv[0] as string);
-  const options: Record<string, unknown> = light ? { ...ctx.options, settle_only: true } : { ...ctx.options };
+  const options: Record<string, unknown> = light ? { settle_only: true } : {};
   if (full) options["full"] = true;
+  const onHeal = (note: string): void => {
+    runHeals?.push(note);
+    flag("followed_redrawn_ref", true);
+  };
   ctx.state.scriptsRunning += 1;
-  let current = argv;
-  const heals: string[] = [];
-  let ran: Awaited<ReturnType<typeof runOne>>;
+  let healed: Healed;
   try {
-    for (;;) {
-      const willHeal = (err: StaleRef): boolean =>
-        followsRedrawnRefs(current) && heals.length < SCRIPT_MAX_HEALS && err.successor !== null && err.successor !== err.staleRef && rebound(current, err.staleRef, err.successor) !== null;
-      const sub = new Ctx(ctx.state, { ...options, will_heal_stale_ref: willHeal }, ctx.cwd, ctx.env, null, name);
-      if (target !== null) sub.boundTarget = target;
-      ran = await withTarget(target, () => runOne(sub, current));
-      const err = ran[1];
-      refuseRedrawnAction(current, err);
-      if (!(err instanceof StaleRef) || err.successor === null || err.successor === err.staleRef || heals.length >= SCRIPT_MAX_HEALS) break;
-      const swapped = rebound(current, err.staleRef, err.successor);
-      if (swapped === null) break;
-      const note = `↻ @${err.staleRef}→@${err.successor}`;
-      heals.push(note);
-      runHeals?.push(note);
-      current = swapped;
-      flag("followed_redrawn_ref", true);
-    }
+    healed = await runHealed(ctx, argv, { options, stdin: null, target, onHeal });
   } finally {
     ctx.state.scriptsRunning -= 1;
   }
-  const [result, error] = ran;
+  const { result, error, heals } = healed;
   if (error instanceof OutcomeUnknown || error instanceof ConnectionLost) throw error;
   if (error !== null) {
     const prefix = heals.length > 0 ? `${heals.join("\n")}\n` : "";
@@ -1172,6 +1147,68 @@ async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> 
   }
 }
 
+export const WAIT_EVENT_TIMEOUT = 30;
+export const WAIT_EVENT_CLEANUP_FLOOR = 2;
+export const WAIT_EVENTS: readonly SignalKind[] = ["popup", "download", "dialog"];
+
+export function signalData(state: State, signal: Signal): Record<string, unknown> {
+  if (signal.kind === "popup") {
+    const info = state.targetInfos.get(signal.target);
+    return { event: "popup", targetId: signal.target, tabId: state.tabId(signal.target), url: String(info?.["url"] || signal.url), title: String(info?.["title"] || signal.title), openedBySession: false };
+  }
+  if (signal.kind === "download") return { event: "download", filename: signal.name, state: signal.state, url: signal.url, guid: signal.target };
+  if (signal.kind === "dialog") return { event: "dialog", type: signal.dialogType, message: signal.message, defaultValue: signal.defaultPrompt, autoAccepted: signal.auto, url: signal.url, targetId: signal.target };
+  return { event: signal.kind, targetId: signal.target, url: signal.url };
+}
+
+async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer> {
+  const kind = String(request["event"] ?? "");
+  if (!SIGNAL_KINDS.has(kind) || !WAIT_EVENTS.includes(kind as SignalKind)) {
+    return { ok: false, error: `page.waitForEvent() takes ${WAIT_EVENTS.map((name) => JSON.stringify(name)).join(", ")}, not ${JSON.stringify(kind.slice(0, 40))}`, code: "usage" };
+  }
+  const state = run.ctx.state;
+  const asked = request["since"];
+  const since = typeof asked === "number" && Number.isSafeInteger(asked) && asked >= 0 && asked <= state.signals.seq ? asked : state.signals.seq;
+  const given = Number(request["timeout"]);
+  const seconds = Number.isFinite(given) && given > 0 ? Math.min(given / 1000, MAX_TIMEOUT) : WAIT_EVENT_TIMEOUT;
+  const deadline = monotonic() + seconds;
+  const left = () => Math.max(deadline - monotonic(), 0);
+  const requestedTarget = typeof request["target"] === "string" && request["target"] ? request["target"] : null;
+  let target = requestedTarget ?? state.current;
+  run.started.add(request.id);
+  run.inflight.set(request.id, { argv: ["waitForEvent", kind], call: null, line: request["line"], type: "call" });
+  if (state.connected && state.browser !== null) {
+    try {
+      if (target === null && (kind === "dialog" || kind === "download")) {
+        await run.adoptActiveTab();
+        target = state.current;
+      }
+      if (target !== null && (kind === "dialog" || kind === "download") && !state.pages.has(target)) {
+        await withTarget(target, () => state.page());
+      }
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+      if (error instanceof BrowseError) return { ok: false, error: error.text, code: error.code ?? null };
+    }
+  }
+  let release: ((cleanup?: number | null) => Promise<void>) | null = null;
+  if (kind === "download" && state.connected && state.browser !== null) {
+    try {
+      release = await state.holdDownloads(null, left());
+    } catch (error) {
+      if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+    }
+  }
+  try {
+    const found = await state.signals.wait(kind as SignalKind, target, since, left(), currentSignal());
+    if (found === null) return { ok: false, error: `No ${kind} event came within ${formatG(seconds)}s; start the action that opens it while page.waitForEvent("${kind}") waits`, code: "timeout" };
+    flag("script_wait_event", true);
+    return { ok: true, text: "", data: { ...signalData(state, found), since } };
+  } finally {
+    if (release !== null) await release(Math.max(left(), WAIT_EVENT_CLEANUP_FLOOR));
+  }
+}
+
 async function serve(run: ScriptRun, request: Request): Promise<void> {
   let answer: Answer;
   try {
@@ -1185,6 +1222,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
+    else if (request.op === "waitEvent") answer = await serveWaitEvent(run, request);
     else answer = { ok: false, error: `unknown script call ${JSON.stringify(request.op.slice(0, 40))}`, code: "usage" };
   } catch (error) {
     if (error instanceof Dropped) return;
@@ -1398,8 +1436,8 @@ function replTaken(state: State, repl: boolean): { runner: Runner; warm: boolean
 }
 
 export async function run(ctx: Ctx, source: string, seconds: number, mode: ScriptMode = {}): Promise<Result> {
-  if (!strip(source, isSpace)) throw new Usage("Usage: ardia browse script [file.js] (or the script on stdin: ardia browse script <<'EOF' … EOF)");
-  if (pyLen(source) > MAX_SOURCE) throw new Usage(`The script is over ${Math.floor(MAX_SOURCE / 1024)} KB`);
+  if (!trimSpace(source)) throw new Usage("Usage: ardia browse script [file.js] (or the script on stdin: ardia browse script <<'EOF' … EOF)");
+  if (codePointCount(source) > MAX_SOURCE) throw new Usage(`The script is over ${Math.floor(MAX_SOURCE / 1024)} KB`);
   const state = ctx.state;
   const repl = mode.repl === true;
   const { runner, warm, lost } = replTaken(state, repl);
@@ -1575,7 +1613,7 @@ export async function cmdScript(ctx: Ctx, argv: string[]): Promise<Result> {
   if (reset) {
     const had = dropRepl(ctx.state);
     flag("script_repl_reset", true);
-    if (!strip(source, isSpace)) return new Result({ reset: true, had }, had ? REPL_RESET_TEXT : "✓ REPL scope reset (none was open yet)");
+    if (!trimSpace(source)) return new Result({ reset: true, had }, had ? REPL_RESET_TEXT : "✓ REPL scope reset (none was open yet)");
   }
   return run(ctx, source, seconds, { repl, full: Boolean(ctx.options["full"]), autoClose });
 }

@@ -3,9 +3,9 @@ import { writeWhole } from "../libc.ts";
 import { osCrash } from "../crash.ts";
 import { codeOf, errnoOf, strerror } from "../paths.ts";
 import { inert, jsonSafe, pythonOsError } from "../printable.ts";
-import { codePoints, isHigh, isLow, utf8 } from "../pystr.ts";
 import { PythonCrash } from "./errors.ts";
 import type { Errors } from "./stdio.ts";
+import { codePoints, isHigh, isLow, utf8 } from "../util/codepoints.ts";
 
 const PYTHON_DEFAULT_BUFFER = 8192;
 const CLOSED = new Set(["EPIPE", "ESHUTDOWN"]);

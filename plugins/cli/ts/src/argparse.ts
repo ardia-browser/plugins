@@ -1,8 +1,9 @@
 import { isatty } from "node:tty";
-import { charCount, isSpace, strip } from "./py.ts";
-import { pyFloat, pyInt, reprText } from "./pyrepr.ts";
-import { codePoints, joinCodePoints } from "./pystr.ts";
 import { fill, wrap } from "./textwrap.ts";
+import { codePointCount, codePoints, joinCodePoints } from "./util/codepoints.ts";
+import { trimSpace } from "./util/space.ts";
+import { tryParseFloat, tryParseInt } from "./util/numbers.ts";
+import { reprText } from "./util/repr.ts";
 
 export const SUPPRESS = "==SUPPRESS==";
 const OPTIONAL = "?";
@@ -219,11 +220,11 @@ class Formatter {
 
   addArgument(action: ActionSpec | ChoiceSpec): void {
     if (action.help === SUPPRESS) return;
-    const lengths = [charCount(invocation(action)) + this.currentIndent];
+    const lengths = [codePointCount(invocation(action)) + this.currentIndent];
     const subs = this.subactions(action);
     if (subs.length > 0) {
       this.indent();
-      for (const sub of subs) lengths.push(charCount(invocation(sub)) + this.currentIndent);
+      for (const sub of subs) lengths.push(codePointCount(invocation(sub)) + this.currentIndent);
       this.dedent();
     }
     this.actionMaxLength = Math.max(this.actionMaxLength, ...lengths);
@@ -256,38 +257,38 @@ class Formatter {
       const actionUsage = usageParts([...optionals, ...positionals], groups).parts.join(" ");
       usage = [prog, actionUsage].filter((part) => part !== "").join(" ");
       const textWidth = this.width - this.currentIndent;
-      if (charCount(prefix) + charCount(usage) > textWidth) {
+      if (codePointCount(prefix) + codePointCount(usage) > textWidth) {
         const { parts, positionalStart } = usageParts([...optionals, ...positionals], groups, optionals.length);
         const optParts = parts.slice(0, positionalStart);
         const posParts = parts.slice(positionalStart);
         const getLines = (items: string[], indent: string, linePrefix: string | null = null): string[] => {
           const lines: string[] = [];
           let line: string[] = [];
-          const indentLength = charCount(indent);
-          let lineLength = linePrefix !== null ? charCount(linePrefix) - 1 : indentLength - 1;
+          const indentLength = codePointCount(indent);
+          let lineLength = linePrefix !== null ? codePointCount(linePrefix) - 1 : indentLength - 1;
           for (const part of items) {
-            if (lineLength + 1 + charCount(part) > textWidth && line.length > 0) {
+            if (lineLength + 1 + codePointCount(part) > textWidth && line.length > 0) {
               lines.push(indent + line.join(" "));
               line = [];
               lineLength = indentLength - 1;
             }
             line.push(part);
-            lineLength += charCount(part) + 1;
+            lineLength += codePointCount(part) + 1;
           }
           if (line.length > 0) lines.push(indent + line.join(" "));
           if (linePrefix !== null) lines[0] = after(lines[0] as string, indentLength);
           return lines;
         };
         let lines: string[];
-        if (charCount(prefix) + charCount(prog) <= 0.75 * textWidth) {
-          const indent = pad(charCount(prefix) + charCount(prog) + 1);
+        if (codePointCount(prefix) + codePointCount(prog) <= 0.75 * textWidth) {
+          const indent = pad(codePointCount(prefix) + codePointCount(prog) + 1);
           if (optParts.length > 0) {
             lines = getLines([prog, ...optParts], indent, prefix);
             lines.push(...getLines(posParts, indent));
           } else if (posParts.length > 0) lines = getLines([prog, ...posParts], indent, prefix);
           else lines = [prog];
         } else {
-          const indent = pad(charCount(prefix));
+          const indent = pad(codePointCount(prefix));
           lines = getLines([...optParts, ...posParts], indent);
           if (lines.length > 1) lines = [...getLines(optParts, indent), ...getLines(posParts, indent)];
           lines = [prog, ...lines];
@@ -316,15 +317,15 @@ class Formatter {
     let header = invocation(action);
     let indentFirst = 0;
     if (!action.help) header = `${pad(this.currentIndent)}${header}\n`;
-    else if (charCount(header) <= actionWidth) {
-      header = `${pad(this.currentIndent)}${header}${pad(actionWidth - charCount(header))}  `;
+    else if (codePointCount(header) <= actionWidth) {
+      header = `${pad(this.currentIndent)}${header}${pad(actionWidth - codePointCount(header))}  `;
       indentFirst = 0;
     } else {
       header = `${pad(this.currentIndent)}${header}\n`;
       indentFirst = helpPosition;
     }
     const parts = [header];
-    if (action.help && strip(action.help, isSpace) !== "") {
+    if (action.help && trimSpace(action.help) !== "") {
       const helpText = action.expanded_help ?? "";
       if (helpText !== "") {
         const lines = wrap(collapse(helpText), helpWidth);
@@ -343,7 +344,7 @@ class Formatter {
 }
 
 function collapse(text: string): string {
-  return strip(text.replace(/[\t\n\x0b\x0c\r ]+/g, " "), isSpace);
+  return trimSpace(text.replace(/[\t\n\x0b\x0c\r ]+/g, " "));
 }
 
 function metavarFormatter(action: ActionSpec | ChoiceSpec, fallback: string): (size: number) => string[] {
@@ -603,11 +604,11 @@ class Parser {
   getValue(action: ActionSpec, text: string): ArgValue {
     if (action.type === null) return text;
     if (action.type === "int") {
-      const value = pyInt(text);
+      const value = tryParseInt(text);
       if (value === undefined) throw new ArgumentError(action, `invalid int value: ${reprText(text)}`);
       return value;
     }
-    const value = pyFloat(text);
+    const value = tryParseFloat(text);
     if (action.type === "float") {
       if (value === undefined) throw new ArgumentError(action, `invalid float value: ${reprText(text)}`);
       return value;
@@ -930,7 +931,7 @@ export function errorWith(env: Environment, prog: string, message: string): Exit
 
 export function terminalColumns(): number {
   const fromEnv = process.env.COLUMNS;
-  const parsed = fromEnv === undefined ? undefined : pyInt(fromEnv);
+  const parsed = fromEnv === undefined ? undefined : tryParseInt(fromEnv);
   const columns = parsed === undefined ? 0 : parsed > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(parsed);
   if (columns > 0) return columns;
   const width = isatty(1) ? (process.stdout.columns ?? 0) : 0;

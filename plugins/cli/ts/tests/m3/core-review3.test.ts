@@ -2,7 +2,7 @@ import "../libc-loaded.ts";
 import { describe, expect, test } from "bun:test";
 import { leaveOffscreen } from "../../src/browse/commands/core.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
-import { settledError } from "../../src/browse/daemon/server.ts";
+import { settledError } from "../../src/browse/engine/step.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
 import { State } from "../../src/browse/state/state.ts";
 import { FakeBrowser, frameTree, MAIN, stateWith } from "./core-helpers.ts";

@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { listenPrivate } from "./private-socket.ts";
+import { killPidIfCommandMatches } from "./reap-pid.ts";
 
 const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BIN = path.join(TS_DIR, "dist", "ardia-ts");
@@ -23,6 +24,16 @@ afterEach(() => {
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop() as string;
+    const browseDir = path.join(dir, "Browse");
+    try {
+      for (const entry of fs.readdirSync(browseDir)) {
+        if (!entry.endsWith(".json")) continue;
+        try {
+          const meta = JSON.parse(fs.readFileSync(path.join(browseDir, entry), "utf8")) as { pid?: unknown };
+          killPidIfCommandMatches(meta.pid, /ardia/);
+        } catch {}
+      }
+    } catch {}
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

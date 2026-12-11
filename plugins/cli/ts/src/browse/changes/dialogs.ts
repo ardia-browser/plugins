@@ -1,4 +1,3 @@
-import { headPoints } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { checkCancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
@@ -8,6 +7,7 @@ import type { Json } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
+import { headPoints } from "../../util/codepoints.ts";
 
 export const AUTO_HANDLED = new Set(["alert", "beforeunload"]);
 export const AUTO_GRACE = 0.3;
@@ -85,6 +85,7 @@ export async function refuseIfDialog(page: Page, action: string): Promise<void> 
     if (dialog === null) return;
   }
   noteBlocked();
+  page.state?.reportedDialog?.(page);
   throw new DialogBlocked(dialog, action, false);
 }
 
@@ -138,6 +139,7 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
     else parent.addEventListener("abort", forward, { once: true });
   }
   let latched: Json | null = null;
+  let latchedAt = page.dialogEvents;
   let trip: () => void = () => {};
   const tripped = new Promise<null>((resolve) => {
     trip = () => resolve(null);
@@ -145,6 +147,7 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
   const latch = (dialog: Json | null) => {
     if (latched !== null || dialog === null || dialog === undefined || autoHandled(page.state, dialog["type"])) return;
     latched = { ...dialog };
+    latchedAt = page.dialogEvents;
     child.abort();
     trip();
   };
@@ -155,6 +158,7 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
   if (latched !== null) {
     parent?.removeEventListener("abort", forward);
     noteBlocked();
+    page.state?.reportedDialog?.(page, latchedAt);
     throw new DialogBlocked(latched, action, false);
   }
   const listeners = page.state?.listeners ?? [];
@@ -172,6 +176,7 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
     const finished = ended as Outcome<T> | null;
     if (finished !== null && "error" in finished && finished.error instanceof ConnectionLost) throw finished.error;
     noteBlocked();
+    page.state?.reportedDialog?.(page, latchedAt);
     throw new DialogBlocked(latched as unknown as Json, action, landed);
   } finally {
     clearInterval(poll);
@@ -183,6 +188,7 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
 
 export class ReceiptWatch {
   readonly dialogs: DialogSeen[] = [];
+  private readonly dialogEvents: number[] = [];
   readonly downloads = new Map<string, DownloadSeen>();
   readonly listener: Listener = (eventPage, method, params) => this.onEvent(eventPage, method, params);
   private attached = false;
@@ -200,6 +206,7 @@ export class ReceiptWatch {
     if (method === "Page.javascriptDialogOpening" && eventPage === this.page) {
       const type = String(params["type"] ?? "dialog");
       this.dialogs.push({ type, message: text(params["message"]), handled: autoHandled(this.page.state, type) ? "auto_accepted" : "open" });
+      this.dialogEvents.push(this.page.dialogEvents);
       return;
     }
     if (method === "Page.javascriptDialogClosed" && eventPage === this.page) {
@@ -238,6 +245,10 @@ export class ReceiptWatch {
     if (open !== null && !dialogs.some((seen) => seen.handled === "open")) {
       dialogs.push({ type: String(open["type"] ?? "dialog"), message: text(open["message"]), handled: "open" });
     }
+    const state = this.page.state;
+    for (const events of this.dialogEvents) state?.reportedDialog?.(this.page, events);
+    if (open !== null) state?.reportedDialog?.(this.page);
+    for (const guid of this.downloads.keys()) state?.reportedDownload?.(guid);
     if (dialogs.length > 0) flag("dialog_in_receipt", true);
     if (this.downloads.size > 0) flag("download_in_receipt", true);
     return { dialogs, downloads: [...this.downloads.values()].map((seen) => ({ ...seen })) };

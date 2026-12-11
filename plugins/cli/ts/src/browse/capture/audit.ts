@@ -1,6 +1,4 @@
 import fs from "node:fs";
-import { pyStr } from "../../pylib/plain.ts";
-import { pyStrip } from "../../pylib/str.ts";
 import { navigate } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
@@ -12,6 +10,8 @@ import { AUDIT_RUN } from "../js/index.ts";
 import AXE_PATH from "../../../vendor/axe.min.js" with { type: "file" };
 import type { Page } from "../state/page.ts";
 import { type Json, record } from "../state/records.ts";
+import { plainStr } from "../../util/plain-values.ts";
+import { trimSpace } from "../../util/space.ts";
 
 export const AXE_MISSING = "axe-core isn't bundled with this ardia command; reinstall it (plugins/cli/scripts/build.sh embeds ts/vendor/axe.min.js)";
 
@@ -29,7 +29,7 @@ function nodesWord(count: unknown): string {
 
 export function auditLines(data: Json): string[] {
   const counts = record(data["counts"]);
-  const lines = [`violations: ${pyStr(counts["violations"])}  incomplete: ${pyStr(counts["incomplete"])}  passes: ${pyStr(counts["passes"])}`];
+  const lines = [`violations: ${plainStr(counts["violations"])}  incomplete: ${plainStr(counts["incomplete"])}  passes: ${plainStr(counts["passes"])}`];
   for (const [title, key] of [
     ["Violations", "violations"],
     ["Needs review", "incomplete"],
@@ -38,12 +38,12 @@ export function auditLines(data: Json): string[] {
     if (items.length === 0) continue;
     lines.push(`${title}:`);
     for (const item of items) {
-      lines.push(`  [${pyStr(item["impact"] || "n/a")}] ${pyStr(item["id"])}: ${pyStr(item["help"])} (${pyStr(item["nodeCount"])} ${nodesWord(item["nodeCount"])})`);
-      lines.push(`    ${pyStr(item["helpUrl"])}`);
+      lines.push(`  [${plainStr(item["impact"] || "n/a")}] ${plainStr(item["id"])}: ${plainStr(item["help"])} (${plainStr(item["nodeCount"])} ${nodesWord(item["nodeCount"])})`);
+      lines.push(`    ${plainStr(item["helpUrl"])}`);
       const nodes = Array.isArray(item["nodes"]) ? (item["nodes"] as unknown[]).slice(0, 5).map(record) : [];
       for (const node of nodes) {
         const target = Array.isArray(node["target"]) ? (node["target"] as unknown[]) : [];
-        lines.push(`    - ${target.map((part) => pyStr(part)).join(" > ")}`);
+        lines.push(`    - ${target.map((part) => plainStr(part)).join(" > ")}`);
       }
     }
   }
@@ -64,7 +64,7 @@ export async function cmdA11y(ctx: Ctx, argv: string[]): Promise<Result> {
     const result = await page.send("Runtime.evaluate", { expression: `${axeSource()}\n;true`, contextId: context, returnByValue: true }, { timeout: 60 });
     if (Object.hasOwn(result, "exceptionDetails")) throw new BrowseError("axe-core failed to load in this page");
   }
-  const tags = options["tags"] ? (options["tags"] as string).split(",").map((tag) => pyStrip(tag)) : [];
+  const tags = options["tags"] ? (options["tags"] as string).split(",").map((tag) => trimSpace(tag)) : [];
   const data = record(await page.call(AUDIT_RUN, [(options["selector"] as string | undefined) ?? null, tags], { frame, timeout: 120, read: true }));
   return new Result(data, auditLines(data).join("\n"), true);
 }

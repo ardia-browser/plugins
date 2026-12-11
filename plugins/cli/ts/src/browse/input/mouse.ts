@@ -1,5 +1,3 @@
-import { hypot } from "../../pylib/math.ts";
-import { rng } from "../../pylib/random.ts";
 import { type CdpResult } from "../cdp/browser.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { OutcomeUnknown } from "../daemon-errors.ts";
@@ -7,6 +5,8 @@ import type { Page } from "../state/page.ts";
 import { nativeMouseClick } from "../state/tabtools.ts";
 import { monotonic } from "../state/wait.ts";
 import { bezierPoint, BUTTON_MASK, controlPoints, CubicBezier, MOUSE, minimumJerk, moveDuration, PRESSED_FORCE, roundCoordinate, SCROLL, tremorSigma } from "./human.ts";
+import { hypot } from "../../util/hypot.ts";
+import { rng } from "../../util/mersenne.ts";
 
 export const MOUSE_TIMEOUT = 60;
 

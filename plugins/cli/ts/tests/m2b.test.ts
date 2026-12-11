@@ -3,12 +3,12 @@ import { test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
-import { getCloseMatches } from "../src/pylib/close.ts";
 import type { Value } from "../src/json.ts";
-import { JsonDecodeError, loads } from "../src/pyjson.ts";
-import { search, translate } from "../src/pyregex.ts";
 import { validate } from "../src/schema-check.ts";
-import { shlexSplit as split } from "../src/pylib/shlex.ts";
+import { getCloseMatches } from "../src/util/diff.ts";
+import { JsonDecodeError, loadJson } from "../src/util/json-decode.ts";
+import { searchPattern, translatePattern } from "../src/util/regex.ts";
+import { splitShellWords as split } from "../src/util/shell-words.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const oracle = JSON.parse(fs.readFileSync(path.join(HERE, "fixtures", "m2b-oracle.json"), "utf8"));
@@ -24,7 +24,7 @@ test("pyjson: errors read as CPython's", () => {
     for (const [text, expected] of oracle.json) {
       let got: string | null = null;
       try {
-        loads(text);
+        loadJson(text);
       } catch (error) {
         if (!(error instanceof JsonDecodeError)) throw error;
         got = error.message;
@@ -38,29 +38,29 @@ test("shlex: splits as CPython's posix shlex", () => {
 });
 
 test("pyregex: ASCII classes stay ASCII and dot skips only newline", () => {
-    assert.equal(search("^\\s$", true, " "), false);
-    assert.equal(search("^\\s$", false, " "), true);
-    assert.equal(search("^.$", true, "\r"), true);
-    assert.equal(search("^.$", true, "\n"), false);
-    assert.equal(search("^a{,2}$", true, "aa"), true);
-    assert.equal(search("^[\\s\\S]$", true, "x"), true);
+    assert.equal(searchPattern("^\\s$", true, " "), false);
+    assert.equal(searchPattern("^\\s$", false, " "), true);
+    assert.equal(searchPattern("^.$", true, "\r"), true);
+    assert.equal(searchPattern("^.$", true, "\n"), false);
+    assert.equal(searchPattern("^a{,2}$", true, "aa"), true);
+    assert.equal(searchPattern("^[\\s\\S]$", true, "x"), true);
 });
 
 test("pyregex: Python-only syntax hands back", () => {
-    assert.throws(() => translate("(?P<x>a)", true));
+    assert.throws(() => translatePattern("(?P<x>a)", true));
 });
 
 test("uniqueItems: every manifest the app refuses for a repeated field is refused", () => {
-  const schema = loads(fs.readFileSync(path.join(HERE, "..", "assets", "plugin.schema.json"), "utf8"));
-  const cases = loads(fs.readFileSync(path.join(HERE, "fixtures", "plugins", "rejected-manifests.json"), "utf8")) as Value[];
+  const schema = loadJson(fs.readFileSync(path.join(HERE, "..", "assets", "plugin.schema.json"), "utf8"));
+  const cases = loadJson(fs.readFileSync(path.join(HERE, "fixtures", "plugins", "rejected-manifests.json"), "utf8")) as Value[];
   const twice = cases.find((row) => (row as Map<string, Value>).get("why") === "a password manager naming a field twice") as Map<string, Value>;
   const messages = validate(twice.get("manifest") as Value, schema).map((problem) => problem.message);
   assert.ok(messages.includes("passwordManager.fields has login twice"));
 });
 
 test("uniqueItems: a list naming a value twice is refused once per value, at its second appearance", () => {
-  const schema = loads('{"type": "object", "properties": {"fields": {"type": "array", "uniqueItems": true}}}');
-  const messages = validate(loads('{"fields": ["login", "code", "login", 1, 1.0, "login"]}'), schema).map((problem) => problem.message);
+  const schema = loadJson('{"type": "object", "properties": {"fields": {"type": "array", "uniqueItems": true}}}');
+  const messages = validate(loadJson('{"fields": ["login", "code", "login", 1, 1.0, "login"]}'), schema).map((problem) => problem.message);
   assert.deepEqual(messages, ["fields has login twice", "fields has 1.0 twice"]);
-  assert.deepEqual(validate(loads('{"fields": ["login", "code"]}'), schema), []);
+  assert.deepEqual(validate(loadJson('{"fields": ["login", "code"]}'), schema), []);
 });

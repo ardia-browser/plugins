@@ -1,8 +1,8 @@
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { inert, toStderr } from "../printable.ts";
-import { rstrip } from "../py.ts";
-import { strerrorOr } from "../pyerr.ts";
+import { trimSpaceEnd } from "../util/space.ts";
+import { strerrorOr } from "../util/os-errors.ts";
 
 export const LOG_LIMIT = 5 * 1024 * 1024;
 
@@ -48,7 +48,7 @@ export class Log implements LogSink {
   }
 
   write(text: string): void {
-    const line = `${stamp()} ${rstrip(text)}\n`;
+    const line = `${stamp()} ${trimSpaceEnd(text)}\n`;
     if (this.path === null) {
       if (this.stream !== null) this.stream(line);
       else toStderr(inert(stderrText(line)));

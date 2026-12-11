@@ -4,7 +4,6 @@ import { closeSync, openSync, readSync, realpathSync, writeSync } from "node:fs"
 import { isatty } from "node:tty";
 import { dumps, type Value } from "../json.ts";
 import { MAX_NOTE, parseArgs as parseNotes, refuseApproval } from "../notes.ts";
-import { pyStr } from "../pylib/plain.ts";
 import { parse } from "./commands/parse.ts";
 import { Usage } from "./daemon-errors.ts";
 import { Result } from "./daemon/render.ts";
@@ -12,6 +11,7 @@ import { browseDir, checkName, closeFd, listNames, lockHeld, readPrivateJson } f
 import { ALIASES as READ_ALIASES, flags as readFlags, MAX_STDIN, readsStdin, runsLocally as readRunsLocally, singleFetch } from "./read/args.ts";
 import { worktreeRoot } from "./session.ts";
 import { untrustedText } from "./untrusted.ts";
+import { plainStr } from "../util/plain-values.ts";
 
 export const LOCAL_AUTH = ["save", "list", "show", "delete", "totp"];
 export const LOCAL_FLOW = ["list", "show", "rm", "remove", "delete", "heal"];
@@ -283,7 +283,7 @@ async function auth(root: string, args: string[]): Promise<Result> {
   if (action === "show") {
     if (args.length < 2) throw new Usage("Usage: ardia browse auth show <name>");
     const meta = publicMeta(loadMeta(root, args[1] as string));
-    return new Result({ profile: meta }, Object.entries(meta).filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => `${key}: ${pyStr(value)}`).join("\n"));
+    return new Result({ profile: meta }, Object.entries(meta).filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => `${key}: ${plainStr(value)}`).join("\n"));
   }
   if (action === "delete") {
     if (args.length < 2) throw new Usage("Usage: ardia browse auth delete <name>");
@@ -319,7 +319,7 @@ async function plugin(root: string, args: string[]): Promise<Result> {
   if (action === "run") {
     const [parsed, positional] = parse(args.slice(1), { "--payload": "value" });
     if (positional.length < 2) throw new Usage("Usage: ardia browse plugin run <name> <type> [--payload json]");
-    const payload = parsed["payload"] ? (await import("../pyjson.ts")).loads(parsed["payload"] as string) : new Map();
+    const payload = parsed["payload"] ? (await import("../util/json-decode.ts")).loadJson(parsed["payload"] as string) : new Map();
     const shown = pluginRunResult(await runPlugin(root, positional[0] as string, positional[1] as string, payload));
     return new Result(shown.data, shown.text);
   }

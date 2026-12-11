@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { libcLoaded, processBasicInfo } from "../../libc.ts";
-import { formatG } from "../../pylib/format.ts";
 import { Browser, EVENTS } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { envelopeGone } from "../cdp/raw.ts";
@@ -18,8 +17,30 @@ import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
 import { isBareRef, parseRef, Refs } from "./refs.ts";
 import { MAX_SESSION_TABS, Registry, type SessionTab } from "./registry.ts";
+import { fullyUnquoted, maskedUrl } from "../changes/urls.ts";
+import { capText, dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_STORE_TITLE, SIGNAL_STORE_URL, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
+import { formatG } from "../../util/numbers.ts";
+
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u;
+
+export function shownTitle(title: string, address: string): string {
+  if (!title) return "";
+  const bare = address.replace(SCHEME, "");
+  const forms = [address, bare, fullyUnquoted(address), fullyUnquoted(bare)];
+  if (/[./:]/u.test(title) && forms.some((form) => form.startsWith(title))) return "";
+  if (SCHEME.test(title)) {
+    try {
+      return maskedUrl(title);
+    } catch {
+      return title.split(/[?#;]/u, 1)[0] ?? "";
+    }
+  }
+  return title;
+}
+
+export const DOWNLOAD_BEHAVIOR_WAIT = 30;
 
 export { parseRef, type Ref } from "./refs.ts";
 
@@ -210,6 +231,8 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly onTabCreated = new Set<(targetId: string) => void>();
   readonly opened = new Set<string>();
   readonly created = new Set<string>();
+  readonly signals = new Signals();
+  private readonly downloadHolds: { folder: string | null }[] = [];
 
   noteTabCreated(targetId: string): void {
     for (const listener of [...this.onTabCreated]) listener(targetId);
@@ -689,6 +712,7 @@ export class State extends Refs implements temptabs.TempTabState {
     }
     if (method === "Target.targetCreated" || method === "Target.targetInfoChanged") {
       const info = record(params["targetInfo"]);
+      this.notePopup(method, info);
       if (isPageInfo(info)) {
         const id = String(info["targetId"]);
         const known = this.targetInfos.has(id);
@@ -699,17 +723,212 @@ export class State extends Refs implements temptabs.TempTabState {
         if (method === "Target.targetInfoChanged" && known && !live && typeof url === "string" && url && url !== before) this.noteNavigated(id, url);
       }
     } else if (method === "Target.targetDestroyed") {
+      this.noteClosedTab(String(params["targetId"]));
       this.forgetTarget(String(params["targetId"]));
     } else if (method === "Target.detachedFromTarget") {
       const session = String(params["sessionId"]);
       const owner = this.sessions.get(session);
       if (owner !== undefined) owner.endSession(session);
       else rememberEnded(this.endedSessions, session);
+    } else if (method === "Browser.downloadWillBegin" || method === "Browser.downloadProgress") {
+      this.noteDownload(null, method, params);
     }
     for (const listener of [...this.listeners]) listener(null, method, params, null);
   }
 
+  downloadBehavior(): Json {
+    const saving = this.downloadHolds.findLast((hold) => hold.folder !== null);
+    if (saving !== undefined) return { behavior: "allowAndName", downloadPath: saving.folder, eventsEnabled: true };
+    return this.downloadHolds.length > 0 ? { behavior: "default", eventsEnabled: true } : { behavior: "default" };
+  }
+
+  async holdDownloads(folder: string | null, timeout: number | null = DOWNLOAD_BEHAVIOR_WAIT): Promise<(cleanup?: number | null) => Promise<void>> {
+    const browser = this.browser;
+    if (browser === null) throw new BrowseError("not connected");
+    const hold = { folder };
+    this.downloadHolds.push(hold);
+    const drop = () => {
+      const at = this.downloadHolds.indexOf(hold);
+      if (at < 0) return false;
+      this.downloadHolds.splice(at, 1);
+      return true;
+    };
+    try {
+      await browser.send("Browser.setDownloadBehavior", this.downloadBehavior(), { timeout });
+    } catch (error) {
+      drop();
+      throw error;
+    }
+    return async (cleanup = DOWNLOAD_BEHAVIOR_WAIT) => {
+      if (!drop()) return;
+      const current = this.browser;
+      if (current === null) return;
+      try {
+        await shield(() => current.send("Browser.setDownloadBehavior", this.downloadBehavior(), { timeout: cleanup, signal: null }));
+      } catch (error) {
+        if (!(error instanceof BrowseError)) throw error;
+      }
+    };
+  }
+
+  ownsTarget(targetId: string): boolean {
+    return this.opened.has(targetId) || this.current === targetId || this.attached === targetId;
+  }
+
+  closingTarget(targetId: string): void {
+    this.signals.selfClosing(targetId);
+  }
+
+  notClosing(targetId: string): void {
+    this.signals.notClosing(targetId);
+  }
+
+  async sendClose<T>(targetId: string, send: () => Promise<T>): Promise<T> {
+    this.signals.selfClosing(targetId);
+    let result: T;
+    try {
+      result = await send();
+    } catch (error) {
+      if (!(error instanceof Cancelled)) this.signals.notClosing(targetId);
+      throw error;
+    }
+    if (record(result as Json)["success"] === false) this.signals.notClosing(targetId);
+    return result;
+  }
+
+  get replyShowsOwnReports(): boolean {
+    return this.topCommand !== "script" && this.scriptsRunning === 0;
+  }
+
+  reportedDialog(page: Pick<Page, "targetId" | "dialogEvents">, dialogEvents = page.dialogEvents): void {
+    if (this.replyShowsOwnReports) this.signals.reported(dialogSignalKey(page.targetId, dialogEvents));
+  }
+
+  reportedDownload(guid: unknown): void {
+    if (this.replyShowsOwnReports && typeof guid === "string" && guid) this.signals.reported(downloadSignalKey(guid));
+  }
+
+  notePopup(method: string, info: Json): void {
+    const targetId = info["targetId"];
+    if (typeof targetId !== "string" || !targetId || info["type"] !== "page") return;
+    const key = `popup\u0000${targetId}`;
+    const url = typeof info["url"] === "string" ? info["url"] : "";
+    const title = typeof info["title"] === "string" ? info["title"] : "";
+    if (method === "Target.targetInfoChanged") {
+      const known = this.signals.find(key);
+      if (known !== undefined) {
+        if (url) known.url = url;
+        if (title) known.title = title;
+      }
+      return;
+    }
+    const opener = info["openerId"];
+    if (typeof opener !== "string" || !opener || this.created.has(targetId) || this.openingTabs.has(targetId)) return;
+    this.signals.note({ kind: "popup", key, target: targetId, source: opener, url, title, quiet: !this.ownsTarget(opener) });
+  }
+
+  noteClosedTab(targetId: string): void {
+    if (!targetId || this.signals.closedBySelf(targetId) || this.reservedCloses.has(targetId) || this.mustClose.has(targetId)) return;
+    if (!this.ownsTarget(targetId)) return;
+    const info = this.targetInfos.get(targetId);
+    this.signals.note({
+      kind: "tab_closed",
+      key: `closed\u0000${targetId}`,
+      target: targetId,
+      source: targetId,
+      url: String(info?.["url"] ?? this.pages.get(targetId)?.url ?? ""),
+      title: String(info?.["title"] ?? ""),
+      app: this.appTabs.get(targetId) ?? null,
+      tab: this.tabIds.get(targetId) ?? null,
+    });
+  }
+
+  private downloadSource(page: Page | null, params: Json): string | null {
+    if (page !== null) return page.targetId;
+    const frame = params["frameId"];
+    if (typeof frame !== "string" || !frame) return null;
+    for (const candidate of this.pages.values()) if (candidate.frames.has(frame) || candidate.mainFrame === frame) return candidate.targetId;
+    return null;
+  }
+
+  noteDownload(page: Page | null, method: string, params: Json): void {
+    const guid = params["guid"];
+    if (typeof guid !== "string" || !guid) return;
+    const key = downloadSignalKey(guid);
+    if (method.endsWith("downloadWillBegin")) {
+      const source = this.downloadSource(page, params);
+      if (source === null) return;
+      this.signals.note({ kind: "download", key, target: guid, source, url: String(params["url"] ?? ""), name: String(params["suggestedFilename"] || "download"), state: "inProgress" });
+      return;
+    }
+    const state = params["state"];
+    if (state !== "completed" && state !== "canceled") return;
+    const known = this.signals.find(key);
+    if (known === undefined || known.state === state) return;
+    this.signals.note({ kind: "download", key, target: guid, state });
+  }
+
+  noteDialog(page: Page, params: Json): void {
+    const type = String(params["type"] ?? "dialog");
+    this.signals.note({
+      kind: "dialog",
+      key: dialogSignalKey(page.targetId, page.dialogEvents),
+      target: page.targetId,
+      source: page.targetId,
+      url: String(params["url"] ?? page.url ?? ""),
+      dialogType: type,
+      message: String(params["message"] ?? ""),
+      defaultPrompt: String(params["defaultPrompt"] ?? ""),
+      auto: this.autoDialog && (type === "alert" || type === "beforeunload"),
+      tab: this.tabIds.get(page.targetId) ?? null,
+    });
+  }
+
+  signalLine(signal: Signal): string | null {
+    const address = capText(String((signal.kind === "popup" ? this.targetInfos.get(signal.target)?.["url"] || signal.url : signal.url) ?? ""), SIGNAL_STORE_URL);
+    const url = address ? oneLine(maskedUrl(address), SIGNAL_URL) : "";
+    if (signal.kind === "popup") {
+      const live = this.targetInfos.has(signal.target);
+      const named = capText(String(this.targetInfos.get(signal.target)?.["title"] || signal.title || ""), SIGNAL_STORE_TITLE);
+      const title = oneLine(shownTitle(named, address), SIGNAL_TITLE);
+      const shown = [title, url].filter((part) => part && part !== "about:blank").join(" | ");
+      if (!live) return `popup opened and closed again${shown ? ` (${shown})` : ""}`;
+      if (this.created.has(signal.target)) return null;
+      return `popup opened: tab ${this.tabId(signal.target)}${shown ? ` (${shown})` : ""}`;
+    }
+    if (signal.kind === "download") {
+      const verb = signal.state === "completed" ? "completed" : signal.state === "canceled" ? "canceled" : "started";
+      return `download ${verb}: ${oneLine(signal.name, SIGNAL_NAME)}`;
+    }
+    if (signal.kind === "dialog") {
+      const message = oneLine(signal.message, SIGNAL_MESSAGE);
+      const where = signal.tab ? ` in tab ${signal.tab}` : "";
+      const auto = signal.auto ? " (accepted automatically)" : "";
+      return `dialog opened${where}: ${signal.dialogType}${message ? ` "${message}"` : ""}${auto}`;
+    }
+    if (signal.app !== null && [...this.appTabs].some(([target, app]) => app === signal.app && target !== signal.target && this.targetInfos.has(target))) return null;
+    const id = signal.tab ?? "";
+    return `tab closed: ${id || "a tab of this session"}${url ? ` (${url})` : ""}`;
+  }
+
+  drainSignals(): { lines: string[]; openDialog: boolean } {
+    if (this.signals.size === 0) return { lines: [], openDialog: false };
+    const { signals, dropped } = this.signals.drain();
+    const lines: string[] = [];
+    let openDialog = false;
+    for (const signal of signals) {
+      const line = this.signalLine(signal);
+      if (line === null) continue;
+      if (signal.kind === "dialog" && !signal.auto && this.pages.get(signal.target)?.dialog) openDialog = true;
+      lines.push(line);
+    }
+    if (dropped > 0 && lines.length > 0) lines.unshift(`… ${dropped} earlier event${dropped === 1 ? "" : "s"} not shown`);
+    return { lines, openDialog };
+  }
+
   onPageEvent(page: Page, method: string, params: Json, session: string | null = null): void {
+    if (method === "Page.javascriptDialogOpening") this.noteDialog(page, params);
+    else if (method === "Page.downloadWillBegin" || method === "Page.downloadProgress") this.noteDownload(page, method, params);
     for (const listener of [...this.listeners]) listener(page, method, params, session);
   }
 

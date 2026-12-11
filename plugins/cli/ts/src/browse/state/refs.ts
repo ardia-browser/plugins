@@ -244,6 +244,12 @@ export abstract class Refs {
     return `f${ordinal}`;
   }
 
+  knownFramePrefix(page: Page, frame: string): string | null {
+    if (!frame || frame === page.mainFrame) return null;
+    const ordinal = this.frameOrdinals.get(JSON.stringify([this.instance, page.targetId, frame]));
+    return ordinal === undefined ? null : `f${ordinal}`;
+  }
+
   refForNode(page: Page, frame: string, backend: number): string {
     const key: RefKey = [this.instance, page.targetId, frame, page.loader(frame) || "", backend];
     const text = JSON.stringify(key);

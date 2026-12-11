@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { dumps, Float, type JsonObject, type Value } from "../../json.ts";
-import { strOf, truthy } from "../../py.ts";
-import { groupThousands } from "../../pylib/format.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { closeFd, entryInfo, listNames, lockWithin, lockHeld, openPrivateFile, PathError, readPrivateJson, unlinkQuietly, writePrivateJson } from "../paths.ts";
 import { tokenHex, wallSeconds } from "../tokens.ts";
+import { strOf } from "../../util/repr.ts";
+import { truthy } from "../../util/values.ts";
+import { groupThousands } from "../../util/numbers.ts";
 
 export const LOCK = "tabs.lock";
 export const STALE_FILE_SECONDS = 3 * 24 * 3600;

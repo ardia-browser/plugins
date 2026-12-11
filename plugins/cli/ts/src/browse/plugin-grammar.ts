@@ -1,5 +1,5 @@
 import { hasHelpFlag } from "./args.ts";
-import { ALIASES } from "./tables.ts";
+import { canonical, own } from "./engine/command.ts";
 
 export type Kind = "bool" | "value" | "multi";
 export type Grammar = { flags: Readonly<Record<string, Kind>>; aliases: Readonly<Record<string, string>> };
@@ -100,7 +100,7 @@ function positionalRefusal(name: string, positionals: readonly string[]): string
   return undefined;
 }
 
-const HELP_WORDS = ["help", "--help", "-h"];
+const HELP_WORDS = ["help", "--help", "-h", "--help-all"];
 const VERSION_WORDS = ["--version", "-V"];
 
 function answeredByTheClient(rest: readonly string[]): boolean {
@@ -113,7 +113,7 @@ const OPEN_EXTRA_FLAGS: Readonly<Record<string, Kind>> = { "--here": "bool", "--
 export function pluginVerdict(rest: readonly string[]): Verdict {
   if (answeredByTheClient(rest)) return { allowed: true };
   const command = rest[0] ?? "";
-  const name = ALIASES[command] ?? command;
+  const name = canonical(command);
   const argv = rest.slice(1);
   if (name === "batch") return { allowed: false, why: `\`${command}\``, nested: true };
   if (name === "open") {
@@ -122,8 +122,8 @@ export function pluginVerdict(rest: readonly string[]): Verdict {
     if ("options" in parsed && parsed.options.get("read") === true) return { allowed: false, why: `\`${command} --read\``, nested: true };
     if ("options" in parsed && parsed.options.get("with_snapshot") === true) return { allowed: false, why: `\`${command} --with-snapshot\``, nested: true };
   }
-  const allowed = PLUGIN_FLAGS[name];
-  const grammar = DAEMON_GRAMMAR[name];
+  const allowed = own(PLUGIN_FLAGS, name);
+  const grammar = own(DAEMON_GRAMMAR, name);
   if (allowed === undefined || grammar === undefined) return { allowed: false, why: `\`${command}\``, nested: false };
   const parsed = daemonParse(argv, grammar);
   if ("usage" in parsed) return { allowed: false, why: `\`${command}\` with arguments the plugin guard can't read (${parsed.usage})`, nested: false };

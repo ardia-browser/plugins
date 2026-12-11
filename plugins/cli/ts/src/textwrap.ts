@@ -1,5 +1,5 @@
-import { charCount, isSpace, strip } from "./py.ts";
-import { codePoints, joinCodePoints } from "./pystr.ts";
+import { codePointCount, codePoints, joinCodePoints } from "./util/codepoints.ts";
+import { trimSpace } from "./util/space.ts";
 
 const WS = "[\\t\\n\\x0b\\x0c\\r ]";
 const NO_WS = "[^\\t\\n\\x0b\\x0c\\r ]";
@@ -16,7 +16,7 @@ function chunksOf(text: string): string[] {
 }
 
 function blank(chunk: string): boolean {
-  return strip(chunk, isSpace) === "";
+  return trimSpace(chunk) === "";
 }
 
 function handleLongWord(reversed: string[], line: string[], used: number, width: number): void {
@@ -41,15 +41,15 @@ export function wrap(text: string, width: number, initialIndent = "", subsequent
     const line: string[] = [];
     let used = 0;
     const indent = lines.length > 0 ? subsequentIndent : initialIndent;
-    const room = width - charCount(indent);
+    const room = width - codePointCount(indent);
     if (lines.length > 0 && blank(reversed[reversed.length - 1] as string)) reversed.pop();
     while (reversed.length > 0) {
-      const size = charCount(reversed[reversed.length - 1] as string);
+      const size = codePointCount(reversed[reversed.length - 1] as string);
       if (used + size > room) break;
       line.push(reversed.pop() as string);
       used += size;
     }
-    if (reversed.length > 0 && charCount(reversed[reversed.length - 1] as string) > room) {
+    if (reversed.length > 0 && codePointCount(reversed[reversed.length - 1] as string) > room) {
       handleLongWord(reversed, line, used, room);
     }
     if (line.length > 0 && blank(line[line.length - 1] as string)) line.pop();

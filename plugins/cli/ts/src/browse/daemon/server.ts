@@ -9,8 +9,6 @@ import { allowedFlags, commandName } from "../args.ts";
 import { cleanMetrics, outputChars } from "../answer.ts";
 import { AUTO_LOCK, AUTO_REGISTRY, EVICT_TOKEN, readRegistry, reservationHolds, withRegistry, writeRegistry } from "../session.ts";
 import { codeOf, uid } from "../../paths.ts";
-import { formatG, roundHalfEven } from "../../pylib/format.ts";
-import { PyException } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, Unreachable } from "../daemon-errors.ts";
 import { type Endpoint, EndpointError, resolve, resolveInstance } from "../endpoint.ts";
@@ -28,12 +26,14 @@ import { bindCommandLock } from "../capture/store.ts";
 import { closeCaptures } from "../capture/close.ts";
 import { type Caller, parseCaller } from "./announce.ts";
 import { log } from "./log.ts";
-import { canonical } from "./names.ts";
+import { canonical } from "../engine/command.ts";
+import { type Ran, runCommand, settledError } from "../engine/step.ts";
 import { type Answer, encodeAnswer, joinedBatch, MAX_REQUEST, MAX_RESPONSE, type Options, pyValue, render, replyBytes, replyFloorBytes, Result, timedOut } from "./render.ts";
 import { redact } from "../../redact.ts";
+import { steeringNotice } from "./steering.ts";
 import { stripLoneSurrogates } from "../untrusted.ts";
 import { parseText } from "../../json.ts";
-import { dispatch, hooks } from "../commands/index.ts";
+import { hooks } from "../commands/index.ts";
 import { Ctx } from "../commands/ctx.ts";
 import { resetSpares, scheduleWarmSpare, stopSpares } from "../script/host.ts";
 import { State } from "../state/state.ts";
@@ -41,6 +41,9 @@ import { appCall, appTabMap, resetControlPool } from "../state/apptabs.ts";
 import { heldAppTabs, recentlyUsed, shouldScan, TabHolds } from "./holds.ts";
 import { Call, finishThin, reportException } from "../../telemetry.ts";
 import { buildStamp, cliVersion, isDevBuild } from "../../version.ts";
+import { formatG, roundHalfEven } from "../../util/numbers.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { monotonic } from "../state/wait.ts";
 
 let commandsReady: Promise<void> | null = null;
 function ensureCommands(): Promise<void> {
@@ -65,19 +68,8 @@ export const EXIT_GRACE = 3.0;
 export const READ_TIMEOUT = 30.0;
 export const SHUTDOWN_EXIT = 1;
 
-export function settledError(error: BrowseError, browser: { readonly alive: boolean; readonly closedByUs: boolean } | null): { error: BrowseError; lost: boolean } {
-  if (error instanceof ConnectionLost) return { error, lost: true };
-  if (browser === null || browser.alive || browser.closedByUs) return { error, lost: false };
-  if (error.cause instanceof ConnectionLost) return { error, lost: true };
-  return { error: new ConnectionLost(), lost: true };
-}
-
 type Request = Record<string, unknown>;
 type Running = { name: string; since: number };
-
-function monotonic(): number {
-  return performance.now() / 1000;
-}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -1130,7 +1122,8 @@ export class Daemon {
       if (hooks.afterCommand) await hooks.afterCommand(this.state);
       const notice = this.state.notice;
       this.state.notice = null;
-      answer = [answer[0], answer[1], (notice ? `${redact(notice)}\n` : "") + answer[2], ...(answer[3] ? [answer[3]] : [])] as Answer;
+      const steering = steeringNotice(this.state, options);
+      answer = [answer[0], answer[1], (notice ? `${redact(notice)}\n` : "") + answer[2] + steering, ...(answer[3] ? [answer[3]] : [])] as Answer;
       const batchClose = hooks.closeAfterBatch ? hooks.closeAfterBatch(this.state) : false;
       closeAfter = (this.closeAfterBatch || batchClose) && name === "batch" && answer[0] === 0;
       this.closeAfterBatch = false;
@@ -1199,30 +1192,26 @@ export class Daemon {
   }
 
   async answer(ctx: Ctx, name: string, argv: string[], options: Options): Promise<Answer> {
-    let result: Result;
+    let ran: Ran;
     try {
-      result = await this.dispatch(ctx, name, argv);
+      ran = await runCommand(ctx, name, argv, ensureCommands);
     } catch (thrown) {
       if (thrown instanceof Cancelled) throw thrown;
-      if (thrown instanceof BrowseError) {
-        const { error, lost } = settledError(thrown, this.state.browser);
-        if (lost) this.state.lost = true;
-        if (error instanceof Unreachable && this.state.instance === null) this.state.restarted = true;
-        return render(options, null, error, name);
-      }
       log.exception(`command ${name} crashed`, thrown);
       reportException(thrown, "browse_daemon", { dataRoot: this.config.dataRoot, testEndpoint: Boolean(this.config.ws || this.config.port) });
-      const type = thrown instanceof PyException ? thrown.type : thrown instanceof Error ? thrown.name : "Error";
+      const type = thrown instanceof TypedError ? thrown.type : thrown instanceof Error ? thrown.name : "Error";
       const said = thrown instanceof Error ? thrown.message : String(thrown);
       return render(options, null, new BrowseError(`${name} failed: ${type}: ${said}`), name);
     }
-    if (result.lost !== null) this.state.lost = true;
-    return render(options, result, null, name);
-  }
-
-  async dispatch(ctx: Ctx, name: string, argv: string[]): Promise<Result> {
-    await ensureCommands();
-    return dispatch(ctx, name, argv);
+    const [result, failure] = ran;
+    if (failure === null) {
+      if (result.lost !== null) this.state.lost = true;
+      return render(options, result, null, name);
+    }
+    const { error, lost } = settledError(failure, this.state.browser);
+    if (lost) this.state.lost = true;
+    if (error instanceof Unreachable && this.state.instance === null) this.state.restarted = true;
+    return render(options, null, error, name);
   }
 
   private async lockForClose(): Promise<boolean> {
@@ -1320,7 +1309,7 @@ export class Daemon {
         }
         const app = state.appTabs.get(targetId);
         try {
-          await state.browser?.send("Target.closeTarget", { targetId });
+          await state.sendClose(targetId, async () => state.browser?.send("Target.closeTarget", { targetId }));
           tally.closed += 1;
           state.dropRecorded(app);
         } finally {

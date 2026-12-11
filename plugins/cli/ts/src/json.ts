@@ -1,5 +1,5 @@
 import { decodeJsonBytes, strictJsonText } from "./json-bytes.ts";
-import { codePoints, isHigh, SPLIT_TEXT, splitsAfterHigh } from "./pystr.ts";
+import { codePoints, isHigh, SPLIT_TEXT, splitsAfterHigh } from "./util/codepoints.ts";
 
 export class Float {
   constructor(readonly value: number) {}

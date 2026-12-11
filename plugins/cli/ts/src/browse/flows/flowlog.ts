@@ -1,6 +1,4 @@
 import { type Value } from "../../json.ts";
-import { codePoints } from "../../pystr.ts";
-import { hostnameOf, urlsplit } from "../../pylib/urllib.ts";
 import { redact } from "../../redact.ts";
 import { pyLoads } from "../cdp/params.ts";
 import { Cancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
@@ -13,6 +11,9 @@ import { FLOWLOG_FIELD } from "../js/index.ts";
 import type { Page } from "../state/page.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
+import { own } from "../engine/command.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
 export const SECRET_LIMIT = 200;
@@ -339,7 +340,7 @@ async function describe(state: State, page: Page | null, name: string, argv: str
   let options: Record<string, unknown>;
   let args: string[];
   try {
-    [options, args] = parse(name === "fill" ? leadingSelector(argv) : argv, COMMAND_FLAGS[name] ?? NO_HUMANIZE, name === "click" ? SELECTOR_ALIAS : {});
+    [options, args] = parse(name === "fill" ? leadingSelector(argv) : argv, own(COMMAND_FLAGS, name) ?? NO_HUMANIZE, name === "click" ? SELECTOR_ALIAS : {});
     if (name === "click") args = withSelector(options, args, 0, 0);
   } catch (error) {
     if (!(error instanceof Usage)) throw error;

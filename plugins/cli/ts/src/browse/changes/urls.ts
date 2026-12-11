@@ -1,7 +1,8 @@
-import { headPoints, PyException, pyLen } from "../../pylib/str.ts";
-import { decimalValue, isWordCode } from "../../pylib/unicode.ts";
-import { hostnameOf, parseQsl, portOf, type SplitResult, unquote, urlsplit } from "../../pylib/urllib.ts";
 import { redact } from "../../redact.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { decimalValue, isWordCode } from "../../util/unicode.ts";
+import { hostnameOf, parseQsl, portOf, type SplitResult, unquote, urlsplit } from "../../util/url.ts";
 
 export const MAX_PATH = 200;
 const SAFE_KEY = /^[A-Za-z0-9_.[\]-]{1,40}$/;
@@ -11,7 +12,7 @@ function splitOrNull(url: string): SplitResult | null {
   try {
     return urlsplit(url);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return null;
+    if (error instanceof TypedError && error.type === "ValueError") return null;
     throw error;
   }
 }
@@ -20,7 +21,7 @@ function portOrError(netloc: string): number | null | undefined {
   try {
     return portOf(netloc);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return undefined;
+    if (error instanceof TypedError && error.type === "ValueError") return undefined;
     throw error;
   }
 }
@@ -32,7 +33,7 @@ function hasDigit(text: string): boolean {
 
 export function secretLike(segment: string): boolean {
   if (segment.includes(":") || segment.toLowerCase().includes("%3a")) return true;
-  return pyLen(segment) >= 20 && hasDigit(segment) && /[A-Za-z]/.test(segment);
+  return codePointCount(segment) >= 20 && hasDigit(segment) && /[A-Za-z]/.test(segment);
 }
 
 export function cleanUrl(input: string): string {
@@ -47,17 +48,38 @@ export function cleanUrl(input: string): string {
   if (host.includes(":")) host = `[${host}]`;
   const netloc = host + (port !== null ? `:${port}` : "");
   let path = (parts.path || "/").split("/").map((segment) => (secretLike(segment) ? "…" : segment)).join("/");
-  if (pyLen(path) > MAX_PATH) path = `${headPoints(path, MAX_PATH)}…`;
+  if (codePointCount(path) > MAX_PATH) path = `${headPoints(path, MAX_PATH)}…`;
   const keys = parseQsl(parts.query, true).map(([name, value]) => (SAFE_KEY.test(name) ? name : "…") + (value ? "=…" : ""));
   return `${scheme}://${netloc}${path}` + (keys.length ? `?${keys.join("&")}` : "");
 }
 
+export const UNQUOTE_ROUNDS = 3;
+
+export function fullyUnquoted(text: string): string {
+  let out = text;
+  for (let round = 0; round < UNQUOTE_ROUNDS && out.includes("%"); round += 1) {
+    const next = unquote(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function hidesSensitiveAssignment(text: string): boolean {
+  return fullyUnquoted(text)
+    .split(/[&;?#]/u)
+    .some((pair) => {
+      const at = pair.indexOf("=");
+      return at >= 0 && pair.slice(at + 1) !== "" && SENSITIVE_KEY.test(pair.slice(0, at));
+    });
+}
+
 export function maskedPair(part: string): string {
   const at = part.indexOf("=");
-  if (at < 0) return part;
+  if (at < 0) return hidesSensitiveAssignment(part) ? "…" : part;
   const name = part.slice(0, at);
   const value = part.slice(at + 1);
-  if (value && SENSITIVE_KEY.test(unquote(name))) return `${name}=…`;
+  if (value && (SENSITIVE_KEY.test(fullyUnquoted(name)) || hidesSensitiveAssignment(value))) return `${name}=…`;
   return part;
 }
 
@@ -70,9 +92,10 @@ export function maskedUrl(input: string): string {
   if (netloc.includes(":")) netloc = `[${netloc}]`;
   const port = portOf(parts.netloc);
   if (port !== null) netloc += `:${port}`;
+  const path = parts.path.split("/").map((segment) => segment.split(";").map((part, at) => (at === 0 ? part : maskedPair(part))).join(";")).join("/");
   const query = parts.query.split("&").filter((part) => part).map(maskedPair).join("&");
-  const fragment = parts.fragment.includes("=") ? "…" : parts.fragment;
-  return `${parts.scheme}://${netloc}${parts.path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
+  const fragment = fullyUnquoted(parts.fragment).includes("=") ? "…" : parts.fragment;
+  return `${parts.scheme}://${netloc}${path}` + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
 }
 
 export function stripInlineRefs(text: string): string {
