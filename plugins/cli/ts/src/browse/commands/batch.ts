@@ -919,7 +919,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
         const entry = prepared[cursor]!;
         cursor += 1;
         try {
-          const { result, error, command, heals } = await runHealed(ctx, entry.command, batchHeals(entry.lineOptions, healNav ? serializedNavSuccessor : undefined));
+          const { result, error, heals } = await runHealed(ctx, entry.command, batchHeals(entry.lineOptions, healNav ? serializedNavSuccessor : undefined));
           if (result?.pageContent || error !== null) fromPage = true;
           const outcome = stepOutcome(ctx.state, entry.item, { result, error, heals });
           let wrote = false;

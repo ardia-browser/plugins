@@ -1210,7 +1210,7 @@ can be the last line: it ends the session once every other line ran and succeede
 session stays); anywhere else the error points at `tab close`. For a loop the page has to run itself, `eval`
 takes JavaScript (`eval --stdin` from a heredoc) and runs it in the page's main world.
 
-A read-only line (any command outside `MUTATING` in `ts/src/browse/daemon/names.ts` and `SIDE_EFFECTS` in
+A read-only line (any command outside `MUTATING` in `ts/src/browse/tables.ts` and `SIDE_EFFECTS` in
 `ts/src/browse/act/retry.ts`: `get`, `is`, `read`, `screenshot`, `wait`, …) whose ref went stale because an earlier line
 redrew the page runs again on the new element when the stale-ref check can follow it, and its answer starts with `↻ @e14→@e352` (`--json`: `healed`); a line follows up to four such
 redraws. It follows only when the old ref was the only one with its role and name in its snapshot and the new one is
@@ -3457,7 +3457,7 @@ Its page core (slice D3: `browse/state/page.ts`, `state.ts`, `refs.ts`, `apptabs
 - A ref resolves only to the backend node it was issued for. Python follows a ref whose page reloaded the same address,
   or whose element was redrawn, to the one node with the same role and name; TypeScript fails single CLI commands as a stale ref, with
   the same `stale_ref` code, exit status and wording (naming the likely successor's ref), so a standalone command never acts on a
-  node it wasn't given. `batch` and `script` retry read-only commands automatically when a redrawn ref has a unique same-scope successor (`↻ @old→@new`, setting `followed_redrawn_ref` in scripts and `batch_ref_healed` in batches); an action fails as a stale ref naming that successor instead of being replayed on it.
+  node it wasn't given. `batch` and `script` run each step through one session engine (`ts/src/browse/engine/step.ts`: `runStep` dispatches one step, `runHealed` heals it), so both retry a read-only command automatically when a redrawn ref has a unique same-scope successor (`↻ @old→@new`, setting `followed_redrawn_ref` in scripts and `batch_ref_healed` in batches), never replay a successor that names the stale ref itself, and retry a read-only command once after `tab_detached` or `document_changed` (`read_retry_after_detach`); an action fails as a stale ref naming that successor instead of being replayed on it. Every surface (the CLI client, `stdio`, MCP, `batch`, `script` and the daemon) resolves a command word and looks it up in a command table with `canonical()`/`own()` from `ts/src/browse/engine/command.ts`, so a word like `toString` is an unknown command everywhere instead of an `Object.prototype` member.
 - A page call is bound to the document and frame its isolated world was made for. Each world gets a handle (one more
   `Runtime.evaluate` of `globalThis`, kept as its remote object id), and every call is `Runtime.callFunctionOn` on that
   handle rather than on a numeric execution context id, which Chromium can reuse in another process. Right after the
