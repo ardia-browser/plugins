@@ -19,7 +19,7 @@ import { type Json, record } from "./records.ts";
 import { isBareRef, parseRef, Refs } from "./refs.ts";
 import { MAX_SESSION_TABS, Registry, type SessionTab } from "./registry.ts";
 import { fullyUnquoted, maskedUrl } from "../changes/urls.ts";
-import { dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
+import { capText, dialogSignalKey, downloadSignalKey, oneLine, SIGNAL_MESSAGE, SIGNAL_NAME, SIGNAL_STORE_TITLE, SIGNAL_STORE_URL, SIGNAL_TITLE, SIGNAL_URL, type Signal, Signals } from "./signals.ts";
 import * as temptabs from "./temptabs.ts";
 import { monotonic } from "./wait.ts";
 
@@ -879,11 +879,11 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   signalLine(signal: Signal): string | null {
-    const address = String((signal.kind === "popup" ? this.targetInfos.get(signal.target)?.["url"] || signal.url : signal.url) ?? "");
+    const address = capText(String((signal.kind === "popup" ? this.targetInfos.get(signal.target)?.["url"] || signal.url : signal.url) ?? ""), SIGNAL_STORE_URL);
     const url = address ? oneLine(maskedUrl(address), SIGNAL_URL) : "";
     if (signal.kind === "popup") {
       const live = this.targetInfos.has(signal.target);
-      const named = String(this.targetInfos.get(signal.target)?.["title"] || signal.title || "");
+      const named = capText(String(this.targetInfos.get(signal.target)?.["title"] || signal.title || ""), SIGNAL_STORE_TITLE);
       const title = oneLine(shownTitle(named, address), SIGNAL_TITLE);
       const shown = [title, url].filter((part) => part && part !== "about:blank").join(" | ");
       if (!live) return `popup opened and closed again${shown ? ` (${shown})` : ""}`;

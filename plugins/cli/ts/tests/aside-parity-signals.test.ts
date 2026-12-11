@@ -15,7 +15,7 @@ import { dropRepl } from "../src/browse/script/host.ts";
 import { cmdScript, signalData, WAIT_EVENT_CLEANUP_FLOOR } from "../src/browse/script/script.ts";
 import { closeTab } from "../src/browse/commands/tabs.ts";
 import { closeUntracked } from "../src/browse/state/temptabs.ts";
-import { SIGNALS_KEPT, Signals } from "../src/browse/state/signals.ts";
+import { oneLine, SIGNAL_STORE_MESSAGE, SIGNAL_STORE_URL, SIGNALS_KEPT, Signals } from "../src/browse/state/signals.ts";
 import { shownTitle, State } from "../src/browse/state/state.ts";
 import { BOUNDARY_CLOSE, BOUNDARY_OPEN, SPOOF_REPLACEMENT } from "../src/browse/untrusted.ts";
 import { dumps } from "../src/json.ts";
@@ -716,5 +716,31 @@ describe("download completion and the shared download behavior", () => {
       dropRepl(state);
       fs.rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  test("Signals bounds stored field sizes and oneLine bounds huge inputs", () => {
+    const signals = new Signals();
+    const huge = "x".repeat(500_000);
+    const noted = signals.note({
+      kind: "dialog",
+      key: "huge-dialog",
+      target: "T1",
+      url: `https://example.test/${huge}`,
+      title: huge,
+      name: huge,
+      message: huge,
+      defaultPrompt: huge,
+    });
+    expect(noted.message.length).toBeLessThanOrEqual(SIGNAL_STORE_MESSAGE);
+    expect(noted.url.length).toBeLessThanOrEqual(SIGNAL_STORE_URL);
+    expect(noted.title.length).toBeLessThanOrEqual(SIGNAL_STORE_MESSAGE);
+    expect(noted.name.length).toBeLessThanOrEqual(SIGNAL_STORE_MESSAGE);
+    expect(noted.defaultPrompt.length).toBeLessThanOrEqual(SIGNAL_STORE_MESSAGE);
+    const updated = signals.note({ kind: "dialog", key: "huge-dialog", target: "T1", message: "y".repeat(500_000) });
+    expect(updated.message.length).toBeLessThanOrEqual(SIGNAL_STORE_MESSAGE);
+    expect(oneLine(`  \u0007hello   world\n${huge}`, 12)).toBe("hello world…");
+    expect(oneLine("  abcde   ", 5)).toBe("abcde");
+    expect(oneLine("  abcd   ", 5)).toBe("abcd");
+    expect(oneLine("  abcde f", 5)).toBe("abcd…");
   });
 });

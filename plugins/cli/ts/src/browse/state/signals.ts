@@ -5,6 +5,12 @@ export const SIGNAL_URL = 200;
 export const SIGNAL_TITLE = 80;
 export const SIGNAL_MESSAGE = 200;
 export const SIGNAL_NAME = 120;
+export const SIGNAL_STORE_URL = 2048;
+export const SIGNAL_STORE_TITLE = 256;
+export const SIGNAL_STORE_MESSAGE = 2048;
+export const SIGNAL_STORE_NAME = 256;
+export const SIGNAL_STORE_PROMPT = 1024;
+export const SIGNAL_STORE_SHORT = 64;
 
 export type SignalKind = "popup" | "download" | "dialog" | "tab_closed";
 
@@ -56,12 +62,58 @@ const BLANK: Omit<Signal, "seq" | "kind" | "key" | "target"> = {
   quiet: false,
 };
 
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu;
+const CONTROL_OR_SPACE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]/u;
+
+export function capText(value: string, units: number): string {
+  if (value.length <= units) return value;
+  const out: string[] = [];
+  for (const point of value) {
+    if (out.length >= units) break;
+    out.push(point);
+  }
+  return out.join("");
+}
+
+function boundFields(fields: SignalFields): SignalFields {
+  const next: SignalFields = { ...fields };
+  if (typeof next.url === "string") next.url = capText(next.url, SIGNAL_STORE_URL);
+  if (typeof next.title === "string") next.title = capText(next.title, SIGNAL_STORE_TITLE);
+  if (typeof next.name === "string") next.name = capText(next.name, SIGNAL_STORE_NAME);
+  if (typeof next.message === "string") next.message = capText(next.message, SIGNAL_STORE_MESSAGE);
+  if (typeof next.defaultPrompt === "string") next.defaultPrompt = capText(next.defaultPrompt, SIGNAL_STORE_PROMPT);
+  if (typeof next.dialogType === "string") next.dialogType = capText(next.dialogType, SIGNAL_STORE_SHORT);
+  if (typeof next.state === "string") next.state = capText(next.state, SIGNAL_STORE_SHORT);
+  return next;
+}
 
 export function oneLine(value: unknown, units: number): string {
-  const flat = String(value ?? "").replace(CONTROL, " ").replace(/\s+/gu, " ").trim();
-  const points = [...flat];
-  return points.length <= units ? flat : `${points.slice(0, units - 1).join("")}…`;
+  if (units <= 0) return "";
+  const full = String(value ?? "");
+  const limit = Math.max(units * 16, 4096);
+  const raw = full.length > limit ? full.slice(0, limit) : full;
+  const out: string[] = [];
+  let needSpace = false;
+  let truncated = false;
+  for (const point of raw) {
+    if (CONTROL_OR_SPACE.test(point)) {
+      if (out.length > 0) needSpace = true;
+      continue;
+    }
+    if (needSpace) {
+      if (out.length >= units) {
+        truncated = true;
+        break;
+      }
+      out.push(" ");
+      needSpace = false;
+    }
+    if (out.length >= units) {
+      truncated = true;
+      break;
+    }
+    out.push(point);
+  }
+  return truncated ? `${out.slice(0, Math.max(0, units - 1)).join("")}…` : out.join("");
 }
 
 function matches(signal: Signal, kind: SignalKind, source: string | null): boolean {
@@ -102,14 +154,15 @@ export class Signals {
   }
 
   note(fields: SignalFields): Signal {
-    const known = this.pending.find((signal) => signal.key === fields.key) ?? this.history.find((signal) => signal.key === fields.key);
+    const bounded = boundFields(fields);
+    const known = this.pending.find((signal) => signal.key === bounded.key) ?? this.history.find((signal) => signal.key === bounded.key);
     if (known !== undefined) {
-      Object.assign(known, Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== "")));
+      Object.assign(known, Object.fromEntries(Object.entries(bounded).filter(([, value]) => value !== undefined && value !== "")));
       if (!known.quiet && !this.consumed.has(known.seq) && !this.pending.includes(known)) this.keep(known);
       return known;
     }
     this.seq += 1;
-    const signal: Signal = { ...BLANK, ...fields, seq: this.seq };
+    const signal: Signal = { ...BLANK, ...bounded, seq: this.seq };
     this.history.push(signal);
     if (this.history.length > SIGNAL_HISTORY) {
       const gone = this.history.shift() as Signal;
