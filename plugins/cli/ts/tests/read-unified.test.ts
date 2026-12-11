@@ -4,6 +4,7 @@ import { BrowseError, Usage } from "../src/browse/daemon-errors.ts";
 import { type PageRecord, readers, TRY_FETCH_SECONDS } from "../src/browse/read/pages.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
+import { clean as cleanMetrics } from "../src/browse/metrics.ts";
 
 const origReadIn = readers.readIn;
 const origFetchInTab = readers.fetchInTab;
@@ -336,6 +337,17 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     expect(tabCalls).toEqual(["https://docs.example/big"]);
     expect(fetchPages[0]?.["source"]).toBe("fetch");
     expect(String(fetchPages[0]?.["note"])).toContain("size limit");
+  });
+
+  test("metrics allowlist keeps read_fetch_pages and read_fetch_fallbacks", () => {
+    const cleaned = cleanMetrics(
+      new Map<string, unknown>([
+        ["read_fetch_pages", 3],
+        ["read_fetch_fallbacks", 2],
+      ]),
+    );
+    expect(cleaned.get("read_fetch_pages")).toBe(3);
+    expect(cleaned.get("read_fetch_fallbacks")).toBe(2);
   });
 
   test("rejects conflicting read mode flags and invalid --max-chars", async () => {

@@ -1398,7 +1398,10 @@ export async function readViaTabFetch(
       else records[index] = built;
     }
   }
+  const fetchedPages = records.filter((page) => page["source"] === "fetch" && !page["error"]).length;
+  if (fetchedPages > 0) count("read_fetch_pages", fetchedPages);
   if (fallbackIndices.length > 0) {
+    count("read_fetch_fallbacks", fallbackIndices.length);
     fallbackIndices.sort((a, b) => a - b);
     const fallbackUrls = fallbackIndices.map((index) => urls[index] as string);
     const tabRecords = await readTabs(ctx, fallbackUrls, selector, timeout, options);

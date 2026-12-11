@@ -16,7 +16,7 @@ export const COUNTS = new Set([
   "script_calls", "script_concurrent_peak", "script_receipts_skipped", "script_repl_autoclosed", "script_repl_runs",
   "snapshot_oopif_count", "snapshot_lines_dropped", "snapshot_new_lines", "snapshot_find_matches",
   "fill_otp_boxes", "hover_revealed_items", "script_display_images", "snapshot_child_frame_count",
-  "batch_refs_healed", "form_fields", "query_rows", "read_urls_count", "read_urls_failed", "snapshot_lean_lines", "snapshot_cache_hit", "read_auto_browser", "read_auto_http",
+  "batch_refs_healed", "form_fields", "query_rows", "read_urls_count", "read_urls_failed", "snapshot_lean_lines", "snapshot_cache_hit", "read_auto_browser", "read_auto_http", "read_fetch_fallbacks", "read_fetch_pages",
 ]);
 export const READ_FLAGS = new Set([
   "read_data", "read_data_shaped", "read_scrolled", "read_matched", "read_virtualized_grid", "read_pdf", "read_waited_for_content", "read_reread_after_navigation", "read_beside_busy",

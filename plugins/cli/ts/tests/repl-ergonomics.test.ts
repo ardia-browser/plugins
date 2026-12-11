@@ -216,6 +216,27 @@ describe("target-bound Page handles, multi-tab helpers, fast allTexts and snapsh
     expect(value["serialized"]).toBe("- button 'Five' [@e5]\n+ button 'Six' [@e6]");
   });
 
+  test("read() passes tabs, fetch and maxChars through to ardia browse read", async () => {
+    const { requests, result } = await runMock(
+      `
+        const forced = await read(['https://docs.test/a'], { tabs: true, maxChars: 500 });
+        const fetched = await read({ urls: ['https://docs.test/b'], fetch: true });
+        return { forced, fetched };
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "read") return { ok: true, text: "doc", data: { pages: [{ url: argv[1], text: "ok" }] } };
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result["kind"]).toBe("done");
+    const reads = requests.map((r) => r["argv"]).filter((argv) => Array.isArray(argv) && argv[0] === "read");
+    expect(reads).toEqual([
+      ["read", "https://docs.test/a", "--tabs", "--max-chars", "500"],
+      ["read", "https://docs.test/b", "--fetch"],
+    ]);
+  });
+
   test("selectOption unwraps Playwright option objects, getByRole matches labels, refs normalize, and readUrls falls back when no tab is open", async () => {
     const { requests, result } = await runMock(
       `
