@@ -1,7 +1,6 @@
 import { type Value } from "../../json.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { codePoints } from "../../pystr.ts";
 import { plainParams } from "../cdp/params.ts";
 import { navigate } from "../commands/core.ts";
 import { currentOrNew } from "../commands/shared.ts";
@@ -10,7 +9,6 @@ import { clearField, focusField } from "../act/fields.ts";
 import { click } from "../act/pointer.ts";
 import { inputOf } from "../input/input.ts";
 import { pauseAfter } from "../input/human.ts";
-import { rng } from "../../pylib/random.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
@@ -32,6 +30,8 @@ import { LOOPBACK_HOSTS, originOf } from "./origin.ts";
 
 export { LOOPBACK_HOSTS, originOf };
 import { run, RunTimedOut, SpawnFailed } from "./run.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { rng } from "../../util/mersenne.ts";
 
 export const SECURITY = "/usr/bin/security";
 export const SERVICE = "dev.ardia.browse.auth";

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Random, seedShared } from "../pylib/random.ts";
+import { Random, seedShared } from "../util/mersenne.ts";
 
 let seeded: Random | null = null;
 

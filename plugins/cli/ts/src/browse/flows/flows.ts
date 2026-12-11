@@ -1,9 +1,5 @@
 import fs from "node:fs";
 import { dumps, Float, type Value } from "../../json.ts";
-import { codePoints } from "../../pystr.ts";
-import { groupThousands } from "../../pylib/format.ts";
-import { compareText, PyException, pyInt, reprText } from "../../pylib/str.ts";
-import { parseQsl, quote, quotePlus, unquote, unquotePlus, urlsplit, urlunsplit } from "../../pylib/urllib.ts";
 import { codeOf } from "../../paths.ts";
 import { HOST, pageSite } from "../../notes.ts";
 import { cliVersion } from "../../version.ts";
@@ -26,6 +22,11 @@ import { type Action, actionFromReplay, actionProblem, isElementAction } from ".
 import { applyPatch, applyProposals, loadEpisodes, parsePatch, proposals, writeEpisodes } from "./episodes.ts";
 import { fixtureDir, fixtureFiles, writeFixture } from "./fixture.ts";
 import { selectorOf } from "./locators.ts";
+import { codePoints, compareText } from "../../util/codepoints.ts";
+import { groupThousands, parseIntText } from "../../util/numbers.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { reprText } from "../../util/repr.ts";
+import { parseQsl, quote, quotePlus, unquote, unquotePlus, urlsplit, urlunsplit } from "../../util/url.ts";
 
 export const VERSION = 1;
 export const ACTIONS_VERSION = 2;
@@ -272,7 +273,7 @@ function safeUrl(url: string, values: readonly Pair[], secrets: readonly string[
   try {
     parsed = flowurl.checked(templateUrl(url, values), secrets);
   } catch (error) {
-    if (error instanceof flowurl.Unsafe || error instanceof PyException) return null;
+    if (error instanceof flowurl.Unsafe || error instanceof TypedError) return null;
     throw error;
   }
   return originAllowed(parsed, start) ? parsed.text : null;
@@ -282,7 +283,7 @@ function unsafeReason(url: string, values: readonly Pair[], secrets: readonly st
   try {
     return flowurl.problem(flowurl.parse(templateUrl(url, values)), secrets) || "its URL isn't safe to keep";
   } catch (error) {
-    if (error instanceof flowurl.Unsafe || error instanceof PyException) return `its URL isn't safe to keep (${error.message})`;
+    if (error instanceof flowurl.Unsafe || error instanceof TypedError) return `its URL isn't safe to keep (${error.message})`;
     throw error;
   }
 }
@@ -650,7 +651,7 @@ export function openOk(action: Action, hosts: readonly string[]): boolean {
   try {
     return hosts.includes(flowurl.checked(action.value).origin);
   } catch (error) {
-    if (error instanceof flowurl.Unsafe || error instanceof PyException) return false;
+    if (error instanceof flowurl.Unsafe || error instanceof TypedError) return false;
     throw error;
   }
 }
@@ -1022,9 +1023,9 @@ export function parseParams(values: readonly string[] | null | undefined): Recor
 function seqOf(value: string | null | undefined, what: string): number | null {
   if (value === null || value === undefined) return null;
   try {
-    return Number(pyInt(String(value).replace(/^s+/u, "")));
+    return Number(parseIntText(String(value).replace(/^s+/u, "")));
   } catch (error) {
-    if (!(error instanceof PyException)) throw error;
+    if (!(error instanceof TypedError)) throw error;
     throw new Usage(`${what} takes a step number from \`flow steps\`, not ${reprText(String(value))}`);
   }
 }

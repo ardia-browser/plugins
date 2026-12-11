@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dumps, type Value } from "../../json.ts";
-import { formatG } from "../../pylib/format.ts";
-import { codePoints } from "../../pystr.ts";
 import { pyLoads, plainParams } from "../cdp/params.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { pyValue } from "../daemon/render.ts";
 import { browseDir, checkName, closeFd, DIR_NAME, openPrivateDirAt, readPrivateJson, writePrivateJson } from "../paths.ts";
 import { run, RunTimedOut, SpawnFailed } from "./run.ts";
 import { originOf } from "./origin.ts";
+import { formatG } from "../../util/numbers.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const PROTOCOL = "agent-browser.plugin.v1";
 const TRUSTED_GIT = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];

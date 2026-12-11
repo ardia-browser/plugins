@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { manifestId, manifestProblems } from "../src/plugin-rules.ts";
-import { loads } from "../src/pyjson.ts";
 import type { JsonObject } from "../src/json.ts";
+import { loadJson } from "../src/util/json-decode.ts";
 
 const CLI_MANIFEST = path.resolve(import.meta.dir, "..", "..", "plugin.json");
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-plugin-v3-"));
@@ -14,7 +14,7 @@ afterAll(() => {
 });
 
 function parse(text: string): JsonObject {
-  return loads(text) as JsonObject;
+  return loadJson(text) as JsonObject;
 }
 
 describe("manifest v3 validation", () => {

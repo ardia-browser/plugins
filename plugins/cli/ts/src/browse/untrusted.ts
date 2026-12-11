@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { isHigh, isLow, SPLIT } from "../pystr.ts";
+import { isHigh, isLow, SPLIT } from "../util/codepoints.ts";
 
 export const BOUNDARY_OPEN = "<<<UNTRUSTED_PAGE_CONTENT";
 export const BOUNDARY_CLOSE = "<<<END_UNTRUSTED_PAGE_CONTENT";

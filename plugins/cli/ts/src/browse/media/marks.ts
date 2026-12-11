@@ -1,6 +1,6 @@
 import { Usage } from "../daemon-errors.ts";
-import { roundHalfEven } from "../../pylib/format.ts";
 import type { Box } from "./draw.ts";
+import { roundHalfEven } from "../../util/numbers.ts";
 
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 1;

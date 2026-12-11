@@ -1,18 +1,18 @@
-import { formatG, roundTo } from "../../pylib/format.ts";
-import { casefold } from "../../pylib/unicode.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { READPAGES_MAIN_LIST, READPAGES_SCROLL_STEP } from "../js/index.ts";
 import { count, flag } from "../metrics.ts";
-import { pyFloat, pyIntArg } from "../pyerror.ts";
 import type { Element, Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import { monotonic } from "../state/wait.ts";
 import { fetchOnly, type Options } from "./pages.ts";
+import { formatG, roundTo } from "../../util/numbers.ts";
+import { casefold } from "../../util/unicode.ts";
+import { intArg, rawFloat } from "../errors.ts";
 
 export const SCROLL_ROWS_DEFAULT = 1000;
 export const SCROLL_ROWS_MAX = 10000;
@@ -30,7 +30,7 @@ type Target = string | Element;
 
 export function parseRows(value: unknown, matchingRows = false): number {
   if (value === undefined || value === null) return matchingRows ? SCROLL_ROWS_MAX : SCROLL_ROWS_DEFAULT;
-  const number = DIGITS.test(String(value)) ? pyIntArg(String(value)) : null;
+  const number = DIGITS.test(String(value)) ? intArg(String(value)) : null;
   if (number === null || number < 1 || number > SCROLL_ROWS_MAX) throw new Usage(`--limit with --scroll takes a number of rows from 1 to ${SCROLL_ROWS_MAX}, not ${value}`);
   return number;
 }
@@ -38,7 +38,7 @@ export function parseRows(value: unknown, matchingRows = false): number {
 export function scrollTimeout(options: Options): number {
   const value = options["timeout"];
   if (value === undefined || value === null) return SCROLL_TIMEOUT_MS / 1000;
-  const number = DIGITS.test(String(value)) ? pyIntArg(String(value)) : null;
+  const number = DIGITS.test(String(value)) ? intArg(String(value)) : null;
   if (number === null || number <= 0) throw new Usage(`--timeout takes milliseconds, not ${value}`);
   return number / 1000;
 }
@@ -95,7 +95,7 @@ export function scrollSummary(total: number, shown: number, match: string | null
 }
 
 export async function scrollStep(page: Page, frame: string, target: Target, action: string, to = 0, float = false): Promise<Step> {
-  const step = await page.call(READPAGES_SCROLL_STEP, [target, action, float ? pyFloat(to) : to], { frame, read: true });
+  const step = await page.call(READPAGES_SCROLL_STEP, [target, action, float ? rawFloat(to) : to], { frame, read: true });
   const found = record(step);
   if (!step || found["missing"]) throw new BrowseError(`nothing on the page matches ${typeof target === "string" ? target : target.label}`, null, "no_match");
   const rows = (Array.isArray(found["rows"]) ? found["rows"] : []).map((raw) => {

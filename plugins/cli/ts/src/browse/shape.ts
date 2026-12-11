@@ -1,9 +1,11 @@
 import { dumps, type JsonObject, type Value } from "../json.ts";
-import { isSpace, strip } from "../py.ts";
-import { codePoints } from "../pystr.ts";
-import { PyException, pyInt, pyLen, reprText } from "../pylib/str.ts";
-import { casefold, decimalValue, isDigitCode } from "../pylib/unicode.ts";
 import { BrowseError, Usage } from "./daemon-errors.ts";
+import { trimSpace } from "../util/space.ts";
+import { codePointCount, codePoints } from "../util/codepoints.ts";
+import { TypedError } from "../util/exceptions.ts";
+import { parseIntText } from "../util/numbers.ts";
+import { reprText } from "../util/repr.ts";
+import { casefold, decimalValue, isDigitCode } from "../util/unicode.ts";
 
 export const FIELD_SAMPLE = 50;
 export const MAX_LISTED_FIELDS = 60;
@@ -25,17 +27,17 @@ function partition(text: string, separator: string): [string, string, string] {
 
 export function parseShape(fields?: string | null, where?: readonly string[] | null, limit?: string | bigint | number | null): Shape {
   const shape = new Shape();
-  if (fields) shape.fields = fields.split(",").map((name) => strip(name, isSpace)).filter((name) => name);
+  if (fields) shape.fields = fields.split(",").map((name) => trimSpace(name)).filter((name) => name);
   for (const clause of where ?? []) {
     const [name, sep, value] = partition(clause, "=");
-    if (!sep || !strip(name, isSpace)) throw new Usage(`--where takes field=value (case-insensitive contains), not ${reprText(clause)}`);
-    shape.where.push([strip(name, isSpace), casefold(strip(value, isSpace))]);
+    if (!sep || !trimSpace(name)) throw new Usage(`--where takes field=value (case-insensitive contains), not ${reprText(clause)}`);
+    shape.where.push([trimSpace(name), casefold(trimSpace(value))]);
   }
   if (limit !== null && limit !== undefined) {
     let parsed: bigint;
     if (typeof limit === "string") {
       try {
-        parsed = pyInt(limit);
+        parsed = parseIntText(limit);
       } catch {
         throw new Usage(`--limit takes a number of items, not ${reprText(limit)}`);
       }
@@ -53,9 +55,9 @@ function listIndex(key: string): number | undefined {
   if (key === "") return undefined;
   for (const point of codePoints(key)) if (!isDigitCode(point.codePointAt(0) as number)) return undefined;
   for (const point of codePoints(key)) {
-    if (decimalValue(point.codePointAt(0) as number) < 0) throw new PyException("ValueError", `invalid literal for int() with base 10: ${reprText(key)}`);
+    if (decimalValue(point.codePointAt(0) as number) < 0) throw new TypedError("ValueError", `invalid literal for int() with base 10: ${reprText(key)}`);
   }
-  const value = pyInt(key);
+  const value = parseIntText(key);
   return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
 }
 
@@ -77,7 +79,7 @@ export function asText(value: Value): string {
 }
 
 function weight(items: Value[]): number {
-  return pyLen(dumps(items, "spaced"));
+  return codePointCount(dumps(items, "spaced"));
 }
 
 export function mainList(body: Value): [string | null, Value[]] | null {

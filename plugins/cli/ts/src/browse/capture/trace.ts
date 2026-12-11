@@ -8,9 +8,9 @@ import { need, parse } from "../commands/parse.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { pyValue, Result } from "../daemon/render.ts";
 import { defaultPath } from "../media/paths.ts";
-import { pyError } from "../pyerror.ts";
 import type { Listener } from "../state/state.ts";
 import { activate, captureOf, releaseClaim, removeListener, type Tracing } from "./store.ts";
+import { namedError } from "../errors.ts";
 
 export const TRACE_EVENT_LIMIT = 2_000_000;
 export const TRACE_END_WAIT = 60;
@@ -31,7 +31,7 @@ export const DEFAULT_CATEGORIES = [
 function within<T>(work: Promise<T>, seconds: number): Promise<T> {
   return untilCancelled(
     new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(pyError("TimeoutError", "")), seconds * 1000);
+      const timer = setTimeout(() => reject(namedError("TimeoutError", "")), seconds * 1000);
       work.then(
         (value) => {
           clearTimeout(timer);

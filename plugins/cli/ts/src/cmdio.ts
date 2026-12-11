@@ -2,7 +2,7 @@ import { constants } from "node:os";
 import { writeWhole } from "./libc.ts";
 import { errnoOf } from "./paths.ts";
 import { exceptionLine, inert, jsonSafe, toStderr } from "./printable.ts";
-import { utf8 } from "./pystr.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 export type Exec = { binary: string; argv: string[]; env?: Record<string, string> };
 export type Flushed = { kind: "ok" } | { kind: "closed" } | { kind: "failed"; errno: number };

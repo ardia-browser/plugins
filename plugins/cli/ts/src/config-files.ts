@@ -1,13 +1,14 @@
-import { PythonError } from "./py.ts";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installedDataDir } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { envSet, expandUser, home, join, LINUX, NeedsPython, purePath, realpath } from "./paths.ts";
-import { isLoneSurrogate, JsonDecodeError, JsonValueError, loads } from "./pyjson.ts";
-import { EEXIST, effects, ENOTDIR, fromErrno, isFile, isSymlink, lexists, mkdirs, nameOf, os, osError, parentOf, PyOSError, umaskDefault } from "./pyos.ts";
-import { get, isDict, isList, reprText } from "./pyvalue.ts";
-import { codePoints } from "./pystr.ts";
+import { PythonError } from "./util/exceptions.ts";
+import { codePoints, hasLoneSurrogate } from "./util/codepoints.ts";
+import { JsonDecodeError, JsonValueError, loadJson, noConstants } from "./util/json-decode.ts";
+import { EEXIST, effects, ENOTDIR, fromErrno, isFile, isSymlink, lexists, mkdirs, nameOf, osError, OsError, parentOf, umaskDefault, withOsError } from "./util/os-errors.ts";
+import { get, isDict, isList } from "./util/values.ts";
+import { reprText } from "./util/repr.ts";
 
 function encodeFailure(text: string): PythonError {
   const points = codePoints(text);
@@ -93,24 +94,20 @@ export function checkThemeName(name: Value | undefined): void {
   }
 }
 
-function noConstants(token: string): never {
-  throw new JsonValueError(`${token} isn't valid JSON`);
-}
-
 export function parseJson(text: string): Value {
-  return loads(text, { constants: noConstants, finite: true });
+  return loadJson(text, { constant: noConstants, finite: true });
 }
 
 export function readText(path: string): string {
-  const fd = os(() => fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), path);
+  const fd = withOsError(() => fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), path);
   let raw: Buffer;
   try {
-    if (!os(() => fs.fstatSync(fd)).isFile()) throw new ConfigError(`${nameOf(path)} isn't a regular file`);
+    if (!withOsError(() => fs.fstatSync(fd)).isFile()) throw new ConfigError(`${nameOf(path)} isn't a regular file`);
     const chunks: Buffer[] = [];
     let size = 0;
     while (size <= MAX_FILE) {
       const chunk = Buffer.alloc(MAX_FILE + 1 - size);
-      const count = os(() => fs.readSync(fd, chunk, 0, chunk.length, null));
+      const count = withOsError(() => fs.readSync(fd, chunk, 0, chunk.length, null));
       if (count === 0) break;
       chunks.push(chunk.subarray(0, count));
       size += count;
@@ -135,7 +132,7 @@ export function readJson(path: string, label?: string): Value {
   try {
     text = readText(path);
   } catch (error) {
-    if (error instanceof PyOSError && !error.notFound) throw new ConfigError(`${shown}: ${error.strerror ?? error.text()}`);
+    if (error instanceof OsError && !error.notFound) throw new ConfigError(`${shown}: ${error.strerror ?? error.text()}`);
     throw error;
   }
   try {
@@ -168,7 +165,7 @@ function makeTemp(dir: string, prefix: string, suffix: string): [number, string]
       return [fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600), path];
     } catch (error) {
       const wrapped = osError(error, path);
-      if (wrapped instanceof PyOSError && wrapped.errno === EEXIST) continue;
+      if (wrapped instanceof OsError && wrapped.errno === EEXIST) continue;
       throw wrapped;
     }
   }
@@ -187,27 +184,27 @@ export function writeText(path: string, text: string, overwrite = true): void {
       mode = fs.statSync(target).mode & 0o7777;
     } catch (error) {
       const wrapped = osError(error, target);
-      if (!(wrapped instanceof PyOSError && wrapped.notFound)) throw wrapped;
+      if (!(wrapped instanceof OsError && wrapped.notFound)) throw wrapped;
     }
   }
-  if (isLoneSurrogate(text)) throw encodeFailure(text);
+  if (hasLoneSurrogate(text)) throw encodeFailure(text);
   effects.done = true;
   const [fd, temp] = makeTemp(parentOf(target), `.${nameOf(target)}.`, ".tmp");
   try {
     try {
-      os(() => fs.writeFileSync(fd, Buffer.from(text, "utf8")));
-      os(() => fs.fsyncSync(fd));
+      withOsError(() => fs.writeFileSync(fd, Buffer.from(text, "utf8")));
+      withOsError(() => fs.fsyncSync(fd));
     } finally {
       fs.closeSync(fd);
     }
-    os(() => fs.chmodSync(temp, mode), temp);
-    if (overwrite) os(() => fs.renameSync(temp, target), temp, target);
+    withOsError(() => fs.chmodSync(temp, mode), temp);
+    if (overwrite) withOsError(() => fs.renameSync(temp, target), temp, target);
     else {
       try {
         fs.linkSync(temp, target);
       } catch (error) {
         const wrapped = osError(error, temp, target);
-        if (wrapped instanceof PyOSError && wrapped.exists) throw new Exists(target);
+        if (wrapped instanceof OsError && wrapped.exists) throw new Exists(target);
         throw wrapped;
       }
     }
@@ -231,7 +228,7 @@ export function findSchema(where: Places, name: string): Schema {
     try {
       document = readObject(candidate, candidate);
     } catch (error) {
-      if (error instanceof PyOSError && error.notFound) continue;
+      if (error instanceof OsError && error.notFound) continue;
       if (error instanceof ConfigError) {
         warnings.push(`skipped ${error.message}`);
         continue;
@@ -294,8 +291,8 @@ export function loadConfig(where: Places, create = false): [JsonObject, boolean]
   try {
     document = readObject(where.config, CONFIG_FILE);
   } catch (error) {
-    if (!(error instanceof PyOSError && error.notFound)) throw error;
-    if (lexists(where.config)) throw new ConfigError(`${where.config} is a link to ${os(() => fs.readlinkSync(where.config), where.config)}, which doesn't exist`);
+    if (!(error instanceof OsError && error.notFound)) throw error;
+    if (lexists(where.config)) throw new ConfigError(`${where.config} is a link to ${withOsError(() => fs.readlinkSync(where.config), where.config)}, which doesn't exist`);
     if (!create) throw new ConfigError(`there's no ${where.config} yet (ardia config init creates it)`);
     return [newConfig(), true];
   }
@@ -336,7 +333,7 @@ export function themeNames(where: Places): string[] {
     entries = fs.readdirSync(where.themes);
   } catch (error) {
     const wrapped = osError(error, where.themes);
-    if (wrapped instanceof PyOSError && (wrapped.notFound || wrapped.errno === ENOTDIR)) return [];
+    if (wrapped instanceof OsError && (wrapped.notFound || wrapped.errno === ENOTDIR)) return [];
     throw wrapped;
   }
   const names = entries.filter((entry) => entry.endsWith(".json") && isThemeName(entry.slice(0, -5))).map((entry) => entry.slice(0, -5));

@@ -1,7 +1,7 @@
 import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 import { NativePngRefused, pngCompareNative, pngPackRgbaNative, pngUnfilterNative } from "../../libc.ts";
-import { roundTo } from "../../pylib/format.ts";
 import { BrowseError } from "../daemon-errors.ts";
+import { roundTo } from "../../util/numbers.ts";
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 

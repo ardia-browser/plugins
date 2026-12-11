@@ -1,13 +1,12 @@
 import { Float, type Value } from "../../src/json.ts";
 import { extractHtml, llmsCandidates, llmsLinks, postProcess, sections } from "../../src/browse/read/readurl.ts";
-import { SequenceMatcher, unifiedDiff } from "../../src/pylib/difflib.ts";
-import { groupThousands } from "../../src/pylib/format.ts";
-import { unescape } from "../../src/pylib/html.ts";
-import { HTMLParser } from "../../src/pylib/htmlparser.ts";
-import { shlexQuote, shlexSplit } from "../../src/pylib/shlex.ts";
-import { splitlines } from "../../src/pylib/str.ts";
-import { urljoin } from "../../src/pylib/urllib.ts";
 import { bool, optionalText, text, texts } from "./values.ts";
+import { SequenceMatcher, unifiedDiff } from "../../src/util/diff.ts";
+import { groupThousands } from "../../src/util/numbers.ts";
+import { HTMLParser, unescape } from "../../src/util/html.ts";
+import { quoteShellWord, splitShellWords } from "../../src/util/shell-words.ts";
+import { splitlines } from "../../src/util/space.ts";
+import { urljoin } from "../../src/util/url.ts";
 
 function sequence(value: Value | undefined): string | string[] {
   return Array.isArray(value) ? texts(value) : text(value);
@@ -30,8 +29,8 @@ function parse(chunks: Value | undefined, close: Value | undefined): Value {
 }
 
 export const P3_FUNCTIONS: Record<string, (...args: Value[]) => Value> = {
-  "shlex.split": (value) => shlexSplit(text(value)),
-  "shlex.quote": (value) => shlexQuote(text(value)),
+  "shlex.split": (value) => splitShellWords(text(value)),
+  "shlex.quote": (value) => quoteShellWord(text(value)),
   "difflib.ratio": (a, b) => new Float(new SequenceMatcher(sequence(a), sequence(b)).ratio()),
   "difflib.opcodes": (a, b) => new SequenceMatcher(sequence(a), sequence(b)).opcodes().map(([tag, i1, i2, j1, j2]): Value => [tag, BigInt(i1), BigInt(i2), BigInt(j1), BigInt(j2)]),
   "difflib.unified": (before, after) => unifiedDiff(splitlines(text(before)), splitlines(text(after)), "before", "after", "", "", 3, ""),

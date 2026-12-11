@@ -1,4 +1,3 @@
-import { pyLen } from "../../pylib/str.ts";
 import { asData, type ReportLine, renderReportLines } from "../changes/text.ts";
 import { diff as diffViews, type View } from "../changes/report.ts";
 import { previous } from "../changes/views.ts";
@@ -17,7 +16,6 @@ import { candidates, commit, contentLines, type Line, refsLeftOut, type Shot, sh
 import { type Node, walk } from "../snapshot/tree.ts";
 import { containerKey } from "../changes/report.ts";
 import { view } from "../changes/views.ts";
-import { headPoints, joinedWords } from "../../pylib/str.ts";
 import { quoted, shownName } from "../snapshot/render.ts";
 import type { Ref } from "../state/refs.ts";
 import type { Page } from "../state/page.ts";
@@ -25,9 +23,11 @@ import { type Header, snapshotHeaders, toolsHeader } from "./read.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
-import { originOf, pyIntArg } from "./shared.ts";
+import { originOf, intArg } from "./shared.ts";
 import "../snapshot/collect.ts";
 import "../snapshot/epoch.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { joinedWords } from "../../util/space.ts";
 
 export const SNAPSHOT_TRIES = 2;
 
@@ -50,7 +50,7 @@ const FLAGS = {
 const ALIASES = { "-i": "--interactive", "-c": "--compact", "-d": "--depth", "-s": "--selector", "-u": "--urls", "-C": "--cursor" };
 
 function intOption(value: unknown): number | null {
-  return value !== undefined && value !== null ? pyIntArg(String(value)) : null;
+  return value !== undefined && value !== null ? intArg(String(value)) : null;
 }
 
 function limitOf(ctx: Ctx): number {
@@ -173,7 +173,7 @@ export function openedDialogs(before: View, after: View, nodes: readonly Node[])
     const key = containerKey(node.frame, node.backend);
     if (before.containers.has(key) || !after.containers.has(key)) continue;
     const words = joinedWords(textOf(node));
-    const text = pyLen(words) <= MAX_OPENED_TEXT ? words : `${headPoints(words, MAX_OPENED_TEXT - 1)}…`;
+    const text = codePointCount(words) <= MAX_OPENED_TEXT ? words : `${headPoints(words, MAX_OPENED_TEXT - 1)}…`;
     out.push({ text: `+ ${node.role}${node.name ? ` ${quoted(shownName(node.name))}` : ""} opened${text ? `: ${quoted(text)}` : ""}`, refs: [] });
   }
   return out;
@@ -187,11 +187,11 @@ export type FittedReport = { text: string; exposed: Set<string>; trimmed: boolea
 
 export function fitReport(lines: readonly ReportLine[], room: number | null): FittedReport {
   const whole = reportText(lines);
-  if (room === null || pyLen(whole) <= room) return { text: whole, exposed: new Set(lines.flatMap((line) => line.refs)), trimmed: false };
+  if (room === null || codePointCount(whole) <= room) return { text: whole, exposed: new Set(lines.flatMap((line) => line.refs)), trimmed: false };
   const tail = (left: number) => `[${left} more change line${left === 1 ? "" : "s"} past the cap; --full lists them]`;
   for (let keep = lines.length - 1; keep >= 0; keep -= 1) {
     const text = ["changes:", ...lines.slice(0, keep).map((line) => line.text), tail(lines.length - keep)].join("\n");
-    if (pyLen(text) <= room) return { text, exposed: new Set(lines.slice(0, keep).flatMap((line) => line.refs)), trimmed: true };
+    if (codePointCount(text) <= room) return { text, exposed: new Set(lines.slice(0, keep).flatMap((line) => line.refs)), trimmed: true };
   }
   return { text: "", exposed: new Set(), trimmed: true };
 }
@@ -207,8 +207,8 @@ function freshBody(plan: Plan, shot: Shot, seenBefore: Seen, room: number, comma
   let shownCount = fresh.length;
   const tail = (left: number) => `[${left} more new line${left === 1 ? "" : "s"} past the cap; --full lists them]`;
   const text = (upto: number) => [lead, ...texts.slice(0, upto), ...(upto < fresh.length ? [tail(fresh.length - upto)] : [])].join("\n");
-  if (plan.limit > 0) while (shownCount > 0 && pyLen(text(shownCount)) > room) shownCount -= 1;
-  const fits = plan.limit <= 0 || pyLen(text(shownCount)) <= room;
+  if (plan.limit > 0) while (shownCount > 0 && codePointCount(text(shownCount)) > room) shownCount -= 1;
+  const fits = plan.limit <= 0 || codePointCount(text(shownCount)) <= room;
   const shownNew = fresh.slice(0, shownCount);
   const shownSet = new Set(shownNew);
   const freshSet = new Set(fresh);
@@ -311,7 +311,7 @@ async function fitAttempt(ctx: Ctx, page: Page, plan: Plan, shot: Shot, reserve:
   const refs = verify ? candidates(ctx.state, page, shot, excluded) : [];
   if (options["diff"] && plan.before === null) extra["changes"] = null;
   const empty = "(empty page)";
-  const shown = body || (!trimmed && (limit <= 0 || pyLen(empty) <= room) ? empty : "");
+  const shown = body || (!trimmed && (limit <= 0 || codePointCount(empty) <= room) ? empty : "");
   return { shot, headers, reserve, body: shown, kept, excluded, extra, since, refs, trimmed, pairedForm };
 }
 
@@ -448,7 +448,7 @@ async function pairedBuilt(ctx: Ctx, page: Page, plan: Plan, shownPath: string, 
     const attempt = await fitAttempt(ctx, page, plan, captured.taken.shot, choice.room, choice.form, true);
     const ids = new Set(attempt.refs.map((ref) => ref.id));
     const paired = { ...captured, boxes: captured.boxes.filter((box) => ids.has(box.ref)) };
-    if (attempt.pairedForm !== null && plan.limit > 0 && pyLen(pairedLine(shownPath, paired, attempt.pairedForm)) + 1 > choice.room) attempt.pairedForm = null;
+    if (attempt.pairedForm !== null && plan.limit > 0 && codePointCount(pairedLine(shownPath, paired, attempt.pairedForm)) + 1 > choice.room) attempt.pairedForm = null;
     makeParents(file);
     writeBytes(file, paired.png);
     rememberShotBytes(ctx.state, file, paired.png, "png");

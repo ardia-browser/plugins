@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { pyLen } from "../pylib/str.ts";
-import { roundHalfEven } from "../pylib/format.ts";
 import { KNOWN_COMMANDS } from "./tables.ts";
 import { safeCode } from "./codes.ts";
 import { PRECISION_COUNTS, PRECISION_FLAGS } from "./act/precision-metrics.ts";
 import { canonical } from "./engine/command.ts";
+import { codePointCount } from "../util/codepoints.ts";
+import { roundHalfEven } from "../util/numbers.ts";
 
 export const MAX_MS = 3_600_000;
 export const MAX_COUNT = 100_000_000;
@@ -199,7 +199,7 @@ export function recordAnswer(metrics: Metrics, name: string, result: RenderedRes
   recordFailure(metrics, result, error);
   if (kept !== null) metrics.errorCode = kept;
   const diffed = name === "snapshot" && isDict(result?.data) && entry(result?.data, "diff") !== undefined;
-  if (diffed && typeof result?.text === "string") metrics.values.set("snapshot_chars", pyLen(result.text));
+  if (diffed && typeof result?.text === "string") metrics.values.set("snapshot_chars", codePointCount(result.text));
 }
 
 export function recordRendered(metrics: Metrics, name: string, result: RenderedResult, error: { code?: string | null } | null | undefined, out: string): void {
@@ -210,7 +210,7 @@ export function recordRendered(metrics: Metrics, name: string, result: RenderedR
     const tree = name === "snapshot" ? entry(data, "snapshot") : undefined;
     if (typeof tree === "string") {
       metrics.values.set("snapshot_nodes", tree ? tree.split("\n").length : 0);
-      metrics.values.set("snapshot_chars", pyLen(tree));
+      metrics.values.set("snapshot_chars", codePointCount(tree));
     }
     const report = entry(data, "changes");
     const network = entry(report, "network");

@@ -4,8 +4,8 @@ import { constants } from "node:os";
 import { dumps, parseText, type Value } from "../json.ts";
 import { flock, listAt, mkdirAt, openAt, openFileAt, renameAt, statAt, unlinkAt } from "../libc.ts";
 import { codeOf, errnoOf, uid } from "../paths.ts";
-import { plain } from "../pystr.ts";
 import { BrowseError } from "./daemon-errors.ts";
+import { plain } from "../util/codepoints.ts";
 
 const { O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW, O_DIRECTORY, S_IFMT, S_IFSOCK } = fs.constants;
 const { ELOOP, ENOTDIR } = constants.errno;

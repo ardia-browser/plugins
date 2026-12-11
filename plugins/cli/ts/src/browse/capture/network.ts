@@ -1,8 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dumps, Float, type Value } from "../../json.ts";
-import { isSpace, strip } from "../../py.ts";
-import { codePoints } from "../../pystr.ts";
 import { Cancelled, shield, sleep } from "../cdp/cancel.ts";
 import { globMatch, navigate } from "../commands/core.ts";
 import type { Ctx } from "../commands/ctx.ts";
@@ -12,7 +10,6 @@ import { refuseOnBorrowed } from "../commands/shared.ts";
 import { BrowseError, CdpTimeout, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { pyValue, Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { pyIntArg } from "../pyerror.ts";
 import { type Page, quiet, ROUTE_PATTERNS } from "../state/page.ts";
 import { clipHeaders, type Json, record } from "../state/records.ts";
 import type { Listener } from "../state/state.ts";
@@ -20,6 +17,9 @@ import { MAX_DIAGNOSTICS_LIMIT, readTabDiagnostics, watermarksOf } from "../stat
 import { monotonic } from "../state/wait.ts";
 import { defaultPath } from "../media/paths.ts";
 import { activate, captureOf, credentialsOf, type Route, releaseClaim, removeListener } from "./store.ts";
+import { trimSpace, trimSpaceEnd } from "../../util/space.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { intArg } from "../errors.ts";
 
 export const BODY_LIMIT = 1024 * 1024;
 export const BODY_FINISH_WAIT = 2.0;
@@ -28,14 +28,6 @@ export const HAR_BODY_LIMIT = 2 * 1024 * 1024;
 export const HAR_TOTAL_LIMIT = 64 * 1024 * 1024;
 export const TEXT_TYPES = ["text/", "application/json", "application/javascript", "application/xml", "application/x-javascript", "+json", "+xml"];
 export const RELOAD_SETTLE = 1.5;
-
-function pyLower(text: string): string {
-  return text.toLowerCase();
-}
-
-function pyUpper(text: string): string {
-  return text.toUpperCase();
-}
 
 function text(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
@@ -48,13 +40,13 @@ function given(row: Json, key: string): unknown {
 
 export function statusMatches(status: unknown, wanted: string): boolean {
   if (status === null || status === undefined) return false;
-  const want = pyLower(strip(wanted, isSpace));
+  const want = trimSpace(wanted).toLowerCase();
   if (want.endsWith("xx") && codePoints(want).length === 3) return String(status)[0] === codePoints(want)[0];
   if (want.includes("-")) {
     const cut = want.indexOf("-");
-    const low = pyIntArg(want.slice(0, cut));
-    const high = pyIntArg(want.slice(cut + 1));
-    const value = typeof status === "number" ? Math.trunc(status) : pyIntArg(String(status));
+    const low = intArg(want.slice(0, cut));
+    const high = intArg(want.slice(cut + 1));
+    const value = typeof status === "number" ? Math.trunc(status) : intArg(String(status));
     return low <= value && value <= high;
   }
   return String(status) === want;
@@ -91,11 +83,11 @@ function filterRequestRows(rows: Json[], options: Record<string, unknown>): Json
   if (filter) out = out.filter((row) => text(row["url"] ?? "").includes(filter) || globMatch(filter, text(row["url"] ?? "")));
   const type = options["type"] as string | undefined;
   if (type) {
-    const types = new Set(type.split(",").map((value) => pyLower(strip(value, isSpace))));
-    out = out.filter((row) => types.has(pyLower(text(row["resourceType"] ?? ""))));
+    const types = new Set(type.split(",").map((value) => trimSpace(value).toLowerCase()));
+    out = out.filter((row) => types.has(text(row["resourceType"] ?? "").toLowerCase()));
   }
   const method = options["method"] as string | undefined;
-  if (method) out = out.filter((row) => pyUpper(text(row["method"] ?? "")) === pyUpper(method));
+  if (method) out = out.filter((row) => text(row["method"] ?? "").toUpperCase() === method.toUpperCase());
   const status = options["status"] as string | undefined;
   if (status) out = out.filter((row) => statusMatches(given(row, "status"), status));
   return out;
@@ -106,7 +98,7 @@ const CDP_ONLY_TYPES = new Set(["xhr", "stylesheet", "websocket", "eventsource"]
 async function networkRequests(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options] = parse(argv, { "--clear": "bool", "--filter": "value", "--type": "value", "--method": "value", "--status": "value", "--reload": "bool" });
   const page = await ctx.state.page();
-  const requestedTypes = typeof options["type"] === "string" ? options["type"].split(",").map((value) => pyLower(strip(value, isSpace))) : [];
+  const requestedTypes = typeof options["type"] === "string" ? options["type"].split(",").map((value) => trimSpace(value).toLowerCase()) : [];
   const needsCdpType = requestedTypes.some((type) => CDP_ONLY_TYPES.has(type));
   if (!page.networkOn && !options["reload"] && !needsCdpType) {
     const marks = watermarksOf(page);
@@ -187,7 +179,7 @@ function shownValue(value: unknown): string {
 }
 
 function isTextualMime(mimeType: string): boolean {
-  const lowered = pyLower(mimeType);
+  const lowered = mimeType.toLowerCase();
   return TEXT_TYPES.some((marker) => lowered.includes(marker));
 }
 
@@ -258,7 +250,7 @@ async function networkRequest(ctx: Ctx, argv: string[]): Promise<Result> {
   if (body === null && bodyError !== null) detail["bodyError"] = bodyError;
   const lines = [
     `${shownValue(given(entry, "method"))} ${shownValue(given(entry, "url"))}`,
-    pyRstrip(`status: ${shownValue(given(entry, "status"))} ${shownValue(entry["statusText"] ?? "")}`),
+    trimSpaceEnd(`status: ${shownValue(given(entry, "status"))} ${shownValue(entry["statusText"] ?? "")}`),
     "request headers:",
   ];
   for (const [key, value] of Object.entries(record(detail["headers"]))) lines.push(`  ${key}: ${shownValue(value)}`);
@@ -267,12 +259,6 @@ async function networkRequest(ctx: Ctx, argv: string[]): Promise<Result> {
   if (body !== null) lines.push("body:", !encoded ? body : `(base64, ${codePoints(body).length} chars)`);
   else if (bodyError !== null) lines.push(`body: (unavailable: ${bodyError})`);
   return new Result(detail, lines.join("\n"), true);
-}
-
-function pyRstrip(value: string): string {
-  let end = value.length;
-  while (end > 0 && isSpace(value[end - 1] as string)) end -= 1;
-  return value.slice(0, end);
 }
 
 function isoSeconds(milliseconds: number): string {
@@ -397,8 +383,8 @@ async function networkRoute(ctx: Ctx, argv: string[]): Promise<Result> {
     pattern: args[0] as string,
     abort: Boolean(options["abort"]),
     body: (options["body"] as string | undefined) ?? null,
-    types: types ? new Set(types.split(",").map((value) => pyLower(strip(value, isSpace)))) : null,
-    status: options["status"] ? pyIntArg(options["status"] as string) : 200,
+    types: types ? new Set(types.split(",").map((value) => trimSpace(value).toLowerCase())) : null,
+    status: options["status"] ? intArg(options["status"] as string) : 200,
     contentType: (options["content_type"] as string | undefined) ?? null,
   };
   await intercept(ctx, page, { patterns: ROUTE_PATTERNS }, (error) => error.during("network route"));
@@ -487,14 +473,14 @@ export function installRouter(ctx: Ctx): void {
 
 function contentTypeOf(route: Route, body: string): string {
   if (route.contentType) return route.contentType;
-  const first = codePoints(strip(body, isSpace))[0];
+  const first = codePoints(trimSpace(body))[0];
   return first === "{" || first === "[" ? "application/json" : "text/plain";
 }
 
 export async function handlePaused(ctx: Ctx, page: Page, params: Json): Promise<void> {
   const request = record(params["request"]);
   const url = text(request["url"] ?? "");
-  const kind = pyLower(text(params["resourceType"] ?? ""));
+  const kind = text(params["resourceType"] ?? "").toLowerCase();
   const requestId = params["requestId"];
   try {
     for (const route of [...captureOf(ctx.state).routes].reverse()) {

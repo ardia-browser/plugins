@@ -1,7 +1,7 @@
-import { codePoints } from "../pystr.ts";
+import { codePoints, compareText } from "./codepoints.ts";
 
-export type Block = readonly [number, number, number];
-export type Opcode = readonly [string, number, number, number, number];
+type Block = readonly [number, number, number];
+type Opcode = readonly [string, number, number, number, number];
 
 export class SequenceMatcher {
   readonly a: readonly string[];
@@ -163,4 +163,23 @@ export function unifiedDiff(a: readonly string[], b: readonly string[], fromfile
     }
   }
   return out;
+}
+
+export function getCloseMatches(word: string, possibilities: readonly string[], n = 3, cutoff = 0.6): string[] {
+  const scored: [number, string][] = [];
+  for (const candidate of possibilities) {
+    const score = new SequenceMatcher(candidate, word).ratio();
+    if (score >= cutoff) scored.push([score, candidate]);
+  }
+  scored.sort((x, y) => (x[0] !== y[0] ? y[0] - x[0] : compareText(y[1], x[1])));
+  return scored.slice(0, n).map(([, candidate]) => candidate);
+}
+
+export function didYouMean(name: string, candidates: readonly unknown[]): string {
+  const strings = candidates.filter((candidate): candidate is string => typeof candidate === "string");
+  const folded = strings.filter((candidate) => candidate.toLowerCase() === name.toLowerCase());
+  const found = folded.length > 0 ? folded : getCloseMatches(name, strings);
+  if (found.length === 0) return "";
+  const choices = found.length === 1 ? (found[0] as string) : `${found.slice(0, -1).join(", ")} or ${found[found.length - 1]}`;
+  return ` (did you mean ${choices}?)`;
 }

@@ -1,4 +1,4 @@
-import { ALPHA, CASEFOLD, DECIMAL_ZEROS, DIGIT, NOT_PRINTABLE, WORD } from "./unicode-data.ts";
+import { CASEFOLD, DECIMAL_ZEROS, DIGIT, NOT_PRINTABLE, WORD } from "./unicode-data.ts";
 
 type Ranges = { starts: Uint32Array; ends: Uint32Array };
 
@@ -33,7 +33,6 @@ function lazyRanges(text: string): (code: number) => boolean {
 const notPrintable = lazyRanges(NOT_PRINTABLE);
 const digit = lazyRanges(DIGIT);
 const word = lazyRanges(WORD);
-const alpha = lazyRanges(ALPHA);
 
 export function isPrintableCode(code: number): boolean {
   return !notPrintable(code);
@@ -46,11 +45,6 @@ export function isDigitCode(code: number): boolean {
 export function isWordCode(code: number): boolean {
   if (code < 0x80) return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f;
   return word(code);
-}
-
-export function isAlphaCode(code: number): boolean {
-  if (code < 0x80) return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
-  return alpha(code);
 }
 
 let zeros: Uint32Array | undefined;

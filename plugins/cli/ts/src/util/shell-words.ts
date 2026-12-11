@@ -1,9 +1,9 @@
-import { codePoints, joinPy } from "../pystr.ts";
-import { PyException } from "./str.ts";
+import { codePoints, joinSplit } from "./codepoints.ts";
+import { TypedError } from "./exceptions.ts";
 
 const UNSAFE = /[^A-Za-z0-9_@%+=:,./-]/;
 
-export function shlexQuote(text: string): string {
+export function quoteShellWord(text: string): string {
   if (!text) return "''";
   if (!UNSAFE.test(text)) return text;
   return `'${text.replaceAll("'", "'\"'\"'")}'`;
@@ -11,7 +11,7 @@ export function shlexQuote(text: string): string {
 
 const WHITESPACE = new Set([" ", "\t", "\r", "\n"]);
 
-export function shlexSplit(text: string): string[] {
+export function splitShellWords(text: string): string[] {
   const chars = codePoints(text);
   const out: string[] = [];
   let at = 0;
@@ -46,16 +46,16 @@ export function shlexSplit(text: string): string[] {
         }
       } else if (state === "'" || state === '"') {
         quoted = true;
-        if (!next) throw new PyException("ValueError", "No closing quotation");
+        if (!next) throw new TypedError("ValueError", "No closing quotation");
         if (next === state) state = "a";
         else if (next === "\\" && state === '"') {
           escapedState = state;
           state = next;
-        } else token = joinPy(token, next);
+        } else token = joinSplit(token, next);
       } else if (state === "\\") {
-        if (!next) throw new PyException("ValueError", "No escaped character");
-        if ((escapedState === "'" || escapedState === '"') && next !== state && next !== escapedState) token = joinPy(token, state);
-        token = joinPy(token, next);
+        if (!next) throw new TypedError("ValueError", "No escaped character");
+        if ((escapedState === "'" || escapedState === '"') && next !== state && next !== escapedState) token = joinSplit(token, state);
+        token = joinSplit(token, next);
         state = escapedState;
       } else {
         if (!next) {
@@ -71,10 +71,14 @@ export function shlexSplit(text: string): string[] {
         else if (next === "\\") {
           escapedState = "a";
           state = next;
-        } else token = joinPy(token, next);
+        } else token = joinSplit(token, next);
       }
     }
     if (!quoted && token === "") return out;
     out.push(token);
   }
+}
+
+export function joinShellWords(words: readonly string[]): string {
+  return words.map(quoteShellWord).join(" ");
 }

@@ -1,4 +1,3 @@
-import { codePoints } from "../../pystr.ts";
 import {
   type Candidate,
   CANDIDATE_KINDS,
@@ -9,6 +8,7 @@ import {
   selectorOf,
   sortCandidates,
 } from "./locators.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const ELEMENT_ACTIONS = ["click", "dblclick", "fill", "type", "select", "check", "uncheck", "hover", "focus", "press", "submit"] as const;
 export const PAGE_ACTIONS = ["open", "keyboard", "scroll", "wait", "back", "forward", "reload", "frame"] as const;

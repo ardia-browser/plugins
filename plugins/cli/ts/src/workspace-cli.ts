@@ -6,10 +6,13 @@ import { recordedSocketCode } from "./error-codes.ts";
 import { errnoOf, strerror } from "./paths.ts";
 import { shown } from "./printable.ts";
 import { readFd } from "./privatefs.ts";
-import { iterateOrEmpty, rstrip, strOf, truthy, Unsupported } from "./py.ts";
-import { DecodeError, loads, TooDeepToJudge, utf8DecodeMessage, utf8Failure } from "./pyjson.ts";
 import { pretty } from "./render.ts";
 import { type Context, failureOf, noteUnreachable, readStdin } from "./runner.ts";
+import { iterateOrEmpty, truthy } from "./util/values.ts";
+import { trimSpaceEnd } from "./util/space.ts";
+import { strOf } from "./util/repr.ts";
+import { Unsupported } from "./util/exceptions.ts";
+import { JsonDecodeError, loadJson, TooDeepToJudge, utf8DecodeMessage, utf8Failure } from "./util/json-decode.ts";
 
 const APPLY_TIMEOUT = 120;
 const TINTS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
@@ -266,7 +269,7 @@ function describeResult(result: Value, titles: Titles): string {
   if (op === "group.create") return `created group ${groupName(result)} with ${tabs.length} tab${tabs.length !== 1 ? "s" : ""}`;
   if (op === "group.ungroup") return `ungrouped ${groupName(result)}`;
   if (op.startsWith("group.")) return `${GROUP_PAST[op] ?? shown(op)} group ${groupName(result)}`;
-  return rstrip(`${VERBS[op] ?? shown(op)} ${tabs.join(", ")}`);
+  return trimSpaceEnd(`${VERBS[op] ?? shown(op)} ${tabs.join(", ")}`);
 }
 
 function hashable(id: Value): string | undefined {
@@ -432,10 +435,10 @@ function escapedText(raw: Buffer): string {
 function textOfInput(raw: Buffer, fromStdin: boolean): string {
   const failure = utf8Failure(raw);
   if (failure === undefined) return fromStdin ? raw.toString("utf8") : universalNewlines(raw.toString("utf8"));
-  if (!fromStdin || !surrogateEscapeLocale()) throw new DecodeError(utf8DecodeMessage(raw, failure));
+  if (!fromStdin || !surrogateEscapeLocale()) throw new JsonDecodeError(utf8DecodeMessage(raw, failure));
   const text = escapedText(raw);
-  loads(text);
-  throw new DecodeError(utf8DecodeMessage(raw, failure));
+  loadJson(text);
+  throw new JsonDecodeError(utf8DecodeMessage(raw, failure));
 }
 
 export async function runApply(context: Context, parsed: Parsed): Promise<number> {
@@ -454,9 +457,9 @@ export async function runApply(context: Context, parsed: Parsed): Promise<number
   }
   let doc: Value;
   try {
-    doc = loads(textOfInput(raw, fromStdin));
+    doc = loadJson(textOfInput(raw, fromStdin));
   } catch (error) {
-    if (error instanceof DecodeError) {
+    if (error instanceof JsonDecodeError) {
       context.complain(`ardia apply: that isn't JSON (${error.message})`);
       return 1;
     }

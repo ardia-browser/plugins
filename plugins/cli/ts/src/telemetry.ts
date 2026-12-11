@@ -6,13 +6,13 @@ import { abspath, envSet, join, realpath, uid } from "./paths.ts";
 import { closeDir, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, readFd } from "./privatefs.ts";
 import { pluginMode } from "./browse/route.ts";
 import { KNOWN_COMMANDS } from "./browse/tables.ts";
-import { isSpace, strip } from "./py.ts";
 import { appendToSpool, discardSpool, keepLocalCopy, startFlush } from "./spool.ts";
 import { reportingAllowed } from "./browse/metrics.ts";
 import { strerror } from "./libc.ts";
 import { recordUsage } from "./usage.ts";
 import { type Crash, exceptionProperties } from "./crash.ts";
 import { cliVersion, isDevBuild } from "./version.ts";
+import { trimSpace } from "./util/space.ts";
 
 export const SERVED_BY = "ts";
 export const LOGS_URL = "https://ardia.dev/otel/v1/logs";
@@ -60,7 +60,7 @@ export class Call {
 export type Target = { root: string; url: string; environment: string };
 
 function lowered(name: string): string {
-  return strip(process.env[name] ?? "", isSpace).toLowerCase();
+  return trimSpace(process.env[name] ?? "").toLowerCase();
 }
 
 export function shareable(): boolean {

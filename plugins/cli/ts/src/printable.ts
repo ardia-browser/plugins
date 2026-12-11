@@ -3,9 +3,9 @@ import { fstatSync, write } from "node:fs";
 import { interrupted as interruptRequested } from "./control.ts";
 import { writeSome, writeWhole, writtenBefore } from "./libc.ts";
 import { codeOf, errnoOf, strerror } from "./paths.ts";
-import { utf8 } from "./pystr.ts";
 import { constants } from "node:os";
 import { isatty } from "node:tty";
+import { utf8 } from "./util/codepoints.ts";
 
 function escaped(text: string, controls: RegExp): string {
   return text.replace(controls, (found) => `\\u${found.charCodeAt(0).toString(16).padStart(4, "0")}`);

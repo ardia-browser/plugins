@@ -1,6 +1,7 @@
-import { utf8 } from "../pystr.ts";
-import { isIPv4Address, isIPv6Address } from "./ipaddress.ts";
-import { PyException, reprText } from "./str.ts";
+import { hasLoneSurrogate, utf8 } from "./codepoints.ts";
+import { TypedError } from "./exceptions.ts";
+import { isIPv4Address, isIPv6Address } from "./ip-address.ts";
+import { reprText } from "./repr.ts";
 
 const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
@@ -8,20 +9,8 @@ function alwaysSafe(byte: number): boolean {
   return (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a) || byte === 0x5f || byte === 0x2e || byte === 0x2d || byte === 0x7e;
 }
 
-export function hasLoneSurrogate(text: string): boolean {
-  for (let index = 0; index < text.length; index += 1) {
-    const unit = text.charCodeAt(index);
-    if (unit >= 0xd800 && unit < 0xdc00) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next < 0xe000) index += 1;
-      else return true;
-    } else if (unit >= 0xdc00 && unit < 0xe000) return true;
-  }
-  return false;
-}
-
 export function encodeUtf8Strict(text: string): Buffer {
-  if (hasLoneSurrogate(text)) throw new PyException("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
+  if (hasLoneSurrogate(text)) throw new TypedError("UnicodeEncodeError", "'utf-8' codec can't encode character: surrogates not allowed");
   return utf8(text);
 }
 
@@ -102,8 +91,8 @@ function partition(text: string, separator: string): [string, string, string] {
   return at < 0 ? [text, "", ""] : [text.slice(0, at), separator, text.slice(at + separator.length)];
 }
 
-function invalid(message: string): PyException {
-  return new PyException("ValueError", message);
+function invalid(message: string): TypedError {
+  return new TypedError("ValueError", message);
 }
 
 function checkBracketedHost(hostname: string): void {
@@ -182,7 +171,7 @@ export function urlsplit(input: string, defaultScheme = ""): SplitResult {
   return { scheme, netloc, path: url, query, fragment };
 }
 
-export function hostInfo(netloc: string): [string, string | null] {
+function hostInfo(netloc: string): [string, string | null] {
   const hostinfo = netloc.slice(netloc.lastIndexOf("@") + 1);
   const [, open, bracketed] = partition(hostinfo, "[");
   let hostname: string;
@@ -232,7 +221,7 @@ const USES_PARAMS = new Set(["", "ftp", "hdl", "prospero", "http", "imap", "http
 
 type Parsed = { scheme: string; netloc: string; path: string; params: string; query: string; fragment: string };
 
-export function urlparse(url: string, defaultScheme = ""): Parsed {
+function urlparse(url: string, defaultScheme = ""): Parsed {
   const split = urlsplit(url, defaultScheme);
   let path = split.path;
   let params = "";

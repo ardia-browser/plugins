@@ -1,4 +1,3 @@
-import { formatG } from "../../pylib/format.ts";
 import {
   BrowseError,
   CdpError,
@@ -14,7 +13,8 @@ import { clock, cdpCall } from "../metrics.ts";
 import { Cancelled, checkCancelled, currentSignal, later } from "./cancel.ts";
 import { ATTACH_METHODS, ForbiddenCommand } from "./guard.ts";
 import { CdpLink, CommandFailed, CommandTimeout, ConnectionLost as LinkLost, type EventCallback, isObject, OpenFailed, report, timerMs } from "./link.ts";
-import { pyText, pyTruthy } from "./pyvalue.ts";
+import { formatG } from "../../util/numbers.ts";
+import { jsonStr, truthy } from "../../util/plain-values.ts";
 
 export const MAX_MESSAGE = 256 * 1024 * 1024;
 export const CONNECT_TIMEOUT = 10;
@@ -126,8 +126,8 @@ export function engineRefused(method: string, detail: unknown, code: unknown): b
 }
 
 export function failure(method: string, error: CommandFailed): BrowseError {
-  const detail = pyTruthy(error.detail) ? pyText(error.detail) : "The browser rejected the command";
-  const text = `${method}: ${detail} (code ${pyText(error.code)})`;
+  const detail = truthy(error.detail) ? jsonStr(error.detail) : "The browser rejected the command";
+  const text = `${method}: ${detail} (code ${jsonStr(error.code)})`;
   if (engineRefused(method, error.detail, error.code)) return new Gated(method, null, null, refusalReason(text, method));
   return new CdpError(method, detail, null, error.code);
 }
@@ -232,7 +232,7 @@ export class Browser {
     }
     cdpCall(started);
     const result = response["result"];
-    return (pyTruthy(result) ? result : {}) as CdpResult;
+    return (truthy(result) ? result : {}) as CdpResult;
   }
 
   async close(): Promise<void> {
@@ -258,7 +258,7 @@ export class Browser {
 export function detachUnclaimed(browser: Browser, result: unknown, session: string | null): void {
   if (!isObject(result)) return;
   const child = result["sessionId"];
-  if (!pyTruthy(child)) return;
+  if (!truthy(child)) return;
   browser.send("Target.detachFromTarget", { sessionId: child }, { session, timeout: DETACH_WAIT, signal: null }).catch(() => {});
 }
 

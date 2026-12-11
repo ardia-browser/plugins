@@ -1,12 +1,13 @@
 import { userInfo } from "node:os";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { home } from "../paths.ts";
-import { strOf } from "../py.ts";
-import { formatG, MethodError, Unreachable } from "../stream.ts";
+import { MethodError, Unreachable } from "../stream.ts";
 import { exitStatus, type GroupChild, SpawnFailed, spawnGroup } from "../proc/group.ts";
 import { strerror } from "../paths.ts";
 import type { Hook } from "./model.ts";
 import type { LogSink } from "./log.ts";
+import { strOf } from "../util/repr.ts";
+import { formatG } from "../util/numbers.ts";
 
 export const QUEUE_CAP = 100;
 export const KILL_GRACE = 5;

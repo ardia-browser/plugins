@@ -1,7 +1,3 @@
-import { roundTo, formatG } from "../../pylib/format.ts";
-import { unifiedDiff } from "../../pylib/difflib.ts";
-import { splitlines } from "../../pylib/str.ts";
-import { urlsplit } from "../../pylib/urllib.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { hydration } from "../act/react.ts";
@@ -18,10 +14,14 @@ import { navigate, pageTitle } from "./core.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
-import { readTextPy } from "./pyfile.ts";
-import { currentOrNew, frameOrMain, originOf, pyIntArg, refuseOnBorrowed, resolve } from "./shared.ts";
+import { currentOrNew, frameOrMain, originOf, intArg, refuseOnBorrowed, resolve } from "./shared.ts";
 import "../snapshot/collect.ts";
 import { siteToolsHeader } from "./tool.ts";
+import { formatG, roundTo } from "../../util/numbers.ts";
+import { unifiedDiff } from "../../util/diff.ts";
+import { splitlines } from "../../util/space.ts";
+import { urlsplit } from "../../util/url.ts";
+import { readTextFile } from "./text-files.ts";
 
 export type Header = { key: string; data: unknown; line: string };
 export const toolsHeader = (_ctx: Ctx, page: Page): Promise<Header | null> => siteToolsHeader(page);
@@ -46,7 +46,7 @@ const BULK_ATTRS = "(s, n) => ardiaBrowse.queryAll(s).slice(0, 1000).map((el) =>
 const BULK_BOXES = "(s) => ardiaBrowse.queryAll(s).slice(0, 1000).map((el) => ardiaBrowse.rect(el))";
 
 function intOption(value: unknown): number | null {
-  return value !== undefined && value !== null ? pyIntArg(String(value)) : null;
+  return value !== undefined && value !== null ? intArg(String(value)) : null;
 }
 
 function boxText(value: number): string {
@@ -290,12 +290,12 @@ export async function cmdDiff(ctx: Ctx, argv: string[]): Promise<Result> {
       { "--baseline": "value", "--selector": "value", "--compact": "bool", "--depth": "value", "--interactive": "bool" },
       { "-b": "--baseline", "-s": "--selector", "-c": "--compact", "-d": "--depth", "-i": "--interactive" },
     );
-    const before = options["baseline"] ? readTextPy(ctx.path(options["baseline"] as string)) : (ctx.state.lastSnapshot ?? "");
+    const before = options["baseline"] ? readTextFile(ctx.path(options["baseline"] as string)) : (ctx.state.lastSnapshot ?? "");
     const page = await ctx.state.page();
     const [after] = await take(ctx.state, page, {
       interactive: Boolean(options["interactive"]),
       compact: Boolean(options["compact"]),
-      depth: options["depth"] ? pyIntArg(options["depth"] as string) : null,
+      depth: options["depth"] ? intArg(options["depth"] as string) : null,
       selector: (options["selector"] as string | undefined) ?? null,
     });
     return diffResult(before, after);
@@ -318,7 +318,7 @@ export async function cmdDiff(ctx: Ctx, argv: string[]): Promise<Result> {
       await navigate(ctx, page, normalizeUrl(url), (options["wait_until"] as string | undefined) || "load");
       const [text] = await take(ctx.state, page, {
         compact: Boolean(options["compact"]),
-        depth: options["depth"] ? pyIntArg(options["depth"] as string) : null,
+        depth: options["depth"] ? intArg(options["depth"] as string) : null,
         selector: (options["selector"] as string | undefined) ?? null,
       });
       texts.push(text);

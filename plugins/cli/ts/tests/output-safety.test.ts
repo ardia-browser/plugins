@@ -14,8 +14,8 @@ import {
   UNTRUSTED_NOTICE,
   wrapUntrusted,
 } from "../src/browse/untrusted.ts";
-import { SPLIT_TEXT } from "../src/pystr.ts";
 import { addVaultSecret, base64Forms, clearSecrets, redact } from "../src/redact.ts";
+import { SPLIT_TEXT } from "../src/util/codepoints.ts";
 
 const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
 const FAMILY = "👨‍👩‍👧‍👦";

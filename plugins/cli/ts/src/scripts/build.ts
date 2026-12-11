@@ -4,12 +4,12 @@ import { installedDataDir } from "../control.ts";
 import { installRoot } from "../install.ts";
 import { parseText, type Value } from "../json.ts";
 import { codeOf, envSet, errnoOf, expandUser, home, purePath, realpath, strerror } from "../paths.ts";
-import { pyStrip, splitlines } from "../pylib/str.ts";
 import { Interrupted } from "./output.ts";
 import { run, RunTimedOut, SpawnFailed } from "../browse/auth/run.ts";
 import { Cancelled, withSignal } from "../browse/cdp/cancel.ts";
 import { displayPath, type RawSourceMap } from "./sourcemap.ts";
 import { type Meta, fileName, parseMeta, ScriptError } from "./userscript.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".css"];
 const CHROME_TARGET = "chrome130";
@@ -248,7 +248,7 @@ export async function build(given: string, sourcemap = false, dataDirs: readonly
       const reason = error instanceof SpawnFailed ? error.strerror : (codeOf(error) ?? String(error));
       throw new ScriptError(`can't run esbuild (${reason})`);
     }
-    const messages = pyStrip(done.stderr);
+    const messages = trimSpace(done.stderr);
     if (done.code !== 0) throw new ScriptError(messages ? `esbuild couldn't build ${path}:\n${messages}` : `esbuild couldn't build ${path}`);
     let inputs: string[];
     try {
@@ -264,7 +264,7 @@ export async function build(given: string, sourcemap = false, dataDirs: readonly
       data.sources = (Array.isArray(data.sources) ? data.sources : []).map((name) => displayPath(work, String(name)));
       mapping = data;
     }
-    const warnings = messages ? splitlines(messages).filter((line) => pyStrip(line)) : [];
+    const warnings = messages ? splitlines(messages).filter((line) => trimSpace(line)) : [];
     return { meta, source, path, js, sourcemap: mapping, warnings };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });

@@ -1,4 +1,3 @@
-import { roundHalfEven } from "../../pylib/format.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { ACTIONS_FOCUSED_FIELD, ACTIONS_FOCUSED_HERE, ACTIONS_INPUT_WATCH } from "../js/index.ts";
@@ -7,6 +6,7 @@ import type { Element, Page } from "../state/page.ts";
 import { record } from "../state/records.ts";
 import { monotonic } from "../state/wait.ts";
 import { budget } from "../changes/throttle.ts";
+import { roundHalfEven } from "../../util/numbers.ts";
 
 export const DELIVERY_TIMEOUT = 1.5;
 export const POLL = 0.05;
@@ -291,6 +291,3 @@ export async function pollTimes<T>(check: () => Promise<T>, checks: number): Pro
   }
 }
 
-export function pyInt(value: number): number {
-  return Math.trunc(value);
-}

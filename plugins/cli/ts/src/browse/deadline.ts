@@ -1,9 +1,9 @@
 import type { Value } from "../json.ts";
-import { reprStr } from "../py.ts";
 import { plainNumber, pythonFloat, secondsOf } from "./args.ts";
 import { builtinCrash, type PythonCrash } from "./errors.ts";
 import { BEHIND_SCRIPT_WAIT, COMMAND_LIMIT, DEFAULT_TIMEOUT_MS, LIMIT_MARGIN, LONG_COMMANDS, QUEUE_WAIT, SCRIPT_DEFAULT } from "./tables.ts";
 import { own } from "./engine/command.ts";
+import { reprText } from "../util/repr.ts";
 
 const PYTIME_LIMIT = 2 ** 63;
 
@@ -48,7 +48,7 @@ function timeoutOf(value: Value): number | PythonCrash {
   if (typeof value === "bigint") return Number(value) / 1000;
   const text = String(value);
   const parsed = pythonFloat(text);
-  if (parsed === undefined) return builtinCrash("ValueError", `could not convert string to float: ${reprStr(text)}`);
+  if (parsed === undefined) return builtinCrash("ValueError", `could not convert string to float: ${reprText(text)}`);
   return parsed / 1000;
 }
 

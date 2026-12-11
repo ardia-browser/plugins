@@ -1,10 +1,10 @@
 import { quote as jsonQuote } from "../json.ts";
-import { isSpace } from "../py.ts";
-import { codePoints } from "../pystr.ts";
-import { isIPv6Address } from "../pylib/ipaddress.ts";
-import { PyException } from "../pylib/str.ts";
-import { decimalValue, isAscii } from "../pylib/unicode.ts";
-import { encodeUtf8Strict, quote, quotePlus, unquote, unquotePlus, urlsplit } from "../pylib/urllib.ts";
+import { isSpace } from "../util/space.ts";
+import { codePoints } from "../util/codepoints.ts";
+import { isIPv6Address } from "../util/ip-address.ts";
+import { TypedError } from "../util/exceptions.ts";
+import { decimalValue, isAscii } from "../util/unicode.ts";
+import { encodeUtf8Strict, quote, quotePlus, unquote, unquotePlus, urlsplit } from "../util/url.ts";
 
 export const DEFAULT_PORTS: Readonly<Record<string, number>> = { http: 80, https: 443 };
 const FORBIDDEN = /[\\\s\x00-\x1f\x7f]/;
@@ -205,7 +205,7 @@ function splitOrNull(url: string): ReturnType<typeof urlsplit> | null {
   try {
     return urlsplit(url);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return null;
+    if (error instanceof TypedError && error.type === "ValueError") return null;
     throw error;
   }
 }

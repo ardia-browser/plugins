@@ -2,8 +2,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Cancelled, shield, sleep, withSignal } from "../../src/browse/cdp/cancel.ts";
 import { checkMessage, FORBIDDEN_METHODS, ForbiddenCommand } from "../../src/browse/cdp/guard.ts";
 import { CdpLink, CommandFailed, CommandTimeout, ConnectionLost, OpenFailed } from "../../src/browse/cdp/link.ts";
-import { pyText, pyTruthy } from "../../src/browse/cdp/pyvalue.ts";
 import { BINARY, type Conn, echo, frame, PING, RawPeer, TEXT, until } from "./rawpeer.ts";
+import { jsonStr, truthy } from "../../src/util/plain-values.ts";
 
 setDefaultTimeout(30_000);
 const peers: RawPeer[] = [];
@@ -297,8 +297,8 @@ describe("the link", () => {
 
 describe("Python values", () => {
   test("truthiness and str() of JSON values", () => {
-    expect([null, false, 0, "", [], {}].map(pyTruthy)).toEqual([false, false, false, false, false, false]);
-    expect([true, 1, "a", [0], { a: 0 }].map(pyTruthy)).toEqual([true, true, true, true, true]);
-    expect([null, true, -32000, 1.5, 1e21, "x", [1, "a"], { k: null }].map(pyText)).toEqual(["None", "True", "-32000", "1.5", "1000000000000000000000", "x", "[1, 'a']", "{'k': None}"]);
+    expect([null, false, 0, "", [], {}].map(truthy)).toEqual([false, false, false, false, false, false]);
+    expect([true, 1, "a", [0], { a: 0 }].map(truthy)).toEqual([true, true, true, true, true]);
+    expect([null, true, -32000, 1.5, 1e21, "x", [1, "a"], { k: null }].map(jsonStr)).toEqual(["None", "True", "-32000", "1.5", "1000000000000000000000", "x", "[1, 'a']", "{'k': None}"]);
   });
 });

@@ -1,10 +1,10 @@
-import { PythonError } from "./py.ts";
 import { crashValue } from "./crash.ts";
 import { constants } from "node:os";
 import { errnoOf, NeedsPython } from "./paths.ts";
-import { effects } from "./pyos.ts";
 import { inert, jsonSafe, toStderr, writeAll } from "./printable.ts";
 import { Call, finish } from "./telemetry.ts";
+import { PythonError } from "./util/exceptions.ts";
+import { effects } from "./util/os-errors.ts";
 
 const SHARED_VALUE_FLAGS = ["--port", "--ws", "--data-dir", "--timeout"];
 const SHARED_BOOL_FLAGS = ["--json"];

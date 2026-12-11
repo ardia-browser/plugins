@@ -1,4 +1,4 @@
-import { pyLen } from "./str.ts";
+import { codePointCount } from "./codepoints.ts";
 
 const HEXTET_COUNT = 8;
 
@@ -51,7 +51,7 @@ function splitMax(text: string, separator: string, maxsplit: number): string[] {
 }
 
 function ipv6Ok(text: string): boolean {
-  if (text === "" || pyLen(text) > 45) return false;
+  if (text === "" || codePointCount(text) > 45) return false;
   const maxParts = HEXTET_COUNT + 1;
   const parts = splitMax(text, ":", maxParts);
   if (parts.length < 3) return false;

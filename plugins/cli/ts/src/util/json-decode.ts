@@ -1,38 +1,48 @@
-import { dumps, Float, type JsonObject, type Value } from "./json.ts";
-import { codePoints } from "./pystr.ts";
+import { dumps, Float, type JsonObject, type Value } from "../json.ts";
+import { codePoints } from "./codepoints.ts";
+import { MAX_INT_DIGITS } from "./numbers.ts";
 
-const PY_INT_MAX_STR_DIGITS = 4300;
-const JSON_SPACE = new Set([" ", "\t", "\n", "\r"]);
-const SIMPLE_ESCAPES: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
-export const PY_JSON_RECURSION_LIMIT = 9994;
+const SPACE = new Set([" ", "\t", "\n", "\r"]);
+const ESCAPES: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const LOAD_DEPTH_LIMIT = 9994;
+const DECODE_DEPTH_LIMIT = 9995;
 
-export class DecodeError extends Error {
+export class JsonDecodeError extends Error {
+  readonly pos: number;
+  readonly lineno: number;
+  readonly colno: number;
+
   constructor(
-    message: string,
-    readonly msg: string = message,
-    readonly lineno: number = 1,
-    readonly colno: number = 1,
-    readonly pos: number = 0,
+    readonly msg: string,
+    at?: { pos: number; lineno: number; colno: number },
   ) {
-    super(message);
+    super(at === undefined ? msg : `${msg}: line ${at.lineno} column ${at.colno} (char ${at.pos})`);
+    this.pos = at?.pos ?? 0;
+    this.lineno = at?.lineno ?? 1;
+    this.colno = at?.colno ?? 1;
   }
 }
 
-export { DecodeError as JsonDecodeError };
-
 export class JsonValueError extends Error {}
 
-export type LoadOptions = { constants?: (token: string) => never; finite?: boolean };
-
-export function isLoneSurrogate(text: string): boolean {
-  return /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(text);
+export class JsonTooDeep extends Error {
+  constructor(readonly kind: "array" | "object") {
+    super(`maximum recursion depth exceeded while decoding a JSON ${kind} from a unicode string`);
+  }
 }
 
 export class Refused extends Error {}
 
 export class TooDeepToJudge extends Error {}
 
-export type Strictness = { what: string } | undefined;
+type DecodeOptions = {
+  depthLimit?: number;
+  strict?: { what: string };
+  constant?: (token: string) => Value;
+  finite?: boolean;
+  intTooLong?: (message: string) => Error;
+  fromBytes?: boolean;
+};
 
 class Stop {
   constructor(readonly at: number) {}
@@ -40,34 +50,26 @@ class Stop {
 
 const isDigit = (ch: string | undefined) => ch !== undefined && ch >= "0" && ch <= "9";
 
-function hexValue(ch: string | undefined): number | undefined {
-  if (ch === undefined || !/^[0-9a-fA-F]$/.test(ch)) return undefined;
-  return Number.parseInt(ch, 16);
-}
-
-function digitLimitMessage(count: number): string {
-  return `Exceeds the limit (${PY_INT_MAX_STR_DIGITS} digits) for integer string conversion: value has ${count} digits; use sys.set_int_max_str_digits() to increase the limit`;
-}
-
 class Decoder {
   private depth = 0;
 
   constructor(
     private readonly cp: string[],
-    private readonly strict: Strictness,
-    private readonly recursionLimit: number,
-    private readonly options: LoadOptions = {},
+    private readonly options: DecodeOptions,
   ) {}
 
-  fail(message: string, at: number): never {
-    const before = this.cp.slice(0, at);
-    const line = before.filter((ch) => ch === "\n").length + 1;
-    const column = at - before.lastIndexOf("\n");
-    throw new DecodeError(`${message}: line ${line} column ${column} (char ${at})`, message, line, column, at);
+  fail(msg: string, pos: number): never {
+    const before = this.cp.slice(0, pos);
+    const lineno = before.filter((ch) => ch === "\n").length + 1;
+    throw new JsonDecodeError(msg, { pos, lineno, colno: pos - before.lastIndexOf("\n") });
+  }
+
+  private refuse(message: string): never {
+    throw new Refused(`${this.options.strict?.what} ${message}`);
   }
 
   space(at: number): number {
-    while (at < this.cp.length && JSON_SPACE.has(this.cp[at] as string)) at += 1;
+    while (at < this.cp.length && SPACE.has(this.cp[at] as string)) at += 1;
     return at;
   }
 
@@ -75,15 +77,10 @@ class Decoder {
     return this.cp.slice(at, at + word.length).join("") === word;
   }
 
-  private refuse(message: string): never {
-    throw new Refused(`${this.strict?.what} ${message}`);
-  }
-
-  private constant(name: string): Value {
-    if (this.strict !== undefined) this.refuse(`has ${name}, which isn't JSON`);
-    if (this.options.constants !== undefined) this.options.constants(name);
-    if (name === "NaN") return new Float(Number.NaN);
-    return new Float(name === "Infinity" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
+  private constant(token: string): Value {
+    if (this.options.strict !== undefined) this.refuse(`has ${token}, which isn't JSON`);
+    if (this.options.constant !== undefined) return this.options.constant(token);
+    return new Float(token === "NaN" ? Number.NaN : token === "Infinity" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
   }
 
   value(at: number): [Value, number] {
@@ -92,9 +89,9 @@ class Decoder {
     if (ch === '"') return this.string(at + 1);
     if (ch === "{" || ch === "[") {
       this.depth += 1;
-      if (this.depth > this.recursionLimit) {
-        if (this.strict !== undefined) this.refuse(`is nested deeper than 64 levels`);
-        throw new DecodeError("maximum recursion depth exceeded while decoding a JSON array from a unicode string");
+      if (this.depth > (this.options.depthLimit ?? DECODE_DEPTH_LIMIT)) {
+        if (this.options.strict !== undefined) this.refuse("is nested deeper than 64 levels");
+        throw new JsonTooDeep(ch === "{" ? "object" : "array");
       }
       const found = ch === "{" ? this.object(at + 1) : this.array(at + 1);
       this.depth -= 1;
@@ -113,8 +110,8 @@ class Decoder {
     const cp = this.cp;
     let at = start;
     if (cp[at] === "-") at += 1;
-    if (isDigit(cp[at]) && cp[at] !== "0") while (isDigit(cp[at])) at += 1;
-    else if (cp[at] === "0") at += 1;
+    if (cp[at] === "0") at += 1;
+    else if (isDigit(cp[at])) while (isDigit(cp[at])) at += 1;
     else throw new Stop(start);
     let float = false;
     if (cp[at] === "." && isDigit(cp[at + 1])) {
@@ -123,13 +120,13 @@ class Decoder {
       while (isDigit(cp[at])) at += 1;
     }
     if (cp[at] === "e" || cp[at] === "E") {
-      const mark = at;
-      at += 1;
-      if (cp[at] === "-" || cp[at] === "+") at += 1;
-      const digits = at;
-      while (isDigit(cp[at])) at += 1;
-      if (at > digits) float = true;
-      else at = mark;
+      let probe = at + 1;
+      if (cp[probe] === "-" || cp[probe] === "+") probe += 1;
+      if (isDigit(cp[probe])) {
+        float = true;
+        at = probe;
+        while (isDigit(cp[at])) at += 1;
+      }
     }
     const literal = cp.slice(start, at).join("");
     return [float ? this.floatOf(literal) : this.intOf(literal), at];
@@ -137,27 +134,25 @@ class Decoder {
 
   private floatOf(literal: string): Value {
     const value = Number(literal);
-    if (this.strict !== undefined && !Number.isFinite(value)) this.refuse(`has the number ${literal.slice(0, 24)}, which is too large for JSON`);
+    if (this.options.strict !== undefined && !Number.isFinite(value)) this.refuse(`has the number ${literal.slice(0, 24)}, which is too large for JSON`);
     if (this.options.finite && !Number.isFinite(value)) throw new JsonValueError(`${literal} is too large a number`);
     return new Float(value);
   }
 
   private intOf(literal: string): Value {
     const count = literal.length - (literal.startsWith("-") ? 1 : 0);
-    if (count > PY_INT_MAX_STR_DIGITS) throw new DecodeError(digitLimitMessage(count));
+    if (count > MAX_INT_DIGITS) {
+      const message = `Exceeds the limit (${MAX_INT_DIGITS} digits) for integer string conversion: value has ${count} digits; use sys.set_int_max_str_digits() to increase the limit`;
+      throw this.options.intTooLong?.(message) ?? new JsonValueError(message);
+    }
     const value = BigInt(literal);
-    if (this.strict !== undefined && !Number.isFinite(Number(value))) this.refuse(`has the number ${literal.slice(0, 24)}…, which is too large for JSON`);
+    if (this.options.strict !== undefined && !Number.isFinite(Number(value))) this.refuse(`has the number ${literal.slice(0, 24)}…, which is too large for JSON`);
     return value;
   }
 
   private quad(at: number): number | undefined {
-    let unit = 0;
-    for (let index = at; index < at + 4; index += 1) {
-      const digit = hexValue(this.cp[index]);
-      if (digit === undefined) return undefined;
-      unit = unit * 16 + digit;
-    }
-    return unit;
+    const digits = this.cp.slice(at, at + 4).join("");
+    return /^[0-9a-fA-F]{4}$/.test(digits) ? Number.parseInt(digits, 16) : undefined;
   }
 
   private string(start: number): [string, number] {
@@ -181,16 +176,14 @@ class Decoder {
       const escape = cp[next] as string;
       if (escape !== "u") {
         end = next + 1;
-        const simple = SIMPLE_ESCAPES[escape];
+        const simple = ESCAPES[escape];
         if (simple === undefined) this.fail("Invalid \\escape", end - 2);
         parts.push(simple);
         continue;
       }
-      next += 1;
-      end = next + 4;
-      if (end > cp.length) this.fail("Invalid \\uXXXX escape", next - 1);
-      const unit = this.quad(next);
-      if (unit === undefined) this.fail("Invalid \\uXXXX escape", end - 5);
+      end = next + 5;
+      const unit = this.quad(next + 1);
+      if (unit === undefined) this.fail("Invalid \\uXXXX escape", next);
       let point = unit;
       if (unit >= 0xd800 && unit < 0xdc00 && end + 6 < cp.length && cp[end] === "\\" && cp[end + 1] === "u") {
         const low = this.quad(end + 2);
@@ -225,7 +218,7 @@ class Decoder {
     }
     const found: JsonObject = new Map();
     for (const [key, item] of pairs) {
-      if (this.strict !== undefined && found.has(key)) this.refuse(`has the key ${dumps(key, "compact", true)} twice`);
+      if (this.options.strict !== undefined && found.has(key)) this.refuse(`has the key ${dumps(key, "compact", true)} twice`);
       found.set(key, item);
     }
     return [found, at + 1];
@@ -248,38 +241,45 @@ class Decoder {
   }
 
   decode(): Value {
-    if (this.cp[0] === "﻿") this.fail("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0);
-    const start = this.space(0);
-    let found: [Value, number];
+    if (!this.options.fromBytes && this.cp[0] === "\ufeff") this.fail("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0);
     try {
-      found = this.value(start);
+      const [found, after] = this.value(this.space(0));
+      const end = this.space(after);
+      if (end !== this.cp.length) this.fail("Extra data", end);
+      return found;
     } catch (error) {
       if (error instanceof Stop) this.fail("Expecting value", error.at);
       throw error;
     }
-    const end = this.space(found[1]);
-    if (end !== this.cp.length) this.fail("Extra data", end);
-    return found[0];
   }
 }
 
-export function loads(text: string, strict: Strictness | LoadOptions = undefined, recursionLimit = PY_JSON_RECURSION_LIMIT): Value {
-  const strictness = strict !== undefined && "what" in strict ? strict : undefined;
-  const options = strict !== undefined && !("what" in strict) ? strict : {};
-  const decoder = new Decoder(codePoints(text), strictness, recursionLimit, options);
+export function decodeJson(text: string, options: DecodeOptions = {}): Value {
+  return new Decoder(codePoints(text), options).decode();
+}
+
+export function loadJson(text: string, options: Omit<DecodeOptions, "depthLimit" | "intTooLong" | "fromBytes"> = {}): Value {
   try {
-    return decoder.decode();
+    return decodeJson(text, { ...options, depthLimit: LOAD_DEPTH_LIMIT, intTooLong: (message) => new JsonDecodeError(message) });
   } catch (error) {
-    if (error instanceof Stop) decoder.fail("Expecting value", error.at);
+    if (error instanceof JsonTooDeep) throw new JsonDecodeError(error.message);
     if (error instanceof RangeError) throw new TooDeepToJudge();
     throw error;
   }
 }
 
-function utf8Need(lead: number): [number, number, number] {
+export function noConstants(token: string): never {
+  throw new JsonValueError(`${token} isn't valid JSON`);
+}
+
+export function parseConfigJson(text: string): Value {
+  return decodeJson(text, { constant: noConstants, finite: true });
+}
+
+function utf8Need(lead: number, surrogatePass: boolean): [number, number, number] {
   if (lead >= 0xc2 && lead <= 0xdf) return [1, 0x80, 0xbf];
   if (lead === 0xe0) return [2, 0xa0, 0xbf];
-  if (lead === 0xed) return [2, 0x80, 0x9f];
+  if (lead === 0xed) return [2, 0x80, surrogatePass ? 0xbf : 0x9f];
   if (lead >= 0xe1 && lead <= 0xef) return [2, 0x80, 0xbf];
   if (lead === 0xf0) return [3, 0x90, 0xbf];
   if (lead === 0xf4) return [3, 0x80, 0x8f];
@@ -287,16 +287,16 @@ function utf8Need(lead: number): [number, number, number] {
   return [0, 0, 0];
 }
 
-export type Utf8Failure = { start: number; end: number; reason: string };
+type Utf8Failure = { start: number; end: number; reason: string };
 
-export function utf8Failure(bytes: Uint8Array): Utf8Failure | undefined {
+export function utf8Failure(bytes: Uint8Array, surrogatePass = false): Utf8Failure | undefined {
   for (let at = 0; at < bytes.length; ) {
     const lead = bytes[at] as number;
     if (lead < 0x80) {
       at += 1;
       continue;
     }
-    const [more, low, high] = utf8Need(lead);
+    const [more, low, high] = utf8Need(lead, surrogatePass);
     if (more === 0) return { start: at, end: at + 1, reason: "invalid start byte" };
     for (let index = 1; index <= more; index += 1) {
       const byte = bytes[at + index];

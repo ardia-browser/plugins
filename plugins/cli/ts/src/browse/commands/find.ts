@@ -1,11 +1,7 @@
-import { SequenceMatcher } from "../../pylib/difflib.ts";
-import { casefold } from "../../pylib/unicode.ts";
-import { joinedWords } from "../../pylib/str.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { pyIntArg } from "../pyerror.ts";
 import { shownName } from "../snapshot/render.ts";
 import { ROLE_NAMES } from "../snapshot/tree.ts";
 import type { Element, Page } from "../state/page.ts";
@@ -15,11 +11,15 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { findAct } from "../act/find-act.ts";
 import { need, parse } from "./parse.ts";
-import { shlexQuote } from "../../pylib/shlex.ts";
 import { frameOrMain } from "./shared.ts";
 import { checkedState, ELEMENT_STATES, elementIs } from "./read.ts";
 import { descendantsOf, inScope, type Scope, scopedMatches, scopeOf, WITHIN_FLAG } from "./find-act.ts";
 import { tracksBorrowedNav } from "./borrowed.ts";
+import { SequenceMatcher } from "../../util/diff.ts";
+import { casefold } from "../../util/unicode.ts";
+import { joinedWords } from "../../util/space.ts";
+import { intArg } from "../errors.ts";
+import { quoteShellWord } from "../../util/shell-words.ts";
 
 export const FIND_ACTIONS = ["click", "fill", "type", "press", "check", "uncheck", "select", "hover", "focus", "dblclick", "text", "is"];
 export const FIND_LOCATORS = ["role", "text", "label", "placeholder", "alt", "title", "testid", "first", "last", "nth"];
@@ -156,7 +156,7 @@ export async function withClosest(ctx: Ctx, page: Page, miss: RoleMiss): Promise
     nearest.ref !== null
       ? `; closest: ${miss.shown} "${name}" ${nearest.ref}`
       : `; closest: ${miss.shown} "${name}", ${nearest.count}${nearest.partial ? "+" : ""} of them ` +
-        `(find role ${miss.role} <action> --name ${shlexQuote(nearest.name)} --exact --nth <n>, from 0)`;
+        `(find role ${miss.role} <action> --name ${quoteShellWord(nearest.name)} --exact --nth <n>, from 0)`;
   const closest = nearest.ref !== null ? { ref: nearest.ref, name: nearest.name } : { name: nearest.name, count: nearest.count, partial: nearest.partial };
   return new BrowseError(`${miss.opening}${lead}${miss.listing}`, { ...miss.details, closest }, "not_found");
 }
@@ -347,7 +347,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   let rest: string[];
   if (locator === "nth") {
     need(args, 2, "find nth <index> <selector> [action] [text]");
-    index = pyIntArg(args[0] as string);
+    index = intArg(args[0] as string);
     value = args[1] as string;
     rest = args.slice(2);
   } else {

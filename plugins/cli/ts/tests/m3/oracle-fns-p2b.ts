@@ -5,9 +5,9 @@ import { drawAnnotations, thresholdOf } from "../../src/browse/media/draw.ts";
 import { comparePngs, crc32, decodePng, encodePng, Image, PngCorrupt } from "../../src/browse/media/png.ts";
 import { bezierPoint, controlPoints, CubicBezier, fittsDuration, keyEvents, minimumJerk, moveDuration, pauseAfter, type Point, roundCoordinate, tremorSigma } from "../../src/browse/input/human.ts";
 import { humanizeDefault, parseCombo, parseKey } from "../../src/browse/input/keys.ts";
-import { Random } from "../../src/pylib/random.ts";
 
 import { num, text, toValue } from "./values.ts";
+import { Random } from "../../src/util/mersenne.ts";
 
 const f = (value: number) => new Float(value);
 

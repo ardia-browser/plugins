@@ -6,15 +6,17 @@ import { commandLimit, givenTimeout, queueWait, secondsOf } from "../../src/brow
 import { clean, Metrics, recordRendered } from "../../src/browse/metrics.ts";
 import * as shape from "../../src/browse/shape.ts";
 import { addSecret, clearSecrets, redact, RedactingStream, unsafeTail } from "../../src/redact.ts";
-import { isIPv4Address, isIPv6Address } from "../../src/pylib/ipaddress.ts";
-import { formatG, roundHalfEven, roundTo } from "../../src/pylib/format.ts";
-import { compareText, PyException, pyFloat, pyInt, pyLen, reprText } from "../../src/pylib/str.ts";
-import { casefold } from "../../src/pylib/unicode.ts";
-import { quote, quotePlus, unquote, unquotePlus, urlsplit } from "../../src/pylib/urllib.ts";
 import { bool, float, num, optionalFloat, optionalText, text, texts, toValue } from "./values.ts";
 import { P2_FUNCTIONS } from "./oracle-fns-p2.ts";
 import { P3_FUNCTIONS } from "./oracle-fns-p3.ts";
 import { D7_FUNCTIONS } from "./oracle-fns-d7.ts";
+import { isIPv4Address, isIPv6Address } from "../../src/util/ip-address.ts";
+import { formatG, parseFloatText, parseIntText, roundHalfEven, roundTo } from "../../src/util/numbers.ts";
+import { codePointCount, compareText } from "../../src/util/codepoints.ts";
+import { TypedError } from "../../src/util/exceptions.ts";
+import { reprText } from "../../src/util/repr.ts";
+import { casefold } from "../../src/util/unicode.ts";
+import { quote, quotePlus, unquote, unquotePlus, urlsplit } from "../../src/util/url.ts";
 
 type Fn = (...args: Value[]) => Value;
 
@@ -80,8 +82,8 @@ function urlFields(url: flowurl.Url): Value {
 }
 
 function pyRound(value: number): bigint {
-  if (Number.isNaN(value)) throw new PyException("ValueError", "cannot convert float NaN to integer");
-  if (!Number.isFinite(value)) throw new PyException("OverflowError", "cannot convert float infinity to integer");
+  if (Number.isNaN(value)) throw new TypedError("ValueError", "cannot convert float NaN to integer");
+  if (!Number.isFinite(value)) throw new TypedError("OverflowError", "cannot convert float infinity to integer");
   return BigInt(roundHalfEven(value));
 }
 
@@ -107,7 +109,7 @@ export const PURE: Record<string, Fn> = {
   "redact.unsafe_tail": (secrets, value) => {
     setSecrets(secrets);
     const body = text(value);
-    return BigInt(pyLen(body.slice(body.length - unsafeTail(body))));
+    return BigInt(codePointCount(body.slice(body.length - unsafeTail(body))));
   },
   "redact.stream": (secrets, chunks) => {
     setSecrets(secrets);
@@ -155,13 +157,13 @@ export const PURE: Record<string, Fn> = {
   "urllib.quote_plus": (value, safe) => quotePlus(text(value), text(safe)),
   "ipaddress.kind": (value) => (isIPv4Address(text(value)) ? "IPv4Address" : isIPv6Address(text(value)) ? "IPv6Address" : "none"),
   "py.repr": (value) => reprText(text(value)),
-  "py.int": (value) => pyInt(text(value)),
-  "py.float": (value) => new Float(pyFloat(text(value))),
+  "py.int": (value) => parseIntText(text(value)),
+  "py.float": (value) => new Float(parseFloatText(text(value))),
   "py.casefold": (value) => casefold(text(value)),
   "py.format_g": (value, precision) => formatG(num(value), num(precision)),
   "py.round": (value) => pyRound(num(value)),
   "py.round_to": (value, digits) => new Float(roundTo(num(value), num(digits))),
-  "py.len": (value) => BigInt(pyLen(text(value))),
+  "py.len": (value) => BigInt(codePointCount(text(value))),
   ...P2_FUNCTIONS,
   ...P3_FUNCTIONS,
   ...D7_FUNCTIONS,

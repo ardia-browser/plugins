@@ -1,6 +1,4 @@
 import { type Value } from "../../json.ts";
-import { codePoints } from "../../pystr.ts";
-import { hostnameOf, urlsplit } from "../../pylib/urllib.ts";
 import { redact } from "../../redact.ts";
 import { pyLoads } from "../cdp/params.ts";
 import { Cancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
@@ -14,6 +12,8 @@ import type { Page } from "../state/page.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
+import { codePoints } from "../../util/codepoints.ts";
+import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
 export const SECRET_LIMIT = 200;
