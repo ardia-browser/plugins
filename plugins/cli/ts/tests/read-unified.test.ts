@@ -304,6 +304,40 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     expect(((direct.data as Record<string, unknown>)["pages"] as PageRecord[])[0]?.["source"]).toBe("browser");
   });
 
+  test("a body the in-tab fetch cut at its size limit falls back to a tab, and --fetch notes the cut", async () => {
+    const { state } = makeState("https://docs.example/home");
+    const tabCalls: string[] = [];
+    readers.fetchInTab = async (_page, urls) => ({
+      overall: 15,
+      raw: urls.map((url) => ({
+        url,
+        finalUrl: url,
+        status: 200,
+        ok: true,
+        contentType: "text/html",
+        wasHtml: true,
+        binary: false,
+        truncated: true,
+        body: RICH_HTML("Big", "Very long page content that ran past the byte budget. "),
+      })),
+    });
+    readers.readIn = async (_page, url): Promise<PageRecord> => {
+      tabCalls.push(url);
+      return { url, finalUrl: url, source: "browser", title: "Whole", text: "Whole page from the tab" };
+    };
+    const ctx = { state, options: {}, stdin: null } as never;
+    const unified = await cmdRead(ctx, ["https://docs.example/big"]);
+    const unifiedPages = (unified.data as Record<string, unknown>)["pages"] as PageRecord[];
+    expect(tabCalls).toEqual(["https://docs.example/big"]);
+    expect(unifiedPages[0]?.["source"]).toBe("browser");
+
+    const fetchOnly = await cmdRead(ctx, ["--fetch", "https://docs.example/big"]);
+    const fetchPages = (fetchOnly.data as Record<string, unknown>)["pages"] as PageRecord[];
+    expect(tabCalls).toEqual(["https://docs.example/big"]);
+    expect(fetchPages[0]?.["source"]).toBe("fetch");
+    expect(String(fetchPages[0]?.["note"])).toContain("size limit");
+  });
+
   test("rejects conflicting read mode flags and invalid --max-chars", async () => {
     const { state } = makeState("https://docs.example/");
     const ctx = { state, options: {}, stdin: null } as never;

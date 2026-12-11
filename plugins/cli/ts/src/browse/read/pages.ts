@@ -1267,6 +1267,8 @@ function fetchedRecordOf(
     if (fallbackAllowed) return null;
     return { url, finalUrl, status, source: "fetch", error: `${type || "the body"} isn't text; \`ardia browse read --tabs ${url}\` loads it in a tab` };
   }
+  const truncated = Boolean(rawItem["truncated"]);
+  if (fallbackAllowed && truncated) return null;
   if (fallbackAllowed && status !== null && status >= 400) return null;
   if (fallbackAllowed && finalUrl && hashRouted(finalUrl)) return null;
   if (fallbackAllowed && looksLikeLoginRedirect(url, finalUrl)) return null;
@@ -1306,7 +1308,9 @@ function fetchedRecordOf(
     text: postProcess(rawText, options),
   };
   const challenge = botCheck(title, String(out["text"]), status);
-  if (challenge) out["note"] = challenge;
+  const cutNote = truncated ? `the in-tab fetch stopped at its size limit, so this is only the start of the page; \`ardia browse read --tabs ${url}\` reads it whole` : null;
+  const notes = [challenge, cutNote].filter((note) => note);
+  if (notes.length) out["note"] = notes.join("; ");
   if (status !== null && status >= 400) out["error"] = `HTTP ${status}`;
   return out;
 }

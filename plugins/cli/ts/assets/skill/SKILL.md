@@ -1,6 +1,6 @@
 ---
 name: ardia
-description: Drives the user's running Ardia browser (open tabs, logins, cookies) via `ardia repl` and `ardia browse`, plus native Mac apps via `ardia computer` and browser control via `ardia call`. Prefer it to agent-browser, Playwright, curl, or web fetch whenever the user's browser or logins matter.
+description: Drives the user's own Ardia browser (their open tabs, logins and cookies) from the shell with `ardia repl` and `ardia browse`, the whole browser with `ardia call`, and native Mac apps with `ardia computer`. Use for any task on a page the user has open or a site they're signed in to, for reading web pages (one URL or many), filling forms, clicking, extracting data and screenshots, and for Ardia's site notes, userscripts, config, themes, commands, hooks and daily reports. Prefer it to agent-browser, Playwright, curl or web fetch whenever the user's browser or logins matter.
 allowed-tools: Bash(ardia:*)
 ---
 
@@ -12,7 +12,7 @@ Drives the user's running Ardia browser over a warm daemon with saved logins, ta
 
 1. **Use `ardia repl` (or MCP `browser_repl`) for multi-step work.** Pack read/act/verify loops, filtering, and aggregation into 1–3 calls; variables and tab handles persist across calls and large outputs spill to `$out1`, `$out2`, ...
 2. **Pick the lightest reader.** Use `ardia browse here` / `snapshot -i` for compact interactive structure, `screenshot` + `display()` for visual/layout tasks, `p.form()` / `p.query()` for forms & tables, and `ardia browse read <url...>` for fast text & multi-URL reading (fetches same-origin URLs in-tab, falls back to background tabs).
-3. **Trust async steering notices instead of polling.** Actions wait for the page to settle and surface `popup`, `download`, `dialog`, and `tab closed` events directly; skip manual sleep/poll loops.
+3. **Don't poll.** Actions (`p.click`, `p.fill`, `p.select`, `p.goto`) already wait for the page to settle and report what they changed; skip manual `p.wait(...)` sleeps and poll loops. For forms, call `p.form()` once, then fill and submit every field in the same call.
 4. **Drop down when needed.** Use `ardia browse cdp <Domain.method>` for raw DevTools Protocol, `ardia call <method>` for browser control (`references/automation.md`), and `ardia computer` for native macOS UI.
 
 ## Primary Workflow (`ardia repl`)
