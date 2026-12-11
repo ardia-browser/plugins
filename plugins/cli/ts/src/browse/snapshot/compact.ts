@@ -1,5 +1,6 @@
-import { joinedWords, pyLen, pyRstrip, headPoints } from "../../pylib/str.ts";
 import { INTERACTIVE, Node, REF_ROLES } from "./tree.ts";
+import { joinedWords, trimSpaceEnd } from "../../util/space.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
 
 export const WRAPPERS = new Set(["generic", "group", "none", "presentation", "Section", "div", "GenericContainer", "listitem", "Pre", "Abbr"]);
 export const TEXT_WRAPPERS = new Set(["paragraph", "Paragraph", "strong", "emphasis", "mark", "code", "time", "Time"]);
@@ -118,7 +119,7 @@ export type Clue = { testid?: string | null; icon?: string | null; alt?: string 
 
 function short(text: string): string {
   const flat = joinedWords(text);
-  return pyLen(flat) <= MAX_NOTE ? flat : `${pyRstrip(headPoints(flat, MAX_NOTE - 1))}…`;
+  return codePointCount(flat) <= MAX_NOTE ? flat : `${trimSpaceEnd(headPoints(flat, MAX_NOTE - 1))}…`;
 }
 
 function quote(text: string): string {

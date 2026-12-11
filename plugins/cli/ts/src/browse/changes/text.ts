@@ -1,6 +1,3 @@
-import { truthy } from "../../pylib/plain.ts";
-import { shlexQuote } from "../../pylib/shlex.ts";
-import { headPoints, PyException, pyInt, pyLen, reprText } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { flag } from "../metrics.ts";
 import { quoted, squashed } from "../snapshot/render.ts";
@@ -11,13 +8,18 @@ import {
   RUN_HINT, RUN_LABEL, type TextBlock, type View, was,
 } from "./report.ts";
 import { maskedUrl, stripInlineRefs, wordCount } from "./urls.ts";
-import { formatG } from "../../pylib/format.ts";
 import { dialogLine, downloadLine } from "./dialogs.ts";
 import { throttleLine } from "./throttle.ts";
+import { truthy } from "../../util/plain-values.ts";
+import { quoteShellWord } from "../../util/shell-words.ts";
+import { codePointCount, headPoints } from "../../util/codepoints.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { formatG, parseIntText } from "../../util/numbers.ts";
+import { reprText } from "../../util/repr.ts";
 
 export function runLabel(value: string | null | undefined): string {
   const text = squashed(redact(value || ""));
-  return pyLen(text) <= RUN_LABEL ? text : `${headPoints(text, RUN_LABEL - 1)}…`;
+  return codePointCount(text) <= RUN_LABEL ? text : `${headPoints(text, RUN_LABEL - 1)}…`;
 }
 
 export function runText(items: readonly Row[], parent: Row | undefined, verb = ""): string {
@@ -78,14 +80,14 @@ export function addedLines(added: readonly Row[], parents: ReadonlyMap<string, R
 
 export function textBlock(text: TextBlock): string[] {
   const lines = ["text:", ...text.lines.map((line) => `  ${line}`)];
-  if (truthy(text.more)) lines.push(text.where ? `  … more: read -s ${shlexQuote(text.where)}` : "  … more: read");
+  if (truthy(text.more)) lines.push(text.where ? `  … more: read -s ${quoteShellWord(text.where)}` : "  … more: read");
   return lines;
 }
 
 export function within(lines: readonly string[], budget: number): number {
   let used = 0;
   for (const [index, line] of lines.entries()) {
-    used += pyLen(line) + 1;
+    used += codePointCount(line) + 1;
     if (used > budget) return index;
   }
   return lines.length;
@@ -165,7 +167,7 @@ export function renderReportLines(report: Report, beforeKnown = true): ReportLin
     const shown = addedLines(added, parents, lineRefs);
     let limit = navigated ? MAX_NAVIGATED : MAX_ADDED;
     if (navigated && text) {
-      const used = textBlock(text).reduce((sum, line) => sum + pyLen(line) + 1, 0);
+      const used = textBlock(text).reduce((sum, line) => sum + codePointCount(line) + 1, 0);
       limit = Math.min(limit, within(shown, Math.max(MIN_NAVIGATED_LIST, NAVIGATED_REPORT - used)));
     }
     shown.slice(0, limit).forEach((line, index) => lines.push({ text: line, refs: lineRefs[index] ?? [] }));
@@ -204,7 +206,7 @@ export function refsText(refs: readonly string[]): string {
   const numbers: number[] = [];
   for (const ref of refs) {
     const digits = ref.slice(1);
-    if (digits && /^[0-9]+$/.test(digits)) numbers.push(Number(pyInt(digits)));
+    if (digits && /^[0-9]+$/.test(digits)) numbers.push(Number(parseIntText(digits)));
   }
   if (numbers.length === refs.length && refs.length > 2 && numbers.every((value, index) => value === (numbers[0] as number) + index)) {
     return `${refs[0]}…${refs.at(-1)}`;
@@ -243,9 +245,9 @@ export function headingLevel(node: Node): number {
   if (level === true) return 1;
   if (typeof level === "string") {
     try {
-      return Number(pyInt(level));
+      return Number(parseIntText(level));
     } catch (error) {
-      if (error instanceof PyException) return 0;
+      if (error instanceof TypedError) return 0;
       throw error;
     }
   }
@@ -269,7 +271,7 @@ export function openedAnchors(report: Report, nodes: readonly Node[], before: Vi
 export function addsText(lines: readonly string[], rows: readonly Row[]): boolean {
   let rest = stripInlineRefs(lines.join("\n"));
   for (const row of rows) {
-    if (pyLen(row.name) >= 3) {
+    if (codePointCount(row.name) >= 3) {
       const at = rest.indexOf(row.name);
       if (at >= 0) rest = rest.slice(0, at) + rest.slice(at + row.name.length);
     }

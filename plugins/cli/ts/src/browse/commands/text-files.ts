@@ -2,17 +2,17 @@ import fs from "node:fs";
 import { dumps, parseText, type Value } from "../../json.ts";
 import { pythonOsError } from "../../printable.ts";
 import { errnoOf, strerror } from "../../paths.ts";
-import { reprText } from "../../pylib/str.ts";
+import { reprText } from "../../util/repr.ts";
 import { pyValue } from "../daemon/render.ts";
-import { pyError } from "../pyerror.ts";
+import { namedError } from "../errors.ts";
 
-export function osError(error: unknown, file: string): Error {
+function osError(error: unknown, file: string): Error {
   const errno = errnoOf(error);
   if (!errno) return error instanceof Error ? error : new Error(String(error));
-  return pyError(pythonOsError(errno), `[Errno ${errno}] ${strerror(errno)}: ${reprText(file)}`);
+  return namedError(pythonOsError(errno), `[Errno ${errno}] ${strerror(errno)}: ${reprText(file)}`);
 }
 
-export function readTextPy(file: string): string {
+export function readTextFile(file: string): string {
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(file);
@@ -23,14 +23,14 @@ export function readTextPy(file: string): string {
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    throw pyError("UnicodeDecodeError", "'utf-8' codec can't decode the file: invalid utf-8");
+    throw namedError("UnicodeDecodeError", "'utf-8' codec can't decode the file: invalid utf-8");
   }
   return text.replace(/\r\n?/gu, "\n");
 }
 
-export function loadsPy(text: string): Value {
+export function loadJsonText(text: string): Value {
   const value = parseText(text);
-  if (value === undefined) throw pyError("JSONDecodeError", "Expecting value: line 1 column 1 (char 0)");
+  if (value === undefined) throw namedError("JSONDecodeError", "Expecting value: line 1 column 1 (char 0)");
   return value;
 }
 

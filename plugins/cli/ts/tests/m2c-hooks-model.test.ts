@@ -5,15 +5,15 @@ import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { Float, type JsonObject, type Value } from "../src/json.ts";
-import { JsonDecodeError, JsonValueError, loads, parseConfigJson } from "../src/pylib/jsonloads.ts";
-import { didYouMean } from "../src/pylib/close.ts";
 import { agentPlistText, serviceUnit } from "../src/hooks/agent.ts";
 import { minimizedUrl, parseAnswer } from "../src/hooks/decide.ts";
 import { formatDuration, hookFrom, makeHook, parseDuration, parseHooks, HooksError, HookValueError } from "../src/hooks/model.ts";
 import { hookEnv, envValue } from "../src/hooks/runner.ts";
 import { nextAt, occurrence } from "../src/hooks/schedule.ts";
 import { knownZone } from "../src/hooks/zones.ts";
-import { formatG } from "../src/stream.ts";
+import { decodeJson, JsonDecodeError, JsonValueError, parseConfigJson } from "../src/util/json-decode.ts";
+import { didYouMean } from "../src/util/diff.ts";
+import { formatG } from "../src/util/numbers.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const python = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "hooks-python.json"), "utf8"));
@@ -62,15 +62,15 @@ test("json errors read like CPython 3.13's", () => {
   ];
   for (const [text, msg, pos, line, column] of cases) {
     assert.throws(
-      () => loads(text),
+      () => decodeJson(text),
       (error: unknown) => error instanceof JsonDecodeError && error.msg === msg && error.pos === pos && error.lineno === line && error.colno === column,
       text,
     );
   }
   assert.throws(() => parseConfigJson("[NaN]"), (error: unknown) => error instanceof JsonValueError && error.message === "NaN isn't valid JSON");
   assert.throws(() => parseConfigJson("[1e999]"), (error: unknown) => error instanceof JsonValueError && error.message === "1e999 is too large a number");
-  assert.deepEqual(plain(loads('{"a": [1, 2.5, "\\ud83d\\ude00"], "a": true}')), { a: true });
-  assert.equal(loads('"\\ud83d\\ude00"'), "\u{1f600}");
+  assert.deepEqual(plain(decodeJson('{"a": [1, 2.5, "\\ud83d\\ude00"], "a": true}')), { a: true });
+  assert.equal(decodeJson('"\\ud83d\\ude00"'), "\u{1f600}");
 });
 
 test("did-you-mean ranks like difflib.get_close_matches", () => {

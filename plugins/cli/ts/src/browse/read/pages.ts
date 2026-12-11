@@ -1,9 +1,3 @@
-import { formatG, groupThousands } from "../../pylib/format.ts";
-import { pyStrip, reprText, splitlines } from "../../pylib/str.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
-import { pyIntArg } from "../pyerror.ts";
-import { urljoin, urlsplit } from "../../pylib/urllib.ts";
-import { codePoints } from "../../pystr.ts";
 import { redact } from "../../redact.ts";
 import { Cancelled, checkCancelled, currentSignal, sleep, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, CdpTimeout, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
@@ -30,6 +24,12 @@ import { carriesCredentials, EXACT_TRUST, type HopGuard, hopGuard, type Pinned, 
 import { AutoPdf, type Fetched, fetchUrl, run as fetchRun, SPA_HTML_MARKER } from "./fetch.ts";
 import { pageIsPdf, pageText } from "./pdftext.ts";
 import { afterSameDocument, arrivedText, beforeNavigating, settle, SETTLE_LIMIT } from "./settle.ts";
+import { formatG, groupThousands } from "../../util/numbers.ts";
+import { SPACE_CLASS, splitlines, trimSpace } from "../../util/space.ts";
+import { reprText } from "../../util/repr.ts";
+import { intArg } from "../errors.ts";
+import { urljoin, urlsplit } from "../../util/url.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const READ_TABS = 4;
 export const READER_TRIES = 2;
@@ -55,8 +55,8 @@ const CHALLENGE =
   /just a moment|attention required|verify (that )?you are (a )?human|are you a robot|press (&|and) hold|captcha|human verification|security check|access denied|unusual traffic|request blocked|bot detection/iu;
 const CHALLENGE_MAX_TEXT = 1500;
 const DIGITS = /^\p{Nd}+$/u;
-const PY_SPACE = new RegExp(`[${PY_SPACE_CLASS}]+`, "u");
-const TRAILING_SPACE = new RegExp(`[${PY_SPACE_CLASS}]+$`, "u");
+const PY_SPACE = new RegExp(`[${SPACE_CLASS}]+`, "u");
+const TRAILING_SPACE = new RegExp(`[${SPACE_CLASS}]+$`, "u");
 
 export type PageRecord = Record<string, unknown>;
 
@@ -159,7 +159,7 @@ function scrubbed(record: PageRecord): PageRecord {
 
 function digitValue(value: unknown): number | null {
   const text = String(value);
-  return DIGITS.test(text) ? pyIntArg(text) : null;
+  return DIGITS.test(text) ? intArg(text) : null;
 }
 
 export function parseLimit(value: unknown): number {
@@ -185,7 +185,7 @@ export function pageTimeout(options: Options): number {
 export function urlLines(text: string | null): string[] {
   const urls: string[] = [];
   for (const raw of splitlines(text || "")) {
-    const line = pyStrip(raw);
+    const line = trimSpace(raw);
     if (!line || line.startsWith("#")) continue;
     urls.push(...line.split(PY_SPACE).filter(Boolean));
   }

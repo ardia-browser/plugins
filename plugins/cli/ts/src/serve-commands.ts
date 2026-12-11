@@ -1,11 +1,11 @@
 import { CommandIo, jsonRequested } from "./cmdio.ts";
 import { crashValue } from "./crash.ts";
 import { NeedsPython } from "./paths.ts";
-import { PythonError } from "./py.ts";
 import { toStderr } from "./printable.ts";
 import { pythonOsError } from "./printable.ts";
 import { errnoOf, strerror } from "./paths.ts";
 import { Call, finish } from "./telemetry.ts";
+import { PythonError } from "./util/exceptions.ts";
 
 export type CommandRoute = { kind: "computer"; argv: string[] } | { kind: "hooks"; verb: string; argv: string[] } | { kind: "on"; argv: string[] };
 

@@ -1,6 +1,6 @@
-import type { PythonError } from "./py.ts";
 import { recordedSocketCode } from "./error-codes.ts";
 import { object, type Value } from "./json.ts";
+import type { PythonError } from "./util/exceptions.ts";
 
 export type Kind = "tabs" | "groups" | "windows" | "commands";
 

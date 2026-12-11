@@ -4,8 +4,6 @@ import type { CommandIo } from "../cmdio.ts";
 import { dataRoot, HELLO_WAIT, type HelloWait, socketFile, socketFiles } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
-import { osErrorText, strerrorOr } from "../pyerr.ts";
-import { pySplitlines, pyStrip } from "../pystrings.ts";
 import { routedCaller } from "../routed.ts";
 import { connectStream } from "../stream.ts";
 import { SpawnFailed } from "../proc/group.ts";
@@ -17,6 +15,8 @@ import { hooksFile } from "./cli.ts";
 import { Log, type LogSink } from "./log.ts";
 import { type Hook, HooksError, HookValueError, makeHook, MIN_IDLE, parseDuration, readHooks } from "./model.ts";
 import { HooksWatch, LAUNCH_STATE, Service, watchHooks } from "./service.ts";
+import { osErrorText, strerrorOr } from "../util/os-errors.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
 
 function lexists(path: string): boolean {
   try {
@@ -160,7 +160,7 @@ export async function hooksInstall(io: CommandIo, dataDir: string | undefined, l
       await pause(0.5);
     }
     if (result === undefined || result.returncode !== 0) {
-      const detail = pyStrip(result?.stderr || result?.stdout || "");
+      const detail = trimSpace(result?.stderr || result?.stdout || "");
       io.err(`ardia hooks install: launchctl bootstrap failed (${detail || result?.returncode})`);
       return 1;
     }
@@ -181,7 +181,7 @@ async function runSystemctl(run: Tool, argv: string[]): Promise<[Completed | nul
 }
 
 function systemctlFailure(result: Completed, argv: string[]): string {
-  const detail = pySplitlines(pyStrip(result.stderr || result.stdout));
+  const detail = splitlines(trimSpace(result.stderr || result.stdout));
   return `systemctl --user ${argv.join(" ")} failed (${detail.length > 0 ? detail[detail.length - 1] : result.returncode})`;
 }
 

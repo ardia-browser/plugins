@@ -1,9 +1,9 @@
-import { pyStr, truthy } from "../../pylib/plain.ts";
-import { reprText } from "../../pylib/str.ts";
 import { attrs, line } from "../snapshot/render.ts";
 import { type Node, walk } from "../snapshot/tree.ts";
 import type { DialogSeen, DownloadSeen } from "./dialogs.ts";
 import type { Throttle } from "./throttle.ts";
+import { plainStr, truthy } from "../../util/plain-values.ts";
+import { reprText } from "../../util/repr.ts";
 
 export const MAX_ADDED = 40;
 export const MAX_NAVIGATED = 150;
@@ -227,10 +227,10 @@ export function was(old: Row, now: Row): string {
 
 export function networkLine(write: Write): string {
   const list = write.statuses;
-  const statuses = truthy(list) && Array.isArray(list) ? list.map(pyStr).join(" → ") : "";
+  const statuses = truthy(list) && Array.isArray(list) ? list.map(plainStr).join(" → ") : "";
   const failed = write.failed;
-  const outcome = truthy(failed) ? pyStr(failed) : statuses || "pending";
-  return `${pyStr(write.method)} ${pyStr(write.url)} → ${outcome}`;
+  const outcome = truthy(failed) ? plainStr(failed) : statuses || "pending";
+  return `${plainStr(write.method)} ${plainStr(write.url)} → ${outcome}`;
 }
 
 export function plural(role: string, count: number): string {

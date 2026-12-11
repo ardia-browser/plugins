@@ -1,5 +1,4 @@
 import { listensOnly } from "../commands/cdp-args.ts";
-import { pyLen, pyStrip } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { Cancelled, checkCancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
@@ -31,6 +30,8 @@ import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
 import { markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf } from "./views.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { trimSpace } from "../../util/space.ts";
 
 async function collect(state: State, page: Page): Promise<Node[]> {
   const snapshots = Refs.snapshots;
@@ -1238,7 +1239,7 @@ async function addText(ctx: Ctx, page: Page, nodes: Node[], report: Report, befo
   if (text === null || !addsText(text.lines, freshRows(report))) return;
   report.text = text;
   flag("change_text", true);
-  count("change_text_chars", text.lines.reduce((total, line) => total + pyLen(line) + 1, 0));
+  count("change_text_chars", text.lines.reduce((total, line) => total + codePointCount(line) + 1, 0));
 }
 
 const ANCHOR_CONCURRENCY = 16;
@@ -1305,14 +1306,14 @@ async function pageText(state: State, page: Page, frame: string, budget: number,
   for (const raw of String(found["text"]).split("\n")) {
     const indexes = [...raw.matchAll(MARKER)].map((match) => Number(match[1]));
     const replaced = raw.replace(MARKER, (_, index: string) => replace(Number(index))).replaceAll("\x01", "");
-    const line = pyStrip(redact(replaced).replace(/ {2,}/gu, " "));
+    const line = trimSpace(redact(replaced).replace(/ {2,}/gu, " "));
     if (line) {
       lines.push(line);
       for (const index of indexes) if (inner.has(index)) framesAt.push([lines.length, index]);
     }
   }
   let more = Boolean(found["more"]);
-  let left = budget - lines.reduce((total, line) => total + pyLen(line) + 1, 0);
+  let left = budget - lines.reduce((total, line) => total + codePointCount(line) + 1, 0);
   for (const [at, index] of nested ? [] : [...framesAt].reverse()) {
     const child = await frameOf(page, marked[index] as Element);
     unchanged();
@@ -1322,7 +1323,7 @@ async function pageText(state: State, page: Page, frame: string, budget: number,
       lines.splice(at, 0, ...sub.lines);
       for (const ref of sub.refs) inline.add(ref);
       more = more || Boolean(sub.more);
-      left -= sub.lines.reduce((total, line) => total + pyLen(line) + 1, 0);
+      left -= sub.lines.reduce((total, line) => total + codePointCount(line) + 1, 0);
     }
   }
   if (lines.length === 0) return null;

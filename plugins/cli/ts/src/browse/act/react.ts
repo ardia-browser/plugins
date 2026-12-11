@@ -1,4 +1,3 @@
-import { fixed, right } from "../../py.ts";
 import { dumps } from "../../json.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
@@ -8,6 +7,8 @@ import { pyValue, Result } from "../daemon/render.ts";
 import { REACT_HOOK } from "../js/index.ts";
 import type { Page } from "../state/page.ts";
 import { asRecord } from "./common.ts";
+import { fixed } from "../../util/numbers.ts";
+import { alignRight } from "../../util/codepoints.ts";
 
 export const HOOK = REACT_HOOK;
 export const EVAL_TIMEOUT = 60.0;
@@ -82,7 +83,7 @@ async function cmdReact(ctx: Ctx, argv: string[]): Promise<Result> {
       const data = asRecord(await reactCall(ctx, "window.__ardiaReact.rendersStop()"));
       const components = (data["components"] as Row[] | undefined) ?? [];
       const lines = [`commits: ${String(data["commits"])}  duration: ${fixed(Number(data["durationMs"]), 0)}ms`];
-      for (const row of components.slice(0, 50)) lines.push(`${right(String(row["count"]), 5)}  ${String(row["name"])}`);
+      for (const row of components.slice(0, 50)) lines.push(`${alignRight(String(row["count"]), 5)}  ${String(row["name"])}`);
       return new Result(data, lines.join("\n"));
     }
     throw new Usage("Usage: ardia browse react renders start|stop");

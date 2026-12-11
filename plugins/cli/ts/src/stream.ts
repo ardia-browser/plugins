@@ -6,9 +6,11 @@ import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value
 import { peerUid } from "./libc.ts";
 import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
 import { MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
-import { strOf, truthy } from "./py.ts";
-import { utf8 } from "./pystr.ts";
 import { firstAccepting } from "./socket-folder.ts";
+import { formatG } from "./util/numbers.ts";
+import { strOf } from "./util/repr.ts";
+import { truthy } from "./util/values.ts";
+import { utf8 } from "./util/codepoints.ts";
 
 export const CONNECT_TIMEOUT = 5;
 export const CALL_TIMEOUT = 30;
@@ -296,16 +298,6 @@ export class StreamConnection {
   close(): void {
     this.lose("closed");
   }
-}
-
-export function formatG(value: number): string {
-  if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
-  if (value === 0) return Object.is(value, -0) ? "-0" : "0";
-  const [mantissa, exponentText] = value.toExponential(5).split("e") as [string, string];
-  const exponent = Number(exponentText);
-  const trim = (text: string) => (text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text);
-  if (exponent < -4 || exponent >= 6) return `${trim(mantissa)}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
-  return trim(value.toFixed(Math.max(0, 5 - exponent)));
 }
 
 function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<Socket> {

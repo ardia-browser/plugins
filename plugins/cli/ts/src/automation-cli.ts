@@ -1,13 +1,15 @@
 import type { Option, Parsed, Spec } from "./argv.ts";
-import { didYouMean } from "./pylib/close.ts";
 import { withSession } from "./control.ts";
 import { dumps, type JsonObject, object, type Value } from "./json.ts";
 import { shown } from "./printable.ts";
-import { isNumber, iterateOrEmpty, number, PythonError, strOf, truthy, Unsupported } from "./py.ts";
 import { HookValueError, parseDurationExact } from "./hooks/model.ts";
-import { intOfDigits, isDigits, PyException } from "./pylib/str.ts";
-import { codePoints } from "./pystr.ts";
 import { type Context, failureOf, HandBack, noteUnreachable } from "./runner.ts";
+import { didYouMean } from "./util/diff.ts";
+import { isNumber, iterateOrEmpty, number, truthy } from "./util/values.ts";
+import { PythonError, TypedError, Unsupported } from "./util/exceptions.ts";
+import { strOf } from "./util/repr.ts";
+import { intOfDigits, isDigits } from "./util/numbers.ts";
+import { codePoints } from "./util/codepoints.ts";
 
 export const EVENTS = [
   "window.opened",
@@ -71,7 +73,7 @@ function parseId(text: string): Value {
   try {
     return intOfDigits(text);
   } catch (error) {
-    if (error instanceof PyException) throw new PythonError(error.type, error.message);
+    if (error instanceof TypedError) throw new PythonError(error.type, error.message);
     throw error;
   }
 }

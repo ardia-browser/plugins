@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { parseCommand } from "../src/commands.ts";
 import { route } from "../src/route.ts";
 import { servedTable } from "../src/served.ts";
-import { lstrip, rstrip, strip, isSpace } from "../src/py.ts";
+import { lstrip, trimSpace, trimSpaceEnd } from "../src/util/space.ts";
 
 function label(argv: string[]): string | undefined {
   return parseCommand(argv)?.label;
@@ -70,11 +70,11 @@ test("the route serves a command only when served.txt lists it", () => {
 });
 
 test("strip helpers keep Python's whitespace and slice without rebuilding long text", () => {
-  assert.equal(strip("　\x1c a b \t", isSpace), "a b");
+  assert.equal(trimSpace("　\x1c a b \t"), "a b");
   assert.equal(lstrip("\x1f x "), "x ");
-  assert.equal(rstrip(" x "), " x");
+  assert.equal(trimSpaceEnd(" x "), " x");
   const long = `${"a".repeat(2_000_000)} `;
   const started = performance.now();
-  assert.equal(rstrip(long).length, 2_000_000);
+  assert.equal(trimSpaceEnd(long).length, 2_000_000);
   assert.ok(performance.now() - started < 2000);
 });

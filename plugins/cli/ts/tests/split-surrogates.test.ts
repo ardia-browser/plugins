@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { dumps, parse } from "../src/json.ts";
 import { inert, shown } from "../src/printable.ts";
-import { charCount } from "../src/py.ts";
-import { codePoints, utf8 } from "../src/pystr.ts";
+import { codePointCount, codePoints, utf8 } from "../src/util/codepoints.ts";
 
 const ESCAPED_HIGH = Buffer.from("\\ud800");
 const RAW_HIGH = Buffer.from([0xed, 0xa0, 0x80]);
@@ -26,8 +25,8 @@ test("a surrogate Python read on its own stays apart from its neighbour", () => 
   assert.equal(stringOf(ESCAPED_HIGH, RAW_LOW), stringOf(RAW_HIGH, RAW_LOW));
   assert.equal(stringOf(ESCAPED_HIGH, RAW_FFFF), stringOf(Buffer.from("\\ud800\\uffff")));
   assert.deepEqual(codePoints(stringOf(ESCAPED_HIGH, RAW_LOW)), ["\ud800", "\udc00"]);
-  assert.equal(charCount(stringOf(ESCAPED_HIGH, RAW_LOW)), 2);
-  assert.equal(charCount(astral), 1);
+  assert.equal(codePointCount(stringOf(ESCAPED_HIGH, RAW_LOW)), 2);
+  assert.equal(codePointCount(astral), 1);
 });
 
 test("both keys survive a parse and print as Python prints them", () => {

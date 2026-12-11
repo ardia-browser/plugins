@@ -1,11 +1,5 @@
 import { parseText, type Value } from "../../json.ts";
-import { isSpace, strip } from "../../py.ts";
 import { redact } from "../../redact.ts";
-import { PY_SPACE_CLASS } from "../../pylib/re.ts";
-import { codePoints } from "../../pystr.ts";
-import { formatG, groupThousands } from "../../pylib/format.ts";
-import { shlexQuote, shlexSplit } from "../../pylib/shlex.ts";
-import { PyException, pyLen } from "../../pylib/str.ts";
 import { Cancelled, currentSignal, later, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { Ctx } from "../commands/ctx.ts";
 import { listensOnly } from "../commands/cdp-args.ts";
@@ -39,6 +33,11 @@ import { overBytes, SPILL_CHARS } from "./runner.ts";
 import { MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
 import { EVAL_TIMEOUT } from "../commands/pagejs.ts";
 import { hasPendingReaction, reactionWaits, settleReaction } from "../changes/observe.ts";
+import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
+import { codePointCount, codePoints } from "../../util/codepoints.ts";
+import { formatG, groupThousands } from "../../util/numbers.ts";
+import { quoteShellWord, splitShellWords } from "../../util/shell-words.ts";
+import { TypedError } from "../../util/exceptions.ts";
 
 export { DEFAULT_TIMEOUT, MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
 export { SOURCE_URL } from "./runner.ts";
@@ -104,7 +103,7 @@ export function shotTaken(state: State, file: string): DisplayImage | null {
 }
 
 export const LIGHT_CALLS: ReadonlySet<string> = new Set(["click", "dblclick", "fill", "type", "press", "keyboard", "mouse", "select", "check", "uncheck", "hover", "focus", "scroll"]);
-const PY_WHITESPACE = new RegExp(`[${PY_SPACE_CLASS}]+`, "u");
+const PY_WHITESPACE = new RegExp(`[${SPACE_CLASS}]+`, "u");
 const PAGE_GLOBAL = /\b(document|window|localStorage|sessionStorage|getComputedStyle) is not defined/u;
 const PAGE_MISSING = /ReferenceError: ([\p{L}\p{N}_]+) is not defined/u;
 
@@ -125,7 +124,7 @@ export function sourceLine(source: string, wrappedLine: unknown): number | null 
 }
 
 export function showArgv(argv: unknown): string {
-  return (Array.isArray(argv) ? argv : []).map((word) => shlexQuote(String(word))).join(" ");
+  return (Array.isArray(argv) ? argv : []).map((word) => quoteShellWord(String(word))).join(" ");
 }
 
 function renderValue(message: Message): string | null {
@@ -180,12 +179,12 @@ function knownCommand(word: string): boolean {
 
 export function splitCommandLine(argv: string[]): string[] {
   const only = argv[0] ?? "";
-  if (argv.length !== 1 || !strip(only, isSpace) || only.split(PY_WHITESPACE).filter((word) => word)[0] === only) return argv;
+  if (argv.length !== 1 || !trimSpace(only) || only.split(PY_WHITESPACE).filter((word) => word)[0] === only) return argv;
   let words: string[];
   try {
-    words = shlexSplit(only);
+    words = splitShellWords(only);
   } catch (error) {
-    if (error instanceof PyException) return argv;
+    if (error instanceof TypedError) return argv;
     throw error;
   }
   if (words.length === 0 || !knownCommand(words[0] as string)) return argv;
@@ -1437,8 +1436,8 @@ function replTaken(state: State, repl: boolean): { runner: Runner; warm: boolean
 }
 
 export async function run(ctx: Ctx, source: string, seconds: number, mode: ScriptMode = {}): Promise<Result> {
-  if (!strip(source, isSpace)) throw new Usage("Usage: ardia browse script [file.js] (or the script on stdin: ardia browse script <<'EOF' … EOF)");
-  if (pyLen(source) > MAX_SOURCE) throw new Usage(`The script is over ${Math.floor(MAX_SOURCE / 1024)} KB`);
+  if (!trimSpace(source)) throw new Usage("Usage: ardia browse script [file.js] (or the script on stdin: ardia browse script <<'EOF' … EOF)");
+  if (codePointCount(source) > MAX_SOURCE) throw new Usage(`The script is over ${Math.floor(MAX_SOURCE / 1024)} KB`);
   const state = ctx.state;
   const repl = mode.repl === true;
   const { runner, warm, lost } = replTaken(state, repl);
@@ -1614,7 +1613,7 @@ export async function cmdScript(ctx: Ctx, argv: string[]): Promise<Result> {
   if (reset) {
     const had = dropRepl(ctx.state);
     flag("script_repl_reset", true);
-    if (!strip(source, isSpace)) return new Result({ reset: true, had }, had ? REPL_RESET_TEXT : "✓ REPL scope reset (none was open yet)");
+    if (!trimSpace(source)) return new Result({ reset: true, had }, had ? REPL_RESET_TEXT : "✓ REPL scope reset (none was open yet)");
   }
   return run(ctx, source, seconds, { repl, full: Boolean(ctx.options["full"]), autoClose });
 }

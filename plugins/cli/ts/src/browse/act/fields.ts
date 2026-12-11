@@ -1,7 +1,4 @@
 import { MASKED } from "../snapshot/mask.ts";
-import { formatG } from "../../pylib/format.ts";
-import { joinedWords, pyLen, reprText } from "../../pylib/str.ts";
-import { casefold } from "../../pylib/unicode.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { FORMATS, normalize, SET_DIRECTLY, SET_VALUE } from "../fields.ts";
@@ -32,6 +29,11 @@ import { checkedFrom, CHECK_STATE, HOLDS_FOCUS, matchOptions, OPTION_ROWS, type 
 import { heldPastTyped, latchSecret, markSensitiveError, type Readback, readField, SECRET_PROBE, secretField, settleReadback } from "./readback.ts";
 import { type Box, BOX_SETTLE_LIMIT, BOX_SETTLE_POLL, click, elementBox, scrollIntoView, settledBox, targetPoint, waitEnabled } from "./pointer.ts";
 import { isSecret, markSecret, masked } from "../state/secrets.ts";
+import { formatG } from "../../util/numbers.ts";
+import { joinedWords } from "../../util/space.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { reprText } from "../../util/repr.ts";
+import { casefold } from "../../util/unicode.ts";
 
 export const SUGGESTION_TIMEOUT = 4.0;
 export const SUGGESTION_HINT_WAIT = 1.2;
@@ -111,7 +113,7 @@ export async function settleFocus(page: Page, element: Element, loader: string |
 export async function typeInto(page: Page, element: Element, text: string, humanize: boolean, guard: Guard = null): Promise<void> {
   const input = inputOf(page);
   const keyboard = input.keyboard(element, guard);
-  const count = pyLen(text);
+  const count = codePointCount(text);
   await expectInput(page, element.frame, () => input.gesture("type", () => keyboard.typeText(text, humanize)), { keydown: count, keyup: count }, "The typing", element);
 }
 

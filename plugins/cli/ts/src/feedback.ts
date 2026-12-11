@@ -7,14 +7,16 @@ import type { Said } from "./deliver.ts";
 import { dumps, type JsonObject, object, parse, type Value } from "./json.ts";
 import { abspath, envSet, errnoOf, expandUser, NeedsPython, strerror } from "./paths.ts";
 import { close, closeDir, notFound, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, openPrivateFile, readFd, renameIn, unlinkQuietly, writeOnce } from "./privatefs.ts";
-import { fixed, isSpace, reprStr, strip } from "./py.ts";
-import { codePoints, utf8 } from "./pystr.ts";
 import { routedCaller } from "./routed.ts";
 import { freeText, onlyPlaceholders, scrub } from "./scrub.ts";
 import { systemInfo } from "./system-info.ts";
 import { environmentFor, loopbackUrl, readConsent, sessionId, sharingId } from "./telemetry.ts";
 import { openUsageFolder, recentCommands, recordingHome, releaseFeedbackSlot, takeFeedbackSlot, usagePath } from "./usage-store.ts";
 import { cliVersion, isDevBuild } from "./version.ts";
+import { fixed } from "./util/numbers.ts";
+import { isSpace, trimSpace } from "./util/space.ts";
+import { reprText } from "./util/repr.ts";
+import { codePoints, utf8 } from "./util/codepoints.ts";
 
 const FEEDBACK_URL = "https://ardia.dev/api/feedback";
 const TEST_URL_ENV = "ARDIA_FEEDBACK_URL";
@@ -104,7 +106,7 @@ function cleanTitle(given: string | undefined): string {
 }
 
 function cleanDescription(text: string): [string, boolean] {
-  const stripped = strip(text, isSpace);
+  const stripped = trimSpace(text);
   if (stripped === "") throw new Refused('ardia feedback needs a description: ardia feedback --title "…" "what happened, what you expected"');
   const [clean, truncated] = freeText(stripped, MAX_DESCRIPTION);
   if (onlyPlaceholders(clean)) throw new Refused("nothing is left of the description once secrets and personal data are removed; describe what happened without them");
@@ -189,9 +191,9 @@ function feedbackUrl(): [string | undefined, string] {
 }
 
 function blockedReason(): string | undefined {
-  const doNotTrack = strip(process.env.DO_NOT_TRACK ?? "", isSpace);
+  const doNotTrack = trimSpace(process.env.DO_NOT_TRACK ?? "");
   if (!["", "0", "false"].includes(doNotTrack.toLowerCase())) return `DO_NOT_TRACK=${doNotTrack} is set`;
-  const sharing = strip(process.env.ARDIA_TELEMETRY ?? "", isSpace);
+  const sharing = trimSpace(process.env.ARDIA_TELEMETRY ?? "");
   if (OFF_VALUES.includes(sharing.toLowerCase())) return `ARDIA_TELEMETRY=${sharing} is set`;
   for (const name of TEST_ENDPOINT_ENV) if (envSet(name) !== undefined) return `${name} points ardia at a test browser`;
   return undefined;
@@ -271,7 +273,7 @@ function serviceRefusal(status: number, raw: Buffer): string {
   } catch {
     message = undefined;
   }
-  if (typeof message === "string" && strip(message, isSpace) !== "") {
+  if (typeof message === "string" && trimSpace(message) !== "") {
     return `the feedback service answered HTTP ${status}: ${freeText(message, 200)[0]}`;
   }
   return `the feedback service answered HTTP ${status}`;
@@ -419,7 +421,7 @@ function errorText(error: unknown): string {
   const errno = errnoOf(error);
   if (!errno) return (error as Error)?.message ?? String(error);
   const path = (error as NodeJS.ErrnoException).path;
-  return `[Errno ${errno}] ${strerror(errno)}${typeof path === "string" ? `: ${reprStr(path)}` : ""}`;
+  return `[Errno ${errno}] ${strerror(errno)}${typeof path === "string" ? `: ${reprText(path)}` : ""}`;
 }
 
 function keep(home: string | undefined, entry: JsonObject, reason: string): Said {

@@ -1,9 +1,9 @@
 import type { Value } from "./json.ts";
-import { isSpace, strip } from "./py.ts";
-import { codePoints } from "./pystr.ts";
-import { lower, reprText } from "./pyvalue.ts";
 import { sortPy } from "./config-files.ts";
 import { didYouMean } from "./schema-check.ts";
+import { isSpace, trimSpace } from "./util/space.ts";
+import { codePoints } from "./util/codepoints.ts";
+import { reprText } from "./util/repr.ts";
 
 const MODIFIERS: Record<string, string> = {
   cmd: "cmd",
@@ -37,7 +37,7 @@ const GLYPHS = codePoints("⌘⌥⌃⇧🌐");
 export function shortcutProblem(value: Value | undefined): string | undefined {
   if (typeof value !== "string" || value === "" || GLYPHS.some((glyph) => value.includes(glyph))) return undefined;
   const shown = reprText(value);
-  const text = strip(value, isSpace);
+  const text = trimSpace(value);
   if (text !== value) return `${shown} has spaces around it`;
   let parts: string[];
   if (text === "+") parts = ["+"];
@@ -47,10 +47,10 @@ export function shortcutProblem(value: Value | undefined): string | undefined {
   const modifiers = parts.slice(0, -1);
   const seen = new Set<string>();
   for (const modifier of modifiers) {
-    const canonical = Object.hasOwn(MODIFIERS, lower(modifier)) ? MODIFIERS[lower(modifier)] : undefined;
+    const canonical = Object.hasOwn(MODIFIERS, modifier.toLowerCase()) ? MODIFIERS[modifier.toLowerCase()] : undefined;
     if (canonical === undefined) {
       if (!modifier) return `${shown} has an empty part between + signs`;
-      return `${shown} has an unknown modifier ${modifier}${didYouMean(lower(modifier), Object.keys(MODIFIERS))}`;
+      return `${shown} has an unknown modifier ${modifier}${didYouMean(modifier.toLowerCase(), Object.keys(MODIFIERS))}`;
     }
     if (seen.has(canonical)) return `${shown} repeats ${modifier}`;
     seen.add(canonical);
@@ -61,7 +61,7 @@ export function shortcutProblem(value: Value | undefined): string | undefined {
     if (isSpace(key)) return `${shown} uses a space character; write space`;
     return undefined;
   }
-  if (KEYS.has(lower(key))) return undefined;
-  if (Object.hasOwn(MODIFIERS, lower(key))) return `${shown} has no key after its modifiers`;
-  return `${shown} has an unknown key ${key}${didYouMean(lower(key), sortPy([...KEYS]))}`;
+  if (KEYS.has(key.toLowerCase())) return undefined;
+  if (Object.hasOwn(MODIFIERS, key.toLowerCase())) return `${shown} has no key after its modifiers`;
+  return `${shown} has an unknown key ${key}${didYouMean(key.toLowerCase(), sortPy([...KEYS]))}`;
 }

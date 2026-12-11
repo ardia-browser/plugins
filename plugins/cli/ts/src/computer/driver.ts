@@ -4,11 +4,11 @@ import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
 import { cliHome } from "../usage.ts";
 import { join } from "../paths.ts";
 import { loadPlist } from "../plist.ts";
-import { pySplitlines, pyStrip } from "../pystrings.ts";
 import { run, RunTimedOut, SpawnFailed } from "../proc/group.ts";
-import { calledProcessText, osErrorText, spawnErrorText, timeoutText } from "../pyerr.ts";
 import { isDir, isFile, type Member, readTarGz, TarError, extractMembers } from "../tar.ts";
 import { cliVersion } from "../version.ts";
+import { splitlines, trimSpace } from "../util/space.ts";
+import { calledProcessText, osErrorText, spawnErrorText, timeoutText } from "../util/os-errors.ts";
 
 export const VERSION = "0.73.1";
 export const DRIVER_SHA256 = "6db2841131e8d922dab3b0d8060c3473f3a91021d95949c92867a27675065253";
@@ -322,10 +322,6 @@ export function appBundleId(app: string): string | null {
   return infoValue(app, "CFBundleIdentifier");
 }
 
-function pyStr(value: string | null): string {
-  return value === null ? "None" : value;
-}
-
 export type Tool = { code: number; stdout: string; stderr: string };
 
 export async function runTool(argv: readonly string[], timeout: number, env?: Record<string, string>, signal?: AbortSignal): Promise<Tool> {
@@ -348,14 +344,14 @@ export async function verifyApp(app: string): Promise<void> {
     throw new Inconclusive(`couldn't check the signature of ${app}: ${subprocessText(argv, error, 120)}`);
   }
   if (result.code !== 0) {
-    const detail = pySplitlines(pyStrip(result.stderr || result.stdout));
+    const detail = splitlines(trimSpace(result.stderr || result.stdout));
     throw new Refused(`${app} isn't Cua AI's signed ${APP_NAME} (${detail.length > 0 ? detail[0] : `codesign exit ${result.code}`})`, "driver_unverified");
   }
 }
 
 export async function checkApp(app: string): Promise<void> {
-  if (appBundleId(app) !== BUNDLE_ID) throw new Refused(`${app} has bundle id ${pyStr(appBundleId(app))}, not ${BUNDLE_ID}`, "driver_unverified");
-  if (appVersion(app) !== VERSION) throw new Refused(`${app} is version ${pyStr(appVersion(app))}, not the pinned ${VERSION}`, "driver_unverified");
+  if (appBundleId(app) !== BUNDLE_ID) throw new Refused(`${app} has bundle id ${appBundleId(app) ?? "None"}, not ${BUNDLE_ID}`, "driver_unverified");
+  if (appVersion(app) !== VERSION) throw new Refused(`${app} is version ${appVersion(app) ?? "None"}, not the pinned ${VERSION}`, "driver_unverified");
   await verifyApp(app);
 }
 

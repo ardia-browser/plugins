@@ -1,6 +1,6 @@
-import { isSpace, strip } from "../py.ts";
-import { decimalDigits } from "../pylib/str.ts";
 import { own } from "./engine/command.ts";
+import { trimSpace } from "../util/space.ts";
+import { decimalDigits } from "../util/numbers.ts";
 
 export const QUEUE_WAIT = 30.0;
 export const BEHIND_SCRIPT_WAIT = 300.0;
@@ -34,7 +34,7 @@ export function isPlainNumber(text: string): boolean {
 
 export function secondsOf(text: string | null | undefined): number | undefined {
   if (!text) return undefined;
-  const body = strip(text, isSpace);
+  const body = trimSpace(text);
   let unit = "ms";
   let number = body;
   for (const suffix of ["ms", "s", "m"]) {

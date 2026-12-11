@@ -3,8 +3,10 @@ import { dataRoot } from "./control.ts";
 import type { Said } from "./deliver.ts";
 import type { Value } from "./json.ts";
 import { shown } from "./printable.ts";
-import { right, strOf, truthy } from "./py.ts";
 import { pretty } from "./render.ts";
+import { alignRight } from "./util/codepoints.ts";
+import { strOf } from "./util/repr.ts";
+import { truthy } from "./util/values.ts";
 
 export type BrowsingArgs = {
   command: "pinned" | "history";
@@ -30,7 +32,7 @@ function describePin(row: Row): string {
 function describeVisit(row: Row): string {
   return [
     field(row.get("last_visit")),
-    field(right(strOf(row.get("visits") as Value), 4)),
+    field(alignRight(strOf(row.get("visits") as Value), 4)),
     field(truthy(row.get("title")) ? row.get("title") : "-"),
     field(row.get("url")),
     field(`[${strOf(row.get("profile") as Value)}]`),
@@ -41,7 +43,7 @@ function describeDomain(row: Row): string {
   const count = row.get("pages") as bigint;
   const pages = `${count} page${count !== 1n ? "s" : ""}`;
   return [
-    field(right(strOf(row.get("visits") as Value), 5)),
+    field(alignRight(strOf(row.get("visits") as Value), 5)),
     field(row.get("domain")),
     field(pages),
     field(truthy(row.get("top_title")) ? row.get("top_title") : "-"),

@@ -1,14 +1,17 @@
 import type { Option, Parsed, Spec } from "./argv.ts";
-import { didYouMean } from "./pylib/close.ts";
 import { CALL_TIMEOUT, type Failure, withSession } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { shown } from "./printable.ts";
 import { MAX_LINE_BYTES } from "./protocol.ts";
-import { charCount, isSpace, left, lstrip, rstrip, strip, strOf, truthy, Unsupported } from "./py.ts";
-import { DecodeError, loads, Refused, TooDeepToJudge, utf8Failure } from "./pyjson.ts";
-import { utf8 } from "./pystr.ts";
 import { pretty } from "./render.ts";
 import { type Context, failureOf, HandBack, noteUnreachable, readStdin } from "./runner.ts";
+import { didYouMean } from "./util/diff.ts";
+import { alignLeft, codePointCount, utf8 } from "./util/codepoints.ts";
+import { lstrip, trimSpace, trimSpaceEnd } from "./util/space.ts";
+import { strOf } from "./util/repr.ts";
+import { truthy } from "./util/values.ts";
+import { Unsupported } from "./util/exceptions.ts";
+import { JsonDecodeError, loadJson, Refused, TooDeepToJudge, utf8Failure } from "./util/json-decode.ts";
 
 export const MAX_TIMEOUT = 600;
 const MAX_STDIN_PARAMS = 1024 * 1024;
@@ -100,13 +103,13 @@ function checked(value: Value, what: string, depth: number): void {
 }
 
 function strictJson(text: string, what: string, depth: number): Value {
-  if (strip(text, isSpace) === "") throw new ParamsError(`${what} is empty; give a JSON object, like {}`);
+  if (trimSpace(text) === "") throw new ParamsError(`${what} is empty; give a JSON object, like {}`);
   let value: Value;
   try {
-    value = loads(text, { what });
+    value = loadJson(text, { strict: { what } });
   } catch (error) {
     if (error instanceof Refused) throw new ParamsError(error.message);
-    if (error instanceof DecodeError) throw new ParamsError(`${what} isn't valid JSON (${error.message})`);
+    if (error instanceof JsonDecodeError) throw new ParamsError(`${what} isn't valid JSON (${error.message})`);
     if (error instanceof TooDeepToJudge) throw new ParamsError(`${what} is nested deeper than ${MAX_PARAMS_DEPTH} levels`);
     throw error;
   }
@@ -386,12 +389,12 @@ export async function runMethods(context: Context, parsed: Parsed): Promise<numb
     await context.say(pretty(rows));
     return 0;
   }
-  const width = Math.min(Math.max(0, ...rows.map((row) => charCount(row.get("name") as string))), 40);
+  const width = Math.min(Math.max(0, ...rows.map((row) => codePointCount(row.get("name") as string))), 40);
   const lines = renderOrHandBack(() =>
     rows.map((row) => {
       const mark = mutates(row) ? "changes" : "reads  ";
       const description = truthy(row.get("description")) ? strOf(row.get("description")) : "";
-      return shown(rstrip(`${left(row.get("name") as string, width)}  ${mark}  ${description}`));
+      return shown(trimSpaceEnd(`${alignLeft(row.get("name") as string, width)}  ${mark}  ${description}`));
     }),
   );
   for (const line of lines) await context.say(line);

@@ -1,5 +1,4 @@
 import { dumps } from "../../json.ts";
-import { strip, isSpace } from "../../py.ts";
 import { pyValue, Result } from "../daemon/render.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { buildParams, encodedSize, MAX_CDP_PARAMS, ParamsError, wireParams } from "../cdp/params.ts";
@@ -15,6 +14,7 @@ export { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_
 import { CDP_FLAGS, CDP_METHOD, CDP_SUBCOMMAND_FLAGS, CDP_SUBCOMMAND_USAGE, CDP_SUBCOMMANDS, CDP_USAGE, type CdpSubcommand, cdpSubcommand, missingOperand } from "./cdp-args.ts";
 import { need, parse } from "./parse.ts";
 import { noteRawThrottle } from "../changes/throttle.ts";
+import { trimSpace } from "../../util/space.ts";
 
 const WAIT_TIMEOUT = 10;
 
@@ -41,7 +41,7 @@ export function parseCdp(argv: readonly string[]): CdpParsed {
 export function cdpTarget(options: Record<string, unknown>): string | null {
   const target = options["target"];
   if (target === undefined || target === null) return null;
-  if (strip(String(target), isSpace) === "") {
+  if (trimSpace(String(target)) === "") {
     throw new Usage("cdp --target is empty; name a tab (like t2) or browser, or leave --target out for this session's tab");
   }
   return String(target);
@@ -50,7 +50,7 @@ export function cdpTarget(options: Record<string, unknown>): string | null {
 export function cdpSessionId(options: Record<string, unknown>): string | null {
   const session = options["cdp_session"];
   if (session === undefined || session === null) return null;
-  const given = strip(String(session), isSpace);
+  const given = trimSpace(String(session));
   if (given === "" || !/^[A-Za-z0-9._:-]{1,128}$/u.test(given)) {
     throw new Usage("cdp --cdp-session takes the sessionId of a DevTools session cdp attached, as `cdp session` lists them");
   }
@@ -59,7 +59,7 @@ export function cdpSessionId(options: Record<string, unknown>): string | null {
 
 function wholeNumber(value: unknown, name: string, low: number, high: number): number | null {
   if (value === undefined || value === null) return null;
-  const text = strip(String(value), isSpace);
+  const text = trimSpace(String(value));
   if (!/^[0-9]{1,9}$/u.test(text)) throw new Usage(`${name} takes a whole number, not ${String(value)}`);
   const number = Number(text);
   if (number < low || number > high) throw new Usage(`${name} takes a number from ${low} to ${high}, not ${text}`);

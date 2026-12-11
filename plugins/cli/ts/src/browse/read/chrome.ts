@@ -1,4 +1,4 @@
-import { pyStrip } from "../../pylib/str.ts";
+import { trimSpace } from "../../util/space.ts";
 
 export const MIN_CHROME_PAGES = 3;
 export const CHROME_SHARE = 0.75;
@@ -6,7 +6,7 @@ export const CHROME_EDGE_LINES = 15;
 export const MIN_BODY_LINES = 2;
 
 function nonEmptyLines(text: string): string[] {
-  return text.split("\n").map(pyStrip).filter((line) => line !== "");
+  return text.split("\n").map(trimSpace).filter((line) => line !== "");
 }
 
 const DATA_LINE = /^(?:[A-Za-z][A-Za-z0-9 _/-]{0,36}:\s+\S|[$€£¥]?\d[\d,.:/%-]*$)/u;
@@ -73,14 +73,14 @@ function dedupeGroup(texts: readonly string[]): { texts: string[]; omitted: numb
   let removed = 0;
   const distinct = new Set<string>();
   const cleaned = texts.map((text) => {
-    if (!pyStrip(text)) return text;
+    if (!trimSpace(text)) return text;
     const rawLines = text.split("\n");
     const nonEmptyIndices: number[] = [];
     rawLines.forEach((raw, idx) => {
-      if (pyStrip(raw)) nonEmptyIndices.push(idx);
+      if (trimSpace(raw)) nonEmptyIndices.push(idx);
     });
     let lead = 0;
-    while (lead < prefix.length && lead < nonEmptyIndices.length && pyStrip(rawLines[nonEmptyIndices[lead] as number] as string) === prefix[lead]) {
+    while (lead < prefix.length && lead < nonEmptyIndices.length && trimSpace(rawLines[nonEmptyIndices[lead] as number] as string) === prefix[lead]) {
       distinct.add(prefix[lead] as string);
       lead += 1;
     }
@@ -88,7 +88,7 @@ function dedupeGroup(texts: readonly string[]): { texts: string[]; omitted: numb
     while (
       trail < suffix.length &&
       lead + trail < nonEmptyIndices.length &&
-      pyStrip(rawLines[nonEmptyIndices[nonEmptyIndices.length - 1 - trail] as number] as string) === suffix[trail]
+      trimSpace(rawLines[nonEmptyIndices[nonEmptyIndices.length - 1 - trail] as number] as string) === suffix[trail]
     ) {
       distinct.add(suffix[trail] as string);
       trail += 1;

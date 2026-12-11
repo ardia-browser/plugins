@@ -10,7 +10,7 @@ import { cliVersion } from "../version.ts";
 import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
-import { BrowseError, cancelledAfterSend, formatG, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
+import { BrowseError, cancelledAfterSend, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
 import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
@@ -22,6 +22,7 @@ import { checkSocket, deriveAutoSession, NoDaemon, openBrowseDir } from "../brow
 import { stripLoneSurrogates } from "../browse/untrusted.ts";
 import { McpServer, serveStdio } from "./server.ts";
 import type { Daemon, DaemonAnswer, DaemonRequest } from "./tools.ts";
+import { formatG } from "../util/numbers.ts";
 
 const VALUE_FLAGS: Readonly<Record<string, string>> = {
   "--port": "port",

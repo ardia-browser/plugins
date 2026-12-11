@@ -4,10 +4,8 @@ import { parseArgs } from "../argparse-env.ts";
 import { dumps, type Value } from "../json.ts";
 import { execProgram } from "../libc.ts";
 import { inert } from "../printable.ts";
-import { osErrorText } from "../pyerr.ts";
 import { pythonOsError } from "../printable.ts";
 import { strerror } from "../paths.ts";
-import { shellJoin, shellQuote } from "../pystrings.ts";
 import type { CommandIo } from "../cmdio.ts";
 import { DRIVER_COMMANDS, label } from "./label.ts";
 import { ardiaCommand, CalledProcessError, linkCommand, needsRecovery, placeApp, quietlyOurs, recover, runDriverQuietly, signedByCua, staleNotice, withApplicationsLock, installedByArdia } from "./apps.ts";
@@ -33,6 +31,8 @@ import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { join } from "../paths.ts";
+import { osErrorText } from "../util/os-errors.ts";
+import { joinShellWords, quoteShellWord } from "../util/shell-words.ts";
 
 const SERVER_NAME = "cua-driver";
 const DAEMON_COMMANDS = ["mcp", "call", "serve", "permissions"];
@@ -250,9 +250,9 @@ export function mcpConfig(target: string): string {
   const args = ["computer", "mcp"];
   if (target === "claude-code") {
     const entry = dumps(new Map<string, Value>([["command", command], ["args", args]]), "spaced", true);
-    return `claude mcp add-json --scope user ${SERVER_NAME} ${shellQuote(entry)}`;
+    return `claude mcp add-json --scope user ${SERVER_NAME} ${quoteShellWord(entry)}`;
   }
-  if (target === "codex") return `codex mcp add ${SERVER_NAME} -- ${shellJoin([command, ...args])}`;
+  if (target === "codex") return `codex mcp add ${SERVER_NAME} -- ${joinShellWords([command, ...args])}`;
   if (target === "opencode") {
     const server = new Map<string, Value>([["type", "local"], ["command", [command, ...args]], ["enabled", true]]);
     return dumps(new Map<string, Value>([["mcp", new Map<string, Value>([[SERVER_NAME, server]])]]), "indented", true);

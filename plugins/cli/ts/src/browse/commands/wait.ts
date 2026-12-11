@@ -1,9 +1,6 @@
-import { formatG } from "../../pylib/format.ts";
-import { reprStr } from "../../py.ts";
 import { dumps } from "../../json.ts";
 import { evaluateMain } from "../act/react.ts";
 import { evaluateIsolated } from "./pagejs.ts";
-import { pyTruthy } from "../cdp/pyvalue.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { pyValue, Result } from "../daemon/render.ts";
@@ -20,6 +17,9 @@ import { type Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
+import { formatG } from "../../util/numbers.ts";
+import { reprText } from "../../util/repr.ts";
+import { truthy } from "../../util/plain-values.ts";
 
 const URL_EVENTS = new Set(["Page.frameNavigated", "Page.navigatedWithinDocument"]);
 const WAIT_BACKOFF = [0.025, 0.05, 0.1];
@@ -121,7 +121,7 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
       const wanted = options["text"] as string;
       const exact = Boolean(options["exact"]);
       query = { kind: "text", wanted, exact };
-      label = `${selector} text ${reprStr(wanted)}`;
+      label = `${selector} text ${reprText(wanted)}`;
     }
     const found = (await waitProgressive((tries, deadline) => selectorText(ctx, page, selector, query, tries, deadline), timeout, label)) as { text: string };
     return new Result({ selector, text: found.text, waited: "text" }, found.text, true);
@@ -156,7 +156,7 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
         ),
       timeout,
       0.1,
-      `text ${reprStr(wanted)}`,
+      `text ${reprText(wanted)}`,
     );
     return new Result({ text: wanted, waited: "text" }, wanted);
   }
@@ -202,7 +202,7 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
     const found = (await waitUntil(
       async () => {
         const value = options["isolated"] ? await evaluateIsolated(page, expression) : await evaluateMain(page, expression);
-        return pyTruthy(value) ? { value } : null;
+        return truthy(value) ? { value } : null;
       },
       timeout,
       0.1,
@@ -313,7 +313,7 @@ async function selectorState(ctx: Ctx, page: Page, selector: string, wanted: str
     if (pierced === null) return absentMatches;
     if (wanted === "attached") return true;
     if (wanted === "detached") return false;
-    const visible = pyTruthy(await page.call("(el) => ardiaBrowse.visible(el)", [pierced], { frame: pierced.frame, read: true }));
+    const visible = truthy(await page.call("(el) => ardiaBrowse.visible(el)", [pierced], { frame: pierced.frame, read: true }));
     return wanted === "visible" ? visible : !visible;
   }
   let found: [Page, Element];
@@ -326,7 +326,7 @@ async function selectorState(ctx: Ctx, page: Page, selector: string, wanted: str
   if (wanted === "attached") return true;
   if (wanted === "detached") return false;
   const [owner, element] = found;
-  const visible = pyTruthy(await owner.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame, read: true }));
+  const visible = truthy(await owner.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame, read: true }));
   return wanted === "visible" ? visible : !visible;
 }
 

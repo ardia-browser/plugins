@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import { dumps, type JsonObject } from "../../json.ts";
-import { utf8 } from "../../pystr.ts";
 import { EndpointError, envEndpoint } from "../endpoint.ts";
 import { closeFd, entryInfo, lockHeld, O_CREAT, O_RDONLY, O_WRONLY, openPrivateFile } from "../paths.ts";
+import { utf8 } from "../../util/codepoints.ts";
 
 export const START_TIMEOUT_MS = 15_000;
 const LOG_TAIL = 2000;

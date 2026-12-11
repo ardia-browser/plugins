@@ -1,4 +1,4 @@
-import { PyException } from "./str.ts";
+import { TypedError } from "./exceptions.ts";
 
 const N = 624;
 const M = 397;
@@ -92,7 +92,7 @@ export class Random {
   }
 
   getrandbits(k: number): bigint {
-    if (k < 0) throw new PyException("ValueError", "number of bits must be non-negative");
+    if (k < 0) throw new TypedError("ValueError", "number of bits must be non-negative");
     if (k <= 32) return BigInt(k === 0 ? 0 : this.genrand() >>> (32 - k));
     let out = 0n;
     let shift = 0n;
@@ -119,12 +119,12 @@ export class Random {
 
   randint(a: number, b: number): number {
     const width = b + 1 - a;
-    if (width <= 0) throw new PyException("ValueError", `empty range in randrange(${a}, ${b + 1})`);
+    if (width <= 0) throw new TypedError("ValueError", `empty range in randrange(${a}, ${b + 1})`);
     return a + this.randbelow(width);
   }
 
   choice<T>(items: readonly T[]): T {
-    if (items.length === 0) throw new PyException("IndexError", "Cannot choose from an empty sequence");
+    if (items.length === 0) throw new TypedError("IndexError", "Cannot choose from an empty sequence");
     return items[this.randbelow(items.length)] as T;
   }
 

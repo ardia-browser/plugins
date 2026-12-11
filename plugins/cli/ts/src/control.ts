@@ -5,10 +5,12 @@ import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
-import { strOf, truthy, Unsupported } from "./py.ts";
 import { toStderr } from "./printable.ts";
 import { routedCaller } from "./routed.ts";
 import { firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
+import { strOf } from "./util/repr.ts";
+import { truthy } from "./util/values.ts";
+import { Unsupported } from "./util/exceptions.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'

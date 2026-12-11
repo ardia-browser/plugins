@@ -2,14 +2,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dumps, type JsonObject, object, parseText, type Value } from "./json.ts";
 import { errnoOf, home, join, strerror } from "./paths.ts";
-import { reprStr } from "./py.ts";
-import { codePoints, utf8 } from "./pystr.ts";
 import { stepBoundary } from "./after-update.ts";
 import { CUA_VERSION, Refused, skillPack } from "./cua-skill.ts";
 import { chainIsSafe, commitPack, recoverAside, replaceFile, safeParent, SkillError } from "./skill-commit.ts";
 import { SKILL_FILES, SKILL_HASHES } from "./skill-files.ts";
 import { cliHome } from "./usage.ts";
 import { cliVersion } from "./version.ts";
+import { reprText } from "./util/repr.ts";
+import { codePoints, utf8 } from "./util/codepoints.ts";
 
 const SKILL_NAME = "ardia";
 const CUA_SKILL = "cua-driver";
@@ -37,7 +37,7 @@ function osError(error: unknown): string {
   const errno = errnoOf(error);
   if (!errno) return (error as Error)?.message ?? String(error);
   const path = (error as NodeJS.ErrnoException).path;
-  return `[Errno ${errno}] ${strerror(errno)}${typeof path === "string" ? `: ${reprStr(path)}` : ""}`;
+  return `[Errno ${errno}] ${strerror(errno)}${typeof path === "string" ? `: ${reprText(path)}` : ""}`;
 }
 
 function exists(path: string): boolean {

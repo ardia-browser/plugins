@@ -4,15 +4,15 @@ import { rollbackOnStop, stopPoint } from "../after-update.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { flock } from "../libc.ts";
 import { envSet, expandUser, home, join, purePath } from "../paths.ts";
-import { loads } from "../pylib/jsonloads.ts";
-import { calledProcessText } from "../pyerr.ts";
-import { shellQuote } from "../pystrings.ts";
 import { installRoot } from "../install.ts";
 import { cliHome } from "../usage.ts";
 import { RunTimedOut } from "../proc/group.ts";
 import {
   APP_BINARY, APP_NAME, appVersion, checkApp, cuaHome, driverEnv, Inconclusive, installedApp, isDirectory, isRegular, isSymlink, lexists, Refused, removePath, runTool, tools, verifyApp, VERSION,
 } from "./driver.ts";
+import { decodeJson } from "../util/json-decode.ts";
+import { calledProcessText } from "../util/os-errors.ts";
+import { quoteShellWord } from "../util/shell-words.ts";
 
 const STAGING_NAME = `.${APP_NAME}.ardia-new`;
 const RETIRED_NAME = `.${APP_NAME}.ardia-old`;
@@ -29,7 +29,7 @@ function recordPath(): string {
 
 export function readRecord(): JsonObject {
   try {
-    const data = loads(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(recordPath())));
+    const data = decodeJson(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(recordPath())));
     return data instanceof Map ? data : new Map();
   } catch {
     return new Map();
@@ -357,7 +357,7 @@ export function linkCommand(): string {
   const launcher = ardiaCommand();
   const shim = shimPath();
   mkdirSync(dirname(shim), { recursive: true });
-  const body = `#!/bin/sh\nexec ${shellQuote(launcher)} computer "$@"\n`;
+  const body = `#!/bin/sh\nexec ${quoteShellWord(launcher)} computer "$@"\n`;
   const stagingPath = join(dirname(shim), `.cua-driver.${process.pid}`);
   writeFileSync(stagingPath, body);
   chmodSync(stagingPath, 0o755);

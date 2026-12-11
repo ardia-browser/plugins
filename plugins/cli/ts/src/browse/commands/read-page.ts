@@ -1,6 +1,3 @@
-import { urljoin } from "../../pylib/urllib.ts";
-import { formatG } from "../../pylib/format.ts";
-import { pyLen } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
@@ -27,6 +24,9 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
+import { urljoin } from "../../util/url.ts";
+import { formatG } from "../../util/numbers.ts";
+import { codePointCount } from "../../util/codepoints.ts";
 
 export async function readScoped(page: Page, given: string, selector: string): Promise<[string, string]> {
   let frame = given;
@@ -192,7 +192,7 @@ export function applyReadDelta(
   }
   let shown = delta.scope ? `${displayed}\n[scope: ${delta.scope}]` : displayed || delta.emptyNote;
   shown = shown ? `${shown}\n[read ${delta.readTime}]` : shown;
-  const shownFits = !delta.overCap && (delta.cap <= 0 || pyLen(neutralize(redact(stripLoneSurrogates(shown)))) <= delta.cap);
+  const shownFits = !delta.overCap && (delta.cap <= 0 || codePointCount(neutralize(redact(stripLoneSurrogates(shown)))) <= delta.cap);
   if (delta.canRemember) {
     if (shownFits) state.rememberRead(delta.readKey, delta.origin, delta.content);
     else state.noteDeferredRead?.(delta.readKey, delta.origin, delta.content);

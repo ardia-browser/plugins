@@ -1,10 +1,10 @@
 import { crashValue, osCrash } from "./crash.ts";
-import { PythonError } from "./py.ts";
 import { read } from "node:fs";
 import { constants } from "node:os";
 import { ControlFailure, errorCode, type Failure, interrupted } from "./control.ts";
 import { abandonWork, exceptionLine, jsonSafe, Output, toStderr } from "./printable.ts";
 import { Call, finish } from "./telemetry.ts";
+import { PythonError } from "./util/exceptions.ts";
 
 export class HandBack extends Error {}
 

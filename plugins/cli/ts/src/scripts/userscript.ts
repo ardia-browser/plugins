@@ -1,6 +1,8 @@
-import { isSpaceCode, PyException, pyStrip, reprText, splitlines } from "../pylib/str.ts";
-import { isWordCode } from "../pylib/unicode.ts";
 import { globMatches, globPoints, matches, parse, PatternError, type Spec, split } from "../urlmatch/urlmatch.ts";
+import { isSpaceCode, splitlines, trimSpace } from "../util/space.ts";
+import { TypedError } from "../util/exceptions.ts";
+import { reprText } from "../util/repr.ts";
+import { isWordCode } from "../util/unicode.ts";
 
 export const RUN_AT = ["document-start", "document-end", "document-idle"] as const;
 export const INJECT_INTO: Readonly<Record<string, "MAIN" | "ISOLATED">> = { page: "MAIN", auto: "MAIN", content: "ISOLATED" };
@@ -51,7 +53,7 @@ export function metaId(meta: Meta): string {
 
 export function metaWorld(meta: Meta): "MAIN" | "ISOLATED" {
   const world = INJECT_INTO[meta.inject_into];
-  if (world === undefined || !Object.hasOwn(INJECT_INTO, meta.inject_into)) throw new PyException("KeyError", reprText(meta.inject_into));
+  if (world === undefined || !Object.hasOwn(INJECT_INTO, meta.inject_into)) throw new TypedError("KeyError", reprText(meta.inject_into));
   return world;
 }
 
@@ -69,8 +71,8 @@ function skipSpace(line: string, at: number): number {
 }
 
 function marker(line: string, wanted: string): boolean {
-  const stripped = pyStrip(line);
-  return stripped.startsWith("//") && pyStrip(stripped.slice(2)) === wanted;
+  const stripped = trimSpace(line);
+  return stripped.startsWith("//") && trimSpace(stripped.slice(2)) === wanted;
 }
 
 function wordRun(line: string, at: number): number {
@@ -96,9 +98,9 @@ export function entryOf(line: string): [string, string] | undefined {
   }
   const key = line.slice(keyStart, keyEnd);
   const rest = line.slice(keyEnd);
-  if (rest === "" || pyStrip(rest) === "") return [key, ""];
+  if (rest === "" || trimSpace(rest) === "") return [key, ""];
   if (!isSpaceCode(rest.charCodeAt(0)) || rest.includes("\n")) return undefined;
-  return [key, pyStrip(rest)];
+  return [key, trimSpace(rest)];
 }
 
 export function parseMatch(pattern: string, key = "match"): Spec {

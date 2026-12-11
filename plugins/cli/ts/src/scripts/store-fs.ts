@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
 import { errnoOf, strerror, uid } from "../paths.ts";
-import { reprText } from "../pylib/str.ts";
+import { reprText } from "../util/repr.ts";
 
 export const MAX_FILE = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;

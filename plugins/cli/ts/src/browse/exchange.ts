@@ -3,7 +3,8 @@ import { close, type Dir } from "../privatefs.ts";
 import { interrupted, wakeOnInterrupt } from "../control.ts";
 import { connectAt, peerUid } from "../libc.ts";
 import { codeOf, errnoOf, uid } from "../paths.ts";
-import { BrowseError, formatG, gone, interruptedAfterSend, stalled, unreachable } from "./errors.ts";
+import { BrowseError, gone, interruptedAfterSend, stalled, unreachable } from "./errors.ts";
+import { formatG } from "../util/numbers.ts";
 
 export const MAX_RESPONSE = 256 * 1024 * 1024;
 const POLL_MS = 100;

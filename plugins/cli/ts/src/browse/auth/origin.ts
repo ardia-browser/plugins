@@ -1,5 +1,5 @@
-import { hostnameOf, portOf, urlsplit } from "../../pylib/urllib.ts";
 import { BrowseError } from "../daemon-errors.ts";
+import { hostnameOf, portOf, urlsplit } from "../../util/url.ts";
 
 export const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 

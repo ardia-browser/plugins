@@ -1,6 +1,6 @@
-import { joinedWords } from "../../pylib/str.ts";
 import type { Page } from "../state/page.ts";
 import { type Line, lineRefs } from "./take.ts";
+import { joinedWords } from "../../util/space.ts";
 
 export const CONTENT_ROLES = new Set([
   "StaticText", "heading", "img", "image", "paragraph", "alert", "status", "cell", "gridcell", "listitem", "row", "dialog", "alertdialog", "note", "log",

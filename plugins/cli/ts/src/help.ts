@@ -1,5 +1,6 @@
 import { isatty } from "node:tty";
-import { charCount, isWhitespace, left, strip } from "./py.ts";
+import { alignLeft, codePointCount } from "./util/codepoints.ts";
+import { isWhitespace, strip } from "./util/space.ts";
 
 const DESCRIPTION =
   "Control a running Ardia from the terminal. Use `ardia repl` or `ardia browse` for the browser (ardia browse --help), `ardia computer` for native Mac apps (ardia computer --help), and `ardia --skill` for the agent skill.";
@@ -99,14 +100,14 @@ function wrap(text: string, width: number): string[] | undefined {
     let size = 0;
     if (lines.length > 0 && blank(pending[pending.length - 1])) pending.pop();
     for (let chunk = pending[pending.length - 1]; chunk !== undefined; chunk = pending[pending.length - 1]) {
-      const length = charCount(chunk);
+      const length = codePointCount(chunk);
       if (size + length > width) break;
       size += length;
       line.push(chunk);
       pending.pop();
     }
     const last = pending[pending.length - 1];
-    if (last !== undefined && charCount(last) > width) return undefined;
+    if (last !== undefined && codePointCount(last) > width) return undefined;
     if (blank(line[line.length - 1])) line.pop();
     if (line.length > 0) lines.push(line.join(""));
   }
@@ -147,8 +148,8 @@ export function renderAt(columnCount: number, all = false): string | undefined {
   const maxHelpPosition = Math.min(24, Math.max(width - 20, 4));
   const shownCommands = all ? [...CORE_COMMANDS, ...MORE_COMMANDS] : CORE_COMMANDS;
   const longest = Math.max(
-    ...shownCommands.map(([name]) => charCount(name) + 4),
-    ...OPTIONS.map(([name]) => charCount(name) + 2),
+    ...shownCommands.map(([name]) => codePointCount(name) + 4),
+    ...OPTIONS.map(([name]) => codePointCount(name) + 2),
     "<command>".length + 2,
   );
   const helpPosition = Math.min(longest + 2, maxHelpPosition);
@@ -161,8 +162,8 @@ export function renderAt(columnCount: number, all = false): string | undefined {
     const first = lines?.[0];
     if (lines === undefined || first === undefined) return undefined;
     let out =
-      charCount(name) <= actionWidth
-        ? `${" ".repeat(indent)}${left(name, actionWidth)}  ${first}\n`
+      codePointCount(name) <= actionWidth
+        ? `${" ".repeat(indent)}${alignLeft(name, actionWidth)}  ${first}\n`
         : `${" ".repeat(indent)}${name}\n${" ".repeat(helpPosition)}${first}\n`;
     for (const line of lines.slice(1)) out += `${" ".repeat(helpPosition)}${line}\n`;
     return out;

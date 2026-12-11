@@ -1,11 +1,12 @@
 import { Float, type JsonObject, type Value } from "../json.ts";
-import { reprStr, truthy } from "../py.ts";
-import { codePointCount } from "../pystr.ts";
 import { pythonInt } from "./args.ts";
 import { builtinCrash, type PythonCrash } from "./errors.ts";
 import { METRIC_COUNTS, METRIC_DURATIONS, METRIC_FLAGS, METRIC_MAX_COUNT, METRIC_MAX_MS } from "./tables.ts";
 import { isMetricCount, isMetricFlag } from "../command-metrics.ts";
 import { SAFETY_FLAGS } from "./metrics.ts";
+import { reprText } from "../util/repr.ts";
+import { truthy } from "../util/values.ts";
+import { codePointCount } from "../util/codepoints.ts";
 
 const LONG_MIN = -(1n << 63n);
 const LONG_MAX = (1n << 63n) - 1n;
@@ -79,7 +80,7 @@ export function exitOf(value: Value | undefined): bigint | PythonCrash {
   if (typeof value === "string") {
     const parsed = pythonInt(value);
     if ("value" in parsed) return parsed.value;
-    return builtinCrash("ValueError", `invalid literal for int() with base 10: ${reprStr(value)}`);
+    return builtinCrash("ValueError", `invalid literal for int() with base 10: ${reprText(value)}`);
   }
   return builtinCrash("TypeError", `int() argument must be a string, a bytes-like object or a real number, not '${typeName(value as Value)}'`);
 }

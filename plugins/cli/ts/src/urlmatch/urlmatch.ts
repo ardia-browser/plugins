@@ -1,8 +1,8 @@
-import { encodeUtf8Strict, hostnameOf, portOf, urlsplit } from "../pylib/urllib.ts";
-import { PyException } from "../pylib/str.ts";
 import { encodeIdna, IdnaFailure, punycodeDecodes } from "./idna.ts";
 import { ipv4, ipv6Compressed, NotAnAddress } from "./ip.ts";
 import matcherTemplate from "./matcher.js.txt" with { type: "text" };
+import { encodeUtf8Strict, hostnameOf, portOf, urlsplit } from "../util/url.ts";
+import { TypedError } from "../util/exceptions.ts";
 
 export const SENTINEL = -1;
 const STAR = 42;
@@ -253,7 +253,7 @@ function checkPort(scheme: string, port: string): void {
   if (!/^[0-9]+$/.test(port)) throw new PatternError("the port is a number or *");
   if (port.length > 1 && port.startsWith("0")) throw new PatternError("write the port without leading zeros");
   if (port.length > MAX_INT_DIGITS) {
-    throw new PyException(
+    throw new TypedError(
       "ValueError",
       `Exceeds the limit (${MAX_INT_DIGITS} digits) for integer string conversion: value has ${port.length} digits; use sys.set_int_max_str_digits() to increase the limit`,
     );
@@ -352,7 +352,7 @@ export function split(url: string): SplitUrl | null {
     netloc = parts.netloc;
     port = portOf(netloc);
   } catch (error) {
-    if (error instanceof PyException && error.type === "ValueError") return null;
+    if (error instanceof TypedError && error.type === "ValueError") return null;
     throw error;
   }
   const scheme = parts.scheme.toLowerCase();

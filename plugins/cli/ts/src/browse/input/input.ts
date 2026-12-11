@@ -1,5 +1,3 @@
-import { pyLen } from "../../pylib/str.ts";
-import { rng } from "../../pylib/random.ts";
 import { Cancelled, later, shield, sleep, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { Page, type PageInput, type Viewport, type Element } from "../state/page.ts";
@@ -8,6 +6,8 @@ import { roundCoordinate } from "./human.ts";
 import { FocusedKeyTarget, type HeldKeys, Keyboard, KeyTarget } from "./keyboard.ts";
 import { EDITING_SHORTCUTS, MODIFIER_BITS, MODIFIER_KEYS, parseCombo, parseKey, RELEASE_TIMEOUT } from "./keys.ts";
 import { Mouse } from "./mouse.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { rng } from "../../util/mersenne.ts";
 
 const MAC_EDITING: ReadonlyMap<string, readonly string[]> = new Map(
   Object.entries({
@@ -46,7 +46,7 @@ const ALT = MODIFIER_BITS["Alt"] as number;
 const SHIFT = MODIFIER_BITS["Shift"] as number;
 
 export function editingCommands(bits: number, key: string, platform: string = process.platform): string[] | null {
-  if (bits & (CONTROL | META) && pyLen(key) === 1) {
+  if (bits & (CONTROL | META) && codePointCount(key) === 1) {
     const shortcut = JSON.stringify([key.toLowerCase(), ...(bits & SHIFT ? ["Shift"] : [])]);
     const command = EDITING_SHORTCUTS.get(shortcut);
     if (command !== undefined) return [command];
@@ -56,7 +56,7 @@ export function editingCommands(bits: number, key: string, platform: string = pr
   const meta = Boolean(bits & META);
   const alt = Boolean(bits & ALT);
   if (meta === alt) return null;
-  const name = pyLen(key) === 1 ? key.toLowerCase() : key;
+  const name = codePointCount(key) === 1 ? key.toLowerCase() : key;
   const spec = `${meta ? "Meta" : "Alt"}${bits & SHIFT ? "+Shift" : ""}+${name}`;
   const found = MAC_EDITING.get(spec);
   return found ? [...found] : null;
@@ -225,8 +225,8 @@ export class Input implements PageInput {
       const [key, code, keycode, given] = parseKey(last);
       let text = given;
       if (bits & ((MODIFIER_BITS["Control"] as number) | (MODIFIER_BITS["Meta"] as number) | (MODIFIER_BITS["Alt"] as number))) text = null;
-      else if (text !== null && bits & (MODIFIER_BITS["Shift"] as number) && pyLen(text) === 1) text = text.toUpperCase();
-      const commands = editingCommands(bits, pyLen(last) === 1 ? last : key);
+      else if (text !== null && bits & (MODIFIER_BITS["Shift"] as number) && codePointCount(text) === 1) text = text.toUpperCase();
+      const commands = editingCommands(bits, codePointCount(last) === 1 ? last : key);
       if (!upOnly) await keyEvent("keyDown", key, code, keycode, text, commands);
       if (!downOnly) {
         await sleep(hold());

@@ -1,6 +1,3 @@
-import { formatG, groupThousands } from "../../pylib/format.ts";
-import { pyLen } from "../../pylib/str.ts";
-import { urljoin, urlsplit } from "../../pylib/urllib.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { OUTPUT_CAP, Result } from "../daemon/render.ts";
 import { add, count, flag } from "../metrics.ts";
@@ -14,6 +11,9 @@ import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { parse } from "./parse.ts";
 import { cmdTab } from "./tabs.ts";
+import { formatG, groupThousands } from "../../util/numbers.ts";
+import { codePointCount } from "../../util/codepoints.ts";
+import { urljoin, urlsplit } from "../../util/url.ts";
 
 export const MAX_URLS = 50;
 export const DEFAULT_CONCURRENCY = 6;
@@ -277,10 +277,10 @@ export function fetchedOf(raw: Record<string, unknown>, origin: string, perUrl: 
   const rawTitle = typeof raw["parsedTitle"] === "string" && raw["parsedTitle"] ? neutralize(stripLoneSurrogates(raw["parsedTitle"])) : extracted.title;
   const budget = perUrl > 0 ? Math.min(perUrl, MAX_CHARS) : MAX_CHARS;
   const titleLimit = Math.min(MAX_TITLE, budget);
-  const titleCut = pyLen(rawTitle) > titleLimit;
+  const titleCut = codePointCount(rawTitle) > titleLimit;
   const title = titleCut ? (titleLimit > 1 ? `${safeHead(rawTitle, titleLimit - 1)}…` : "") : rawTitle;
-  const chars = pyLen(content);
-  const limit = Math.max(0, budget - pyLen(title));
+  const chars = codePointCount(content);
+  const limit = Math.max(0, budget - codePointCount(title));
   const cut = chars > limit;
   const shown = cut ? safeHead(content, limit) : content;
   const failed = status !== null && status >= 400;
@@ -314,7 +314,7 @@ export function fetchedText(fetched: readonly Fetched[], origin: string, seconds
     lines.push("", `## [${index + 1}] ${item.title ? `${item.title} — ` : ""}${where} (${item.status ?? "?"}${kind})`);
     const shown = displayContents ? (displayContents[index] ?? item.content) : item.content;
     lines.push(shown || "(no text)");
-    if (item.truncated) lines.push(`[cut at ${groupThousands(String(pyLen(item.content)))} of ${groupThousands(String(item.chars))} characters; --max-chars or --full shows more]`);
+    if (item.truncated) lines.push(`[cut at ${groupThousands(String(codePointCount(item.content)))} of ${groupThousands(String(item.chars))} characters; --max-chars or --full shows more]`);
   });
   return lines.join("\n");
 }

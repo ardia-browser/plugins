@@ -4,8 +4,6 @@ import { randomBytes } from "node:crypto";
 import { dumps, Float, parseText, type Value } from "../../json.ts";
 import { openAt } from "../../libc.ts";
 import { uid } from "../../paths.ts";
-import { isHigh, isLow, SPLIT } from "../../pystr.ts";
-import { formatG, groupThousands } from "../../pylib/format.ts";
 import { inert, jsonSafe } from "../../printable.ts";
 import { redact } from "../../redact.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
@@ -14,6 +12,8 @@ import { closeFd, entryInfo, listNames, unlinkQuietly, wellFormed, writeAllFd } 
 import { MUTATING } from "./names.ts";
 import { cleanValue, neutralize, safeCutIndex, stripLoneSurrogates, wrapCompactUntrusted, wrapUntrusted } from "../untrusted.ts";
 import { safeCode } from "../codes.ts";
+import { isHigh, isLow, SPLIT } from "../../util/codepoints.ts";
+import { formatG, groupThousands } from "../../util/numbers.ts";
 
 export const MAX_REQUEST = 16 * 1024 * 1024;
 export const MAX_RESPONSE = 256 * 1024 * 1024;

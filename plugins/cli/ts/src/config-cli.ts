@@ -6,21 +6,20 @@ import * as files from "./config-files.ts";
 import { ConfigError, Exists, type Places } from "./config-files.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { env, join, LINUX } from "./paths.ts";
-import { left, truthy } from "./py.ts";
-import { JsonDecodeError, JsonValueError } from "./pyjson.ts";
-import { exists, isFile, lexists, mkdirs, nameOf, osError, parentOf, PyOSError } from "./pyos.ts";
-import { charCount } from "./py.ts";
-import { isDict, isStr } from "./pyvalue.ts";
 import { describe, didYouMean, pathKey, Problem, validate } from "./schema-check.ts";
 import { shortcutProblem } from "./shortcuts.ts";
 import { checkThemeFile, report } from "./theme-check.ts";
-import { shlexSplit } from "./pylib/shlex.ts";
-import { PyException, pyStrip } from "./pylib/str.ts";
-import { PythonError } from "./py.ts";
+import { alignLeft, codePointCount } from "./util/codepoints.ts";
+import { isDict, isStr, truthy } from "./util/values.ts";
+import { JsonDecodeError, JsonValueError } from "./util/json-decode.ts";
+import { exists, isFile, lexists, mkdirs, nameOf, osError, OsError, parentOf } from "./util/os-errors.ts";
+import { splitShellWords } from "./util/shell-words.ts";
+import { PythonError, TypedError } from "./util/exceptions.ts";
+import { trimSpace } from "./util/space.ts";
 
 export type Handler = (args: Args, where: Places, io: Io) => number;
 
-function errorText(error: PyOSError): string {
+function errorText(error: OsError): string {
   const name = error.filename !== undefined ? `${error.filename}: ` : "";
   return `${name}${error.strerror ?? error.text()}`;
 }
@@ -39,7 +38,7 @@ export function guarded(prefix: string, handler: Handler, args: Args, io: Io): n
       return 1;
     }
     const wrapped = osError(error);
-    if (wrapped instanceof PyOSError) {
+    if (wrapped instanceof OsError) {
       io.complain(`${prefix}: ${errorText(wrapped)}`);
       return 1;
     }
@@ -109,7 +108,7 @@ function configInit(_args: Args, where: Places, io: Io): number {
       files.readObject(source, source);
       text = files.readText(source);
     } catch (error) {
-      if (!(error instanceof PyOSError && error.notFound)) throw error;
+      if (!(error instanceof OsError && error.notFound)) throw error;
       io.complain(`ardia config: no ${name} in ${parentOf(source)} yet; Ardia writes it at launch and copies it here`);
       continue;
     }
@@ -250,7 +249,7 @@ function configGet(args: Args, where: Places, io: Io): number {
     try {
       text = files.readText(where.config);
     } catch (error) {
-      if (error instanceof PyOSError && error.notFound) throw noConfigYet(where);
+      if (error instanceof OsError && error.notFound) throw noConfigYet(where);
       throw error;
     }
     if (args["json"]) {
@@ -336,8 +335,8 @@ function configList(args: Args, where: Places, io: Io): number {
   for (const row of rows) {
     table.push([row.get("key") as string, row.get("allowed") as string, row.has("default") ? cell(row.get("default")) : "", row.has("value") ? cell(row.get("value")) : ""]);
   }
-  const widths = [0, 1, 2].map((index) => Math.min(Math.max(...table.map((row) => charCount(row[index] as string))), 40));
-  for (const row of table) io.say(`${row.slice(0, 3).map((text, index) => left(text, widths[index] as number)).join("  ")}  ${row[3]}`);
+  const widths = [0, 1, 2].map((index) => Math.min(Math.max(...table.map((row) => codePointCount(row[index] as string))), 40));
+  for (const row of table) io.say(`${row.slice(0, 3).map((text, index) => alignLeft(text, widths[index] as number)).join("  ")}  ${row[3]}`);
   return 0;
 }
 
@@ -354,16 +353,16 @@ function which(program: string): string | undefined {
 
 function splitEditor(value: string): string[] {
   try {
-    return shlexSplit(value);
+    return splitShellWords(value);
   } catch (error) {
-    if (error instanceof PyException) throw new PythonError(error.type, error.message);
+    if (error instanceof TypedError) throw new PythonError(error.type, error.message);
     throw error;
   }
 }
 
 function editorCommand(): [string[], boolean] {
   for (const variable of ["VISUAL", "EDITOR"]) {
-    const value = pyStrip(env(variable) ?? "");
+    const value = trimSpace(env(variable) ?? "");
     if (value) return [splitEditor(value), true];
   }
   if (LINUX && (env("DISPLAY") || env("WAYLAND_DISPLAY"))) {
@@ -383,7 +382,7 @@ function configEdit(args: Args, where: Places, io: Io): number {
   const ran = spawnSync(program, [...command.slice(1), where.config], { stdio: "inherit", shell: false });
   if (ran.error !== undefined) {
     const wrapped = osError(ran.error);
-    throw new ConfigError(`couldn't start ${program}: ${wrapped instanceof PyOSError ? wrapped.strerror : String(ran.error)}`);
+    throw new ConfigError(`couldn't start ${program}: ${wrapped instanceof OsError ? wrapped.strerror : String(ran.error)}`);
   }
   const signalled = ran.signal === null ? undefined : (constants.signals as Record<string, number>)[ran.signal];
   const status = signalled !== undefined ? -signalled : (ran.status ?? 0);
@@ -441,7 +440,7 @@ function configCheck(args: Args, where: Places, io: Io): number {
   try {
     document = files.readJson(where.config, files.CONFIG_FILE);
   } catch (error) {
-    if (error instanceof PyOSError && error.notFound) throw noConfigYet(where);
+    if (error instanceof OsError && error.notFound) throw noConfigYet(where);
     if (!(error instanceof ConfigError)) throw error;
     results.push([where.config, files.CONFIG_FILE, [new Problem([], error.message)]]);
     return report(results, warnings, Boolean(args["json"]), io);

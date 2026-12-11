@@ -1,10 +1,10 @@
-import { isSpace, strip } from "../py.ts";
-import { codePoints } from "../pystr.ts";
-import { zeroPad } from "../pylib/format.ts";
-import { DigitPattern } from "../pylib/re.ts";
-import { pyFloatOrUndefined, reprText } from "../pylib/str.ts";
 import { FIELDS_SET_VALUE } from "./js/index.ts";
 import { BrowseError } from "./daemon-errors.ts";
+import { trimSpace } from "../util/space.ts";
+import { codePoints } from "../util/codepoints.ts";
+import { tryParseFloat, zeroPad } from "../util/numbers.ts";
+import { DigitPattern } from "../util/regex.ts";
+import { reprText } from "../util/repr.ts";
 
 export const SET_DIRECTLY = new Set(["date", "time", "datetime-local", "month", "week", "color", "range"]);
 export const FORMATS: Readonly<Record<string, string>> = {
@@ -42,7 +42,7 @@ function datePart(kind: string, text: string, value: string): string {
 }
 
 function timePart(kind: string, text: string, value: string): string {
-  const match = TIME.fullmatch(strip(value, isSpace));
+  const match = TIME.fullmatch(trimSpace(value));
   if (!match || (match.groups[1] === undefined && !match.groups[4])) refuse(kind, text);
   const [hourText, minuteText, second, , meridiem] = match.digits;
   const fraction = match.groups[3];
@@ -67,7 +67,7 @@ function splitOnce(value: string): string[] {
 }
 
 export function normalize(kind: string, text: string): string {
-  const value = strip(text, isSpace);
+  const value = trimSpace(text);
   if (value === "") return "";
   if (kind === "date") return datePart(kind, text, value);
   if (kind === "time") return timePart(kind, text, value);
@@ -93,7 +93,7 @@ export function normalize(kind: string, text: string): string {
     return `#${digits.length === 6 ? digits : codePoints(digits).map((char) => char + char).join("")}`;
   }
   if (kind === "range") {
-    const number = pyFloatOrUndefined(value);
+    const number = tryParseFloat(value);
     if (number === undefined || !Number.isFinite(number)) refuse(kind, text);
     return value;
   }

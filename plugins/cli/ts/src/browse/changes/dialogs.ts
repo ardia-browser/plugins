@@ -1,4 +1,3 @@
-import { headPoints } from "../../pylib/str.ts";
 import { redact } from "../../redact.ts";
 import { checkCancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
@@ -8,6 +7,7 @@ import type { Json } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
+import { headPoints } from "../../util/codepoints.ts";
 
 export const AUTO_HANDLED = new Set(["alert", "beforeunload"]);
 export const AUTO_GRACE = 0.3;

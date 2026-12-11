@@ -1,9 +1,9 @@
-import { getCloseMatches } from "./pylib/close.ts";
 import { Float, type JsonObject, type Value } from "./json.ts";
 import { NeedsPython } from "./paths.ts";
-import { search } from "./pyregex.ts";
-import { codePoints } from "./pystr.ts";
-import { get, isDict, isFinite, isList, isNumber, isStr, iterate, less, lessOrEqual, lower, numEqual, pyStr, show } from "./pyvalue.ts";
+import { didYouMean as closeMatchHint } from "./util/diff.ts";
+import { searchPattern } from "./util/regex.ts";
+import { codePoints } from "./util/codepoints.ts";
+import { isDict, isList, isNumber, iterate, less, lessOrEqual, numEqual, scalarText, show } from "./util/values.ts";
 
 export type PathPart = string | number;
 export type Path = readonly PathPart[];
@@ -83,15 +83,8 @@ export function choices(values: Value): string {
   return `${shown.slice(0, -1).join(", ")} or ${shown.at(-1)}`;
 }
 
-export function closest(name: string, candidates: Value): string[] {
-  const strings = iterate(candidates).filter(isStr);
-  const folded = strings.filter((candidate) => lower(candidate) === lower(name));
-  return folded.length > 0 ? folded : getCloseMatches(name, strings, 3, 0.6);
-}
-
 export function didYouMean(name: string, candidates: Value): string {
-  const found = closest(name, candidates);
-  return found.length > 0 ? ` (did you mean ${choices(found)}?)` : "";
+  return closeMatchHint(name, iterate(candidates));
 }
 
 function typeNames(kinds: Value): Value[] {
@@ -181,7 +174,7 @@ export function validate(value: Value, schema: Value | undefined, path: Path = [
   const problems: Problem[] = checkConditional(value, schema, path, root, noun);
   if (isNumber(value)) problems.push(...checkBounds(value, schema, path, name));
   const pattern = schema.get("pattern");
-  if (typeof value === "string" && typeof pattern === "string" && !search(pattern, true, value)) problems.push(new Problem(path, `${name} must match ${pattern}`));
+  if (typeof value === "string" && typeof pattern === "string" && !searchPattern(pattern, true, value)) problems.push(new Problem(path, `${name} must match ${pattern}`));
   if (isList(value)) problems.push(...checkArray(value, schema, path, name));
   if (isDict(value)) problems.push(...checkObject(value, schema, path, name, root, noun));
   return problems;
@@ -269,7 +262,7 @@ function checkObject(value: JsonObject, schema: JsonObject, path: Path, name: st
   const requiredValue = schema.get("required");
   const required = isList(requiredValue) ? requiredValue : [];
   for (const key of required) {
-    if (typeof key !== "string" || !value.has(key)) problems.push(new Problem(path, `${name} needs ${pyStr(key)}`));
+    if (typeof key !== "string" || !value.has(key)) problems.push(new Problem(path, `${name} needs ${scalarText(key)}`));
   }
   const names = schema.get("propertyNames");
   const extra = schema.has("additionalProperties") ? (schema.get("additionalProperties") as Value) : true;
@@ -299,4 +292,3 @@ export function charLength(text: string): number {
   return codePoints(text).length;
 }
 
-export { get, isFinite };

@@ -8,12 +8,13 @@ import { call as callControl, ControlFailure, errorCode, type Failure, Unsendabl
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { listAt, openAt, renamePaths } from "./libc.ts";
 import { expandUser, join, NeedsPython, purePath } from "./paths.ts";
-import { strOf, truthy, Unsupported } from "./py.ts";
-import { JsonDecodeError, JsonValueError } from "./pyjson.ts";
-import { effects, EEXIST, ENOENT, exists, fromErrno, isDir, isFile, isSymlink, mkdirs, osError, PyOSError } from "./pyos.ts";
-import { isDict, isList, isStr } from "./pyvalue.ts";
 import { shown } from "./printable.ts";
 import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
+import { strOf } from "./util/repr.ts";
+import { isDict, isList, isStr, truthy } from "./util/values.ts";
+import { Unsupported } from "./util/exceptions.ts";
+import { JsonDecodeError, JsonValueError } from "./util/json-decode.ts";
+import { EEXIST, effects, ENOENT, exists, fromErrno, isDir, isFile, isSymlink, mkdirs, osError, OsError } from "./util/os-errors.ts";
 
 const MAX_MANIFEST = 1 << 20;
 const MAX_COPY = 200 << 20;
@@ -51,7 +52,7 @@ function text(value: Value): string {
 
 function errorText(error: unknown): string {
   if (error instanceof ConfigError) return error.message;
-  if (error instanceof PyOSError) return error.text();
+  if (error instanceof OsError) return error.text();
   throw error;
 }
 
@@ -291,7 +292,7 @@ function replaceThroughAside(staged: string, target: string, aside: string): boo
     fs.renameSync(target, aside);
   } catch (error) {
     const wrapped = osError(error, target, aside);
-    if (wrapped instanceof PyOSError && wrapped.notFound) {
+    if (wrapped instanceof OsError && wrapped.notFound) {
       renameNoReplace(staged, target);
       return false;
     }
@@ -320,7 +321,7 @@ function publish(staged: string, target: string, aside: string, force: boolean):
       renameExchange(staged, target);
       return true;
     } catch (error) {
-      if (error instanceof PyOSError && error.errno === ENOENT) {
+      if (error instanceof OsError && error.errno === ENOENT) {
         renameNoReplace(staged, target);
         return false;
       }
@@ -342,7 +343,7 @@ function makeStaging(folder: string, name: string): string {
       return path;
     } catch (error) {
       const wrapped = osError(error, path);
-      if (wrapped instanceof PyOSError && wrapped.errno === EEXIST) continue;
+      if (wrapped instanceof OsError && wrapped.errno === EEXIST) continue;
       throw wrapped;
     }
   }
@@ -403,13 +404,13 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
       io.complain(`ardia plugins install: ${error.message}`);
       return 1;
     }
-    if (error instanceof PyOSError && error.errno === EEXIST) {
+    if (error instanceof OsError && error.errno === EEXIST) {
       removeQuietly(staging);
       io.complain(`ardia plugins install: ${name} is already installed (--force replaces it)`);
       return 1;
     }
     const wrapped = osError(error);
-    if (wrapped instanceof ConfigError || wrapped instanceof PyOSError) {
+    if (wrapped instanceof ConfigError || wrapped instanceof OsError) {
       removeQuietly(staging);
       io.complain(`ardia plugins install: ${errorText(wrapped)}`);
       return 1;

@@ -3,15 +3,15 @@ import { neutralize, stripLoneSurrogates } from "./untrusted.ts";
 import { basename, dirname, join } from "node:path";
 import { dumps, Float, type JsonObject, type Value } from "../json.ts";
 import { expandUser } from "../paths.ts";
-import { repr } from "../py.ts";
-import { codePoints } from "../pystr.ts";
-import { groupThousands } from "../pylib/format.ts";
-import { joinedWords, splitlines } from "../pylib/str.ts";
 import { redact, redactJson } from "../redact.ts";
 import { Usage } from "./daemon-errors.ts";
 import { AS_TEXT, TAKES_OUT } from "./tables.ts";
 import { wellFormed, writeAllFd } from "./paths.ts";
 import { canonical } from "./engine/command.ts";
+import { repr, strOf } from "../util/repr.ts";
+import { codePoints } from "../util/codepoints.ts";
+import { groupThousands } from "../util/numbers.ts";
+import { joinedWords, splitlines } from "../util/space.ts";
 
 export { AS_TEXT, TAKES_OUT };
 const PREVIEW = 300;
@@ -44,11 +44,6 @@ export function isJsonText(text: string): boolean {
 
 function indented(value: Value): string {
   return dumps(value, "indented");
-}
-
-function pyStr(value: Value | undefined): string {
-  if (value === undefined || value === null) return "None";
-  return typeof value === "string" ? value : repr(value);
 }
 
 function isRows(value: Value | undefined): value is JsonObject[] {
@@ -154,7 +149,7 @@ function get(data: JsonObject, key: string): Value | undefined {
 
 function listingFailureLines(value: Value | undefined): string[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((failure) => (failure instanceof Map ? [`[couldn't list the links on ${pyStr(failure.get("url"))}: ${pyStr(failure.get("error"))}]`] : []));
+  return value.flatMap((failure) => (failure instanceof Map ? [`[couldn't list the links on ${strOf(failure.get("url"))}: ${strOf(failure.get("error"))}]`] : []));
 }
 
 export function content(command: string, data: JsonObject, path: string): [string, string] {
@@ -166,11 +161,11 @@ export function content(command: string, data: JsonObject, path: string): [strin
   }
   if (command === "read" && data.has("rows")) {
     const rows = (get(data, "rows") as Value[] | null) || [];
-    const text = ext === ".json" ? indented(rows) : `${rows.map(pyStr).join("\n")}\n`;
-    return [text, `${listDigest(rows)}\n(stopped: ${pyStr(get(data, "stopped"))}; ${pyStr(get(data, "total"))} rows in the list)`];
+    const text = ext === ".json" ? indented(rows) : `${rows.map(strOf).join("\n")}\n`;
+    return [text, `${listDigest(rows)}\n(stopped: ${strOf(get(data, "stopped"))}; ${strOf(get(data, "total"))} rows in the list)`];
   }
   if (command === "read" && !data.has("pages") && data.has("content")) {
-    const body = get(data, "content") ? pyStr(get(data, "content")) : "";
+    const body = get(data, "content") ? strOf(get(data, "content")) : "";
     return [body + (body && !body.endsWith("\n") ? "\n" : ""), `the page's text, starting ${line(head(joinedWords(body), EXCERPT))}`];
   }
   if (command === "read") {
@@ -178,13 +173,13 @@ export function content(command: string, data: JsonObject, path: string): [strin
     const failed = pages.filter((page) => page.get("error")).length;
     const lines = [`${pages.length} page${pages.length !== 1 ? "s" : ""}${failed ? `, ${failed} failed` : ""}:`];
     for (const page of pages.slice(0, EXCERPT_PAGES)) {
-      const facts = [page.get("status") ? `HTTP ${pyStr(page.get("status"))}` : null, page.get("readAt") ? pyStr(page.get("readAt")) : null].filter((fact) => fact).join(", ");
-      const title = head(page.get("title") ? pyStr(page.get("title")) : "(no title)", 80);
-      const where = page.get("finalUrl") ? pyStr(page.get("finalUrl")) : page.get("url") ? pyStr(page.get("url")) : "";
-      const text = page.get("text") ? pyStr(page.get("text")) : "";
-      const body = page.get("error") ? pyStr(page.get("error")) : head(joinedWords(text), EXCERPT);
+      const facts = [page.get("status") ? `HTTP ${strOf(page.get("status"))}` : null, page.get("readAt") ? strOf(page.get("readAt")) : null].filter((fact) => fact).join(", ");
+      const title = head(page.get("title") ? strOf(page.get("title")) : "(no title)", 80);
+      const where = page.get("finalUrl") ? strOf(page.get("finalUrl")) : page.get("url") ? strOf(page.get("url")) : "";
+      const text = page.get("text") ? strOf(page.get("text")) : "";
+      const body = page.get("error") ? strOf(page.get("error")) : head(joinedWords(text), EXCERPT);
       lines.push(`- ${title}${facts ? ` (${facts})` : ""} ${where}\n  ${body}${!page.get("error") && size(text) > EXCERPT ? " …" : ""}`);
-      if (page.get("note")) lines.push(`  (${pyStr(page.get("note"))})`);
+      if (page.get("note")) lines.push(`  (${strOf(page.get("note"))})`);
     }
     if (pages.length > EXCERPT_PAGES) lines.push(`- and ${pages.length - EXCERPT_PAGES} more pages in the file`);
     const listingFailures = listingFailureLines(get(data, "failedListings"));
@@ -192,9 +187,9 @@ export function content(command: string, data: JsonObject, path: string): [strin
     const summary = lines.join("\n");
     if (ext === ".json") return [indented(pages), summary];
     const blocks = pages.map((page) => {
-      const title = page.get("title") ? pyStr(page.get("title")) : "(no title)";
-      const where = page.get("finalUrl") ? pyStr(page.get("finalUrl")) : page.get("url") ? pyStr(page.get("url")) : "";
-      const body = page.get("text") ? pyStr(page.get("text")) : page.get("error") ? pyStr(page.get("error")) : "";
+      const title = page.get("title") ? strOf(page.get("title")) : "(no title)";
+      const where = page.get("finalUrl") ? strOf(page.get("finalUrl")) : page.get("url") ? strOf(page.get("url")) : "";
+      const body = page.get("text") ? strOf(page.get("text")) : page.get("error") ? strOf(page.get("error")) : "";
       return `=== ${title}\n${where}\n\n${body}`;
     });
     return [`${[...blocks, ...listingFailures].join("\n")}\n`, summary];
@@ -289,7 +284,7 @@ export function savedLine(target: string, text: string): string {
 
 export function savedSummary(target: string, text: string, summary: string, logs: Value | undefined): string {
   let out = `✓ Saved to ${target} (${groupThousands(String(size(text)))} characters): ${summary}\n`;
-  const shown = Array.isArray(logs) ? logs.map(pyStr).slice(-LOG_LINES) : [];
+  const shown = Array.isArray(logs) ? logs.map(strOf).slice(-LOG_LINES) : [];
   if (shown.length > 0) out += `logged:\n${shown.join("\n")}\n`;
   return out;
 }

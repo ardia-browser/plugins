@@ -1,6 +1,5 @@
 import { flock } from "./libc.ts";
 import { codeOf } from "./paths.ts";
-import { groupThousands } from "./pylib/format.ts";
 import { BrowseError } from "./browse/daemon-errors.ts";
 import { Result } from "./browse/daemon/render.ts";
 import {
@@ -21,11 +20,12 @@ import {
 import { renameAt, sizeAt } from "./libc.ts";
 import { MAX_NOTE, type NotesRequest, pageSite, refuseApproval, trustedSite } from "./notes.ts";
 export { MAX_NOTE, refuseApproval };
-import { codePoints } from "./pystr.ts";
-import { pyStrip, splitlines } from "./pylib/str.ts";
 import { createHash } from "node:crypto";
 import { neutralize } from "./browse/untrusted.ts";
 import { flag } from "./browse/metrics.ts";
+import { groupThousands } from "./util/numbers.ts";
+import { codePoints } from "./util/codepoints.ts";
+import { splitlines, trimSpace } from "./util/space.ts";
 
 export const PROMOTE_AFTER = 3;
 export const PROMOTE_DAYS = 2;
@@ -219,7 +219,7 @@ export function noteHeader(root: string, url: string | null, session = "", day: 
   } catch {
     return [site, null];
   }
-  const kept = neutralize(pyStrip(text ?? ""));
+  const kept = neutralize(trimSpace(text ?? ""));
   if (!kept) return [site, null];
   const points = codePoints(kept);
   const shown =

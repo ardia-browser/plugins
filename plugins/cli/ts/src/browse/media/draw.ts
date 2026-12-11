@@ -1,7 +1,8 @@
-import { PyException, pyFloatOrUndefined } from "../../pylib/str.ts";
-import { pyStr } from "../../pylib/plain.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { decodePng, encodePng, type Image } from "./png.ts";
+import { TypedError } from "../../util/exceptions.ts";
+import { tryParseFloat } from "../../util/numbers.ts";
+import { plainStr } from "../../util/plain-values.ts";
 
 export const UNCHANGED_PERCENT = 0.5;
 const FONT: Readonly<Record<string, readonly string[]>> = {
@@ -76,7 +77,7 @@ export type AnnotationRow = { number: number; box: Box };
 export function drawAnnotations(png: Uint8Array, rows: readonly AnnotationRow[], viewport: { clientWidth?: number | null }, fullOffset: readonly [number, number] | null): Uint8Array {
   const image = decodePng(png);
   const cssWidth = viewport.clientWidth || image.width;
-  if (!fullOffset && cssWidth === 0) throw new PyException("ZeroDivisionError", "division by zero");
+  if (!fullOffset && cssWidth === 0) throw new TypedError("ZeroDivisionError", "division by zero");
   const scale = !fullOffset ? image.width / cssWidth : image.width / Math.max(cssWidth, 1);
   const [dx, dy] = fullOffset ?? [0, 0];
   const pixels = new Uint32Array(image.pixels.buffer, image.pixels.byteOffset, image.width * image.height);
@@ -103,10 +104,10 @@ export function drawAnnotations(png: Uint8Array, rows: readonly AnnotationRow[],
 
 export function thresholdOf(value: unknown): number {
   if (value === null || value === undefined) return UNCHANGED_PERCENT;
-  const shown = pyStr(value);
+  const shown = plainStr(value);
   let end = shown.length;
   while (end > 0 && shown[end - 1] === "%") end -= 1;
-  const percent = pyFloatOrUndefined(shown.slice(0, end));
+  const percent = tryParseFloat(shown.slice(0, end));
   if (percent === undefined) throw new BrowseError(`--threshold takes a percent of changed pixels, like 0.5, not ${shown}`);
   if (!(percent >= 0 && percent <= 100)) throw new BrowseError(`--threshold is a percent from 0 to 100, not ${shown}`);
   return percent;

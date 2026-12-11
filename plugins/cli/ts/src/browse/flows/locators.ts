@@ -1,4 +1,4 @@
-import { codePoints } from "../../pystr.ts";
+import { codePoints } from "../../util/codepoints.ts";
 
 export const CANDIDATE_KINDS = ["role", "aria-label", "placeholder", "name", "testid", "text", "css", "xpath"] as const;
 export type CandidateKind = (typeof CANDIDATE_KINDS)[number];

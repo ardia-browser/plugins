@@ -1,10 +1,10 @@
-import { roundHalfEven } from "../../pylib/format.ts";
 import { flag } from "../metrics.ts";
 import { type Page, quiet } from "../state/page.ts";
 import { frameOffset, localRoot } from "../state/offsets.ts";
 import { record } from "../state/records.ts";
 import type { Ref } from "../state/refs.ts";
 import { capturePng } from "./commands.ts";
+import { roundHalfEven } from "../../util/numbers.ts";
 
 export const PAIR_TRIES = 2;
 export const WATCH_START = `() => {

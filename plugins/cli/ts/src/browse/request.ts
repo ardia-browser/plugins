@@ -1,6 +1,4 @@
 import { buildStamp } from "../version.ts";
-import { parseQsl, urlsplit } from "../pylib/urllib.ts";
-import { PyException } from "../pylib/str.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
 import { fstatSync } from "node:fs";
@@ -9,6 +7,8 @@ import { LINUX } from "../paths.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
+import { parseQsl, urlsplit } from "../util/url.ts";
+import { TypedError } from "../util/exceptions.ts";
 
 const LOSSY = "�";
 const DEFAULT_TIMEOUT_MS = 25000n;
@@ -164,7 +164,7 @@ export function splitUrl(url: string): Split {
   try {
     return urlsplit(url);
   } catch (error) {
-    if (error instanceof PyException) throw builtinCrash(error.type, error.message);
+    if (error instanceof TypedError) throw builtinCrash(error.type, error.message);
     throw error;
   }
 }

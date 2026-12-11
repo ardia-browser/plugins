@@ -1,15 +1,15 @@
 import { closeSync, constants, openSync, readFileSync, renameSync, statSync, lstatSync, writeSync } from "node:fs";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { EVENTS, NAMED_ONLY_EVENTS, TAB_IDLE_EVENTS, USER_IDLE_EVENTS } from "../events.ts";
-import { strOf } from "../py.ts";
-import { loads } from "../pylib/jsonloads.ts";
 import { MethodError, type StreamConnection, Unreachable } from "../stream.ts";
-import { strerrorOr } from "../pyerr.ts";
 import { Decider, type Accepted } from "./decide.ts";
 import { type Hook, HooksError, readHooks } from "./model.ts";
 import type { LogSink } from "./log.ts";
 import { CommandRunner, dataOf, HookRunner, sleep } from "./runner.ts";
 import { Scheduler } from "./schedule.ts";
+import { strOf } from "../util/repr.ts";
+import { decodeJson } from "../util/json-decode.ts";
+import { strerrorOr } from "../util/os-errors.ts";
 
 export const LAUNCH_STATE = "ArdiaHooks.state.json";
 const LAUNCH_SEEN_CAP = 200;
@@ -36,7 +36,7 @@ export class LaunchSeen {
   constructor(readonly path: string | null) {
     if (path === null) return;
     try {
-      const loaded = loads(readFileSync(path, "utf8"));
+      const loaded = decodeJson(readFileSync(path, "utf8"));
       const list = loaded instanceof Map ? loaded.get("seen") : undefined;
       if (Array.isArray(list)) this.seen = list.filter((key): key is string => typeof key === "string").slice(-LAUNCH_SEEN_CAP);
     } catch {}

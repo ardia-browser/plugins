@@ -15,8 +15,9 @@ import { openPersistentSession, type PersistentSession } from "./serve.ts";
 import { DEFAULT_TIMEOUT_MS, VALUE_FLAGS } from "./tables.ts";
 import type { Value } from "../json.ts";
 import { answerDeadline } from "./deadline.ts";
-import { formatG, mutatingCommand, outcomeUnknown, stalled } from "./errors.ts";
+import { mutatingCommand, outcomeUnknown, stalled } from "./errors.ts";
 import { canonical } from "./engine/command.ts";
+import { formatG } from "../util/numbers.ts";
 
 type Link = Awaited<ReturnType<PersistentSession["connect"]>>;
 
