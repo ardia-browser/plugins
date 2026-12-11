@@ -40,6 +40,7 @@ export const PAGE_TIMEOUT_MS = 20000;
 const CALL_TIMEOUT = 30;
 export const LOAD_GRACE = 5.0;
 export const MIN_USEFUL = 120;
+export const TRY_FETCH_SECONDS = 8;
 export const LINK_CALL_FLOOR = 1.0;
 export const THIN_WAIT = 5.0;
 export const THIN_POLL = 0.5;
@@ -1354,8 +1355,8 @@ export async function readViaTabFetch(
   const eligibleIndices: number[] = [];
   const fallbackIndices: number[] = [];
   urls.forEach((url, index) => {
-    const okScheme = originOfUrl(url) !== "";
-    if (!okScheme || carriesCredentials(url) || (fallbackAllowed && hashRouted(url))) {
+    const urlOrigin = originOfUrl(url);
+    if (urlOrigin === "" || carriesCredentials(url) || (fallbackAllowed && (urlOrigin !== origin || hashRouted(url)))) {
       if (fallbackAllowed) fallbackIndices.push(index);
       else records[index] = { url: urlWithoutCredentials(url), source: "fetch", error: `${urlWithoutCredentials(url)} can't be fetched in-tab; use \`ardia browse read --tabs <url>\`` };
       return;
@@ -1373,7 +1374,7 @@ export async function readViaTabFetch(
     let raw: unknown;
     let overall: number;
     try {
-      ({ raw, overall } = await readers.fetchInTab(page, chunkUrls, selector, timeout, autoMain));
+      ({ raw, overall } = await readers.fetchInTab(page, chunkUrls, selector, fallbackAllowed ? Math.min(timeout, TRY_FETCH_SECONDS) : timeout, autoMain));
     } catch (error) {
       if (commandWide(error) || !fallbackAllowed || !(quiet(error) || error instanceof CdpError || error instanceof CdpTimeout)) throw error;
       fallbackIndices.push(...eligibleIndices.slice(start));

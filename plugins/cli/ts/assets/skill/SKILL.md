@@ -11,7 +11,7 @@ Drives the user's running Ardia browser over a warm daemon with saved logins, ta
 ## Operating Rules
 
 1. **Use `ardia repl` (or MCP `browser_repl`) for multi-step work.** Pack read/act/verify loops, filtering, and aggregation into 1–3 calls; variables and tab handles persist across calls and large outputs spill to `$out1`, `$out2`, ...
-2. **Pick the lightest reader.** Use `ardia browse here` / `snapshot -i` for compact interactive structure, `screenshot` + `display()` for visual/layout tasks, `p.form()` / `p.query()` for forms & tables, and `ardia browse read <url...>` for fast text & multi-URL reading (auto-fetches in-tab and falls back to background tabs).
+2. **Pick the lightest reader.** Use `ardia browse here` / `snapshot -i` for compact interactive structure, `screenshot` + `display()` for visual/layout tasks, `p.form()` / `p.query()` for forms & tables, and `ardia browse read <url...>` for fast text & multi-URL reading (fetches same-origin URLs in-tab, falls back to background tabs).
 3. **Trust async steering notices instead of polling.** Actions wait for the page to settle and surface `popup`, `download`, `dialog`, and `tab closed` events directly; skip manual sleep/poll loops.
 4. **Drop down when needed.** Use `ardia browse cdp <Domain.method>` for raw DevTools Protocol, `ardia call <method>` for browser control (`references/automation.md`), and `ardia computer` for native macOS UI.
 
@@ -28,7 +28,7 @@ EOF
 
 - **Tabs & cleanup:** `openTab(url)`, `openTabs(urls)`, `withTab(url, fn)`, `withTabs(urls, fn)`, `attachActiveTab()`, `attachTab(idOrUrl)`, `closeTab(p)`, `closeTabs()`, `listTabs()`. Leave 0 tabs you opened open (`withTab`/`withTabs`, `closeTabs()`, or `--close`); never navigate or close the user's active tab unless asked.
 - **Read & act on `p`:** `snapshot(p, { interactive: true })` (auto-diffs), `p.read()`, `p.form()`, `p.query(sel, { fields })`, `p.fetch(url)`, `p.evaluate(fn)`, `p.screenshot({ annotate: true })`, `p.getByRole`/`getByLabel`/`getByText`/`locator` (`.click()`, `.fill()`, `.selectOption()`, `.allTexts()`, `.waitFor()`), `p.fillForm(obj)`, `read(urls)`, `readUrls(urls)`. Pass snapshot refs directly (`p.click('@e5')`).
-- **One-liners (`ardia browse`):** `ardia browse here`, `ardia browse open <url> --read`, `ardia browse read <u1> <u2>`, `ardia browse screenshot --annotate page.png`, `ardia browse close`. Run `ardia browse --help-all` for all 80 commands.
+- **One-liners (`ardia browse`):** `ardia browse here`, `ardia browse open <url> --read`, `ardia browse read <u1> <u2>`, `ardia browse screenshot --annotate page.png`, `ardia browse close`. Run `ardia browse --help-all` for the full command catalog.
 
 ## Safety & References
 

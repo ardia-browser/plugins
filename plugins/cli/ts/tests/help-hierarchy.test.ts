@@ -21,7 +21,7 @@ describe("layered CLI --help hierarchy", () => {
     expect(overview).toContain("help --all");
   });
 
-  test("ardia browse --help-all and help --all print the full categorized 80-command catalog", () => {
+  test("ardia browse --help-all and help --all print the full categorized command catalog", () => {
     const full = commandHelp("--all");
     expect(full).toBe(OVERVIEW_ALL);
     expect(commandHelp("--help-all")).toBe(OVERVIEW_ALL);

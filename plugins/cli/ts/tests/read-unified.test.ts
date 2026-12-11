@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cmdRead } from "../src/browse/commands/read-page.ts";
 import { BrowseError, Usage } from "../src/browse/daemon-errors.ts";
-import { type PageRecord, readers } from "../src/browse/read/pages.ts";
+import { type PageRecord, readers, TRY_FETCH_SECONDS } from "../src/browse/read/pages.ts";
 import type { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 
@@ -138,55 +138,63 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     expect(String(pages[1]?.["text"])).toContain('"items":42');
   });
 
-  test("falls back transparently to background tabs for CORS errors and JS-rendered shells while keeping fast fetch hits in order", async () => {
+  test("sends other origins straight to background tabs and falls back for fetch errors and JS-rendered shells while keeping fast fetch hits in order", async () => {
     const { state, createdTargets } = makeState("https://app.example/home");
     const tabCalls: string[] = [];
 
-    readers.fetchInTab = async (_page, urls) => ({
-      overall: 15,
-      raw: urls.map((url) => {
-        if (url.includes("/fast")) {
-          return {
-            url,
-            finalUrl: url,
-            status: 200,
-            ok: true,
-            contentType: "text/html",
-            wasHtml: true,
-            binary: false,
-            body: RICH_HTML("Fast Doc", "Fast in-tab fetch content paragraph. "),
-          };
-        }
-        if (url.includes("/cors")) {
-          return { url, error: "TypeError: Failed to fetch" };
-        }
-        if (url.includes("/spa")) {
-          return {
-            url,
-            finalUrl: url,
-            status: 200,
-            ok: true,
-            contentType: "text/html",
-            wasHtml: true,
-            binary: false,
-            body: '<html><head><title>App</title></head><body><div id="root"></div><noscript>Please enable JavaScript to continue.</noscript></body></html>',
-          };
-        }
-        return { url, finalUrl: url, status: 200, ok: true, contentType: "application/pdf", binary: true, body: "" };
-      }),
-    });
+    const fetched: string[][] = [];
+    const fetchTimeouts: number[] = [];
+    readers.fetchInTab = async (_page, urls, _selector, timeout) => {
+      fetched.push([...urls]);
+      fetchTimeouts.push(timeout);
+      return {
+        overall: 15,
+        raw: urls.map((url) => {
+          if (url.includes("/fast")) {
+            return {
+              url,
+              finalUrl: url,
+              status: 200,
+              ok: true,
+              contentType: "text/html",
+              wasHtml: true,
+              binary: false,
+              body: RICH_HTML("Fast Doc", "Fast in-tab fetch content paragraph. "),
+            };
+          }
+          if (url.includes("/broken")) {
+            return { url, error: "TypeError: Failed to fetch" };
+          }
+          if (url.includes("/spa")) {
+            return {
+              url,
+              finalUrl: url,
+              status: 200,
+              ok: true,
+              contentType: "text/html",
+              wasHtml: true,
+              binary: false,
+              body: '<html><head><title>App</title></head><body><div id="root"></div><noscript>Please enable JavaScript to continue.</noscript></body></html>',
+            };
+          }
+          return { url, finalUrl: url, status: 200, ok: true, contentType: "application/pdf", binary: true, body: "" };
+        }),
+      };
+    };
     readers.readIn = async (_page, url): Promise<PageRecord> => {
       tabCalls.push(url);
       return { url, finalUrl: url, source: "browser", title: `Rendered ${url}`, text: `Hydrated content for ${url}` };
     };
 
     const ctx = { state, options: {}, stdin: null } as never;
-    const urls = ["https://app.example/fast", "https://cross.other/cors", "https://app.example/spa", "https://app.example/report.pdf"];
+    const urls = ["https://app.example/fast", "https://cross.other/cors", "https://app.example/spa", "https://app.example/report.pdf", "https://app.example/broken"];
     const res = await cmdRead(ctx, urls);
     const pages = (res.data as Record<string, unknown>)["pages"] as PageRecord[];
 
+    expect(fetched).toEqual([["https://app.example/fast", "https://app.example/spa", "https://app.example/report.pdf", "https://app.example/broken"]]);
+    expect(fetchTimeouts).toEqual([TRY_FETCH_SECONDS]);
     expect(res.failed).toBe(false);
-    expect(tabCalls).toEqual(["https://cross.other/cors", "https://app.example/spa", "https://app.example/report.pdf"]);
+    expect(tabCalls).toEqual(["https://cross.other/cors", "https://app.example/spa", "https://app.example/report.pdf", "https://app.example/broken"]);
     expect(createdTargets.length).toBeGreaterThan(0);
     expect(pages.map((p) => p["url"])).toEqual(urls);
     expect(pages[0]?.["source"]).toBe("fetch");
@@ -195,6 +203,7 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     expect(pages[2]?.["source"]).toBe("browser");
     expect(String(pages[2]?.["text"])).toContain("Hydrated content for https://app.example/spa");
     expect(pages[3]?.["source"]).toBe("browser");
+    expect(pages[4]?.["source"]).toBe("browser");
   });
 
   test("--tabs and --js force background tabs without attempting in-tab fetch", async () => {
@@ -307,5 +316,9 @@ describe("unified read with smart in-tab fetch and transparent tab fallback", ()
     await expect(cmdRead(ctx, ["--tabs"])).rejects.toBeInstanceOf(Usage);
     await expect(cmdRead(ctx, ["--fetch"])).rejects.toBeInstanceOf(Usage);
     await expect(cmdRead(ctx, ["--max-chars", "0", "https://docs.example/a"])).rejects.toBeInstanceOf(Usage);
+    await expect(cmdRead(ctx, ["--max-chars", "10", "--data"])).rejects.toBeInstanceOf(Usage);
+    await expect(cmdRead(ctx, ["--max-chars", "10", "--scroll"])).rejects.toBeInstanceOf(Usage);
+    await expect(cmdRead(ctx, ["--max-chars", "10", "--fast"])).rejects.toBeInstanceOf(Usage);
+    await expect(cmdRead(ctx, ["--max-chars", "10", "--http"])).rejects.toBeInstanceOf(Usage);
   });
 });
