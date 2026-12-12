@@ -164,7 +164,7 @@ int main(int argc, char **argv) {
   if (rlen == 0) fallback_exec(core_path, argv);
 
   for (size_t i = 0; i < rlen; i++) {
-    if (strcmp(rest[i], "--help") == 0 || strcmp(rest[i], "-h") == 0) fallback_exec(core_path, argv);
+    if (strcmp(rest[i], "--help") == 0 || strcmp(rest[i], "-h") == 0 || strcmp(rest[i], "--help-all") == 0) fallback_exec(core_path, argv);
   }
   if (strcmp(rest[0], "help") == 0 || strcmp(rest[0], "--version") == 0 || strcmp(rest[0], "-V") == 0) {
     fallback_exec(core_path, argv);

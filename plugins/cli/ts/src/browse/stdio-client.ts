@@ -422,11 +422,12 @@ function resolveStdioScriptStdin(args: string[], reqCwd: string): string {
       "--ephemeral": "bool",
       "--cleanup": "bool",
       "--help": "bool",
+      "--help-all": "bool",
       "-h": "bool",
     },
     { "-f": "--file", "-e": "--eval", "-c": "--eval", "--persist": "--repl", "--ephemeral": "--close", "--cleanup": "--close" },
   );
-  if (options["help"] || options["h"]) return "";
+  if (options["help"] || options["help_all"] || options["h"]) return "";
   if (positional.length > 1) throw new Error("Usage: ardia repl [file.js | '<code>'] [--file path] [--eval code] [--timeout 90s] [--close] [--reset]");
   const evalCode = options["eval"] as string | undefined;
   const fileArg = options["file"] as string | undefined;
