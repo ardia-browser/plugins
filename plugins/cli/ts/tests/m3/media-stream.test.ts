@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { closeCaptures } from "../../src/browse/capture/close.ts";
@@ -6,6 +6,7 @@ import { Screencast } from "../../src/browse/capture/screencast.ts";
 import { bindCommandLock, captureOf } from "../../src/browse/capture/store.ts";
 import { cmdStream, startStreamServer, STREAM_INPUT_BACKLOG, type Stream, streamInput } from "../../src/browse/capture/stream.ts";
 import { FifoLock } from "../../src/browse/daemon/lock.ts";
+import { render } from "../../src/browse/daemon/render.ts";
 import { Float } from "../../src/json.ts";
 import { cmdHighlight, cmdPdf, cmdScreenshot, comparison, comparisonText, diffScreenshot, inImage, unchanged } from "../../src/browse/media/commands.ts";
 import { encodePng, Image } from "../../src/browse/media/png.ts";
@@ -27,9 +28,13 @@ function fakeStream(input = false): Stream {
   return { cast, clients: new Set(), input, token: "tok", page: null as never, server: null, port: 0, url: "", watcher: () => {} };
 }
 
-async function connect(port: number, headers: Record<string, string> = {}, token = "tok"): Promise<{ status: number | "open"; socket?: WebSocket; first?: string }> {
+function connect(port: number, headers: Record<string, string> = {}, token = "tok") {
+  return connectUrl(`ws://127.0.0.1:${port}/?token=${token}`, headers);
+}
+
+async function connectUrl(url: string, headers: Record<string, string> = {}): Promise<{ status: number | "open"; socket?: WebSocket; first?: string }> {
   return new Promise((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, { headers } as never);
+    const socket = new WebSocket(url, { headers } as never);
     socket.addEventListener("message", (event) => resolve({ status: "open", socket, first: String(event.data) }), { once: true });
     socket.addEventListener("error", () => resolve({ status: 0 }), { once: true });
   });
@@ -82,7 +87,7 @@ describe("stream server", () => {
     );
     const enabled = await cmdStream(ctx, ["enable"]);
     const stream = captureOf(state).stream as Stream;
-    expect(enabled.text).toBe(`✓ Streaming on ws://127.0.0.1:${stream.port}/?token=${stream.token} (view only)`);
+    expect(enabled.text).toBe(`✓ Streaming on ws://127.0.0.1:${stream.port}/?token=*** (view only)`);
     expect(stream.token).toMatch(/^[A-Za-z0-9_-]{32}$/u);
     expect(browser.sent.find((entry) => entry.method === "Page.startScreencast")?.params).toEqual({ format: "jpeg", quality: 80, everyNthFrame: 1 });
     const viewer = await connect(stream.port, {}, stream.token);
@@ -102,7 +107,81 @@ describe("stream server", () => {
     expect((await cmdStream(ctx, ["status"])).text).toBe("Streaming disabled");
     expect(browser.methods()).toContain("Page.stopScreencast");
     expect(state.leases.has("stream")).toBe(false);
-    await expect(cmdStream(ctx, ["sideways"])).rejects.toThrow("Usage: ardia browse stream enable [--port N] [--input] | disable | status");
+    await expect(cmdStream(ctx, ["sideways"])).rejects.toThrow("Usage: ardia browse stream enable [--port N] [--input] [--url-file PATH] | disable | status");
+  });
+
+  test("the private URL file connects, and enable and status keep the token out of text and JSON", async () => {
+    const { ctx, state } = rig(visibleScript);
+    const enabled = await cmdStream(ctx, ["enable", "--url-file", "stream.url"]);
+    try {
+      const file = path.join(ctx.cwd, "stream.url");
+      expect(fs.readdirSync(ctx.cwd)).toEqual(["stream.url"]);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      const url = fs.readFileSync(file, "utf8").trimEnd();
+      const token = new URL(url).searchParams.get("token") as string;
+      expect(token).toMatch(/^[A-Za-z0-9_-]{32}$/u);
+      const viewer = await connectUrl(url);
+      expect(viewer.status).toBe("open");
+      viewer.socket?.close();
+
+      const status = await cmdStream(ctx, ["status"]);
+      for (const result of [enabled, status]) {
+        const [, renderedText] = render({}, result, null, "stream");
+        const [, renderedJson] = render({ json: true }, result, null, "stream");
+        expect(renderedText).toContain("token=***");
+        expect(renderedText).not.toContain(token);
+        expect(renderedJson).not.toContain(token);
+        expect(JSON.parse(renderedJson).data.url).toBe(url.replace(token, "***"));
+      }
+      expect(JSON.parse(render({ json: true }, enabled, null, "stream")[1]).data.urlFile).toBe(file);
+    } finally {
+      await closeCaptures(state);
+    }
+  });
+
+  test("a URL file collision leaves the target alone and rolls back the stream", async () => {
+    const { browser, ctx, state } = rig(visibleScript);
+    const existing = path.join(ctx.cwd, "existing.url");
+    const link = path.join(ctx.cwd, "link.url");
+    fs.writeFileSync(existing, "keep me");
+    fs.symlinkSync("missing.url", link);
+    for (const file of [existing, link]) {
+      await expect(cmdStream(ctx, ["enable", "--url-file", file])).rejects.toThrow("File exists");
+      expect(captureOf(state).stream).toBeNull();
+      expect(state.leases.has("stream")).toBe(false);
+      expect(state.claims.has("TARGET", "stream")).toBe(false);
+    }
+    expect(fs.readFileSync(existing, "utf8")).toBe("keep me");
+    expect(fs.readdirSync(ctx.cwd).sort()).toEqual(["existing.url", "link.url"]);
+    expect(browser.methods().filter((method) => method === "Page.stopScreencast")).toHaveLength(2);
+    await expect(cmdStream(ctx, ["status", "--url-file", "unused.url"])).rejects.toThrow("--url-file is only for stream enable");
+  });
+
+  test("moving the staging directory leaves the replacement's contents alone", async () => {
+    const { ctx, state } = rig(visibleScript);
+    const replacement = path.join(ctx.cwd, "replacement");
+    const moved = path.join(ctx.cwd, "moved");
+    fs.mkdirSync(replacement);
+    fs.writeFileSync(path.join(replacement, "url"), "keep me");
+    const write = fs.writeFileSync;
+    let staging = "";
+    const swap = spyOn(fs, "writeFileSync").mockImplementation((file, data, options) => {
+      write(file, data, options);
+      const entry = fs.readdirSync(ctx.cwd).find((name) => name.startsWith(".ardia-stream-"));
+      if (entry === undefined) throw new Error("missing stream staging directory");
+      staging = path.join(ctx.cwd, entry);
+      fs.renameSync(staging, moved);
+      fs.renameSync(replacement, staging);
+    });
+    try {
+      await cmdStream(ctx, ["enable", "--url-file", "stream.url"]);
+      expect(fs.readFileSync(path.join(ctx.cwd, "stream.url"), "utf8")).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]{32}\n$/u);
+      expect(fs.readFileSync(path.join(staging, "url"), "utf8")).toBe("keep me");
+      expect(fs.readdirSync(moved)).toEqual([]);
+    } finally {
+      swap.mockRestore();
+      await closeCaptures(state);
+    }
   });
 
   test("input waits for the command lock, is tracked, and a failed send releases what is held", async () => {

@@ -71,7 +71,7 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **state**: `ardia browse state save|load <path>`
 - **stdio**: `ardia browse [options] stdio`
 - **storage**: `ardia browse storage local|session [get [key] | set <key> <value> | remove <key> | clear]`
-- **stream**: `ardia browse stream enable [--port n] [--input] | disable | status`
+- **stream**: `ardia browse stream enable [--port n] [--input] [--url-file PATH] | disable | status`
 - **styles**: `ardia browse styles <sel> [--property color,margin-top] [--all]`
 - **tab**: `ardia browse tab [list] | new [--label name] [--profile name] [--background] [--lean] [--instant-motion] [url] | <t1|tab-…|label|targetId> | active | close [tab] [--show]`
 - **text**: `ardia browse text [selector]`
