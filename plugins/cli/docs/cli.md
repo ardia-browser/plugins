@@ -926,7 +926,9 @@ POST http://127.0.0.1:8792/api/events → 200
   up nor restart the quiet window: pings and beacons, CSP reports, images, media, fonts, prefetches,
   manifests, event streams and WebSockets, requests to known analytics, tag-manager, ad and video-QoS hosts
   (`browse/changes/background.ts`) from a page on another site (on the vendor's own site they are its app's
-  traffic), favicon `GET`s, and Google Analytics' and Cloudflare's collector paths on any host
+  traffic), favicon `GET`s, what a playing video or audio loads with `fetch` or XHR (a `GET` for a playlist or segment
+  file such as `.m3u8`, `.mpd`, `.m4s` or `.mp4`, or one answered with a `video/*`, `audio/*` or playlist type), and
+  Google Analytics' and Cloudflare's collector paths on any host
   (`/g/collect`, `/j/collect`, `/r/collect`, `/cdn-cgi/rum`); a redirect is judged again by where it goes, and a
   redirect of a request that began before the action isn't the action's. Documents, scripts, stylesheets, fetches and
   XHRs to anything else are still waited for (`settle_ignored_background` marks a settle that passed some by), and

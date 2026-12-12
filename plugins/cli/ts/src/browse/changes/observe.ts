@@ -25,7 +25,7 @@ import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
 import { pageSite } from "../../notes.ts";
-import { background, knownCollector } from "./background.ts";
+import { background, knownCollector, playerMedia } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
@@ -230,11 +230,17 @@ export class NetworkWatch {
     } else {
       const entry = this.records.get(requestId);
       if (entry === undefined) return;
-      this.touch(entry);
-      if (method === "Network.responseReceived") {
-        const response = dict(params["response"]);
-        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
+      const response = method === "Network.responseReceived" ? dict(params["response"]) : null;
+      if (response !== null) {
         entry.mime = String(response["mimeType"] || "");
+        if (!entry.background && playerMedia(entry.type, entry.hop ?? entry.method, entry.mime)) {
+          entry.background = true;
+          this.ignored += 1;
+        }
+      }
+      this.touch(entry);
+      if (response !== null) {
+        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
         entry.answered = true;
         this.notify();
       } else if (method === "Network.loadingFinished") {
