@@ -34,8 +34,10 @@ export function parseCdp(argv: readonly string[]): CdpParsed {
       throw new Usage(`${label} doesn't take ${name}${owner === undefined ? "" : `; it goes with cdp ${owner}`}`);
     }
   }
-  const args = sub === "call" ? positionals : positionals.slice(1);
-  return { sub, options, args };
+  if (sub !== "call") return { sub, options, args: positionals.slice(1) };
+  if (positionals.length !== 2 || !trimSpace(positionals[1] as string).startsWith("{")) return { sub, options, args: positionals };
+  if (options["params"] !== undefined) throw new Usage("give the params once: as a JSON object after the method or with --params, not both");
+  return { sub, options: { ...options, params: positionals[1] }, args: positionals.slice(0, 1) };
 }
 
 export function cdpTarget(options: Record<string, unknown>): string | null {

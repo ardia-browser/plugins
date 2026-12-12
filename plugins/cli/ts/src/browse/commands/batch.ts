@@ -3,6 +3,7 @@ import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import path from "node:path";
 import { codeLine } from "./batch-line.ts";
 import { opaqueSlot } from "../opaque.ts";
+import { waitTakesNext } from "../wait-flags.ts";
 import { redact, redactJson } from "../../redact.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
 import type { JsonObject } from "../../json.ts";
@@ -58,7 +59,6 @@ const LAUNCH_HINTS: Readonly<Record<string, string>> = {
 };
 const COMMAND_OWNS: Readonly<Record<string, readonly string[]>> = { diff: ["--full"], screenshot: ["--annotate", "--full"], stream: ["--port"] };
 const COMMAND_LAUNCH_NAMES: Readonly<Record<string, readonly string[]>> = { wait: ["--state"], "fill-otp": ["--profile"], open: ["--profile"], tab: ["--profile"] };
-const WAIT_VALUE_FLAGS = new Set(["--regex", "--flags", "--text", "-t", "--fn", "-f", "--url", "-u", "--load", "-l", "--state"]);
 const LINE_OPTIONS: Readonly<Record<string, string>> = {
   full: "full", max_output: "max_output", no_changes: "no_changes", no_text: "no_text", humanize: "humanize", show: "show", annotate: "annotate", capture_console: "capture_console",
 };
@@ -94,7 +94,7 @@ export function splitGlobals(argv: readonly string[]): [Map<string, unknown>, st
     }
     const split = token.startsWith("--") && token.includes("=");
     const name = split ? token.slice(0, token.indexOf("=")) : token;
-    if (command === "wait" && !split && WAIT_VALUE_FLAGS.has(name) && index < argv.length) {
+    if (command === "wait" && !split && waitTakesNext(name, argv[index])) {
       rest.push(token, argv[index] as string);
       index += 1;
       continue;

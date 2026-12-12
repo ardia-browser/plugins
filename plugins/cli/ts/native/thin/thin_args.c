@@ -68,6 +68,15 @@ static bool is_wait_value_flag(const char *token) {
   return str_in(token, LIST, sizeof(LIST) / sizeof(LIST[0]));
 }
 
+static bool is_wait_optional_flag(const char *token) {
+  return strcmp(token, "--load") == 0 || strcmp(token, "-l") == 0;
+}
+
+static bool wait_takes_next(const char *token, const char *next) {
+  if (!is_wait_value_flag(token)) return false;
+  return !(is_wait_optional_flag(token) && next[0] == '-' && next[1] != '\0');
+}
+
 bool split_globals(const char **in_argv, size_t in_len, Found *f, const char **rest, size_t *rest_len) {
   memset(f, 0, sizeof(*f));
   f->b_json = -1; f->b_full = -1; f->b_no_changes = -1; f->b_no_text = -1;
@@ -103,7 +112,7 @@ bool split_globals(const char **in_argv, size_t in_len, Found *f, const char **r
       rest[rlen++] = token;
       continue;
     }
-    if (command != NULL && strcmp(command, "wait") == 0 && idx < in_len && is_wait_value_flag(token)) {
+    if (command != NULL && strcmp(command, "wait") == 0 && idx < in_len && wait_takes_next(token, in_argv[idx])) {
       rest[rlen++] = token;
       rest[rlen++] = in_argv[idx++];
       continue;

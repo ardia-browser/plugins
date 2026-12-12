@@ -528,10 +528,10 @@ describe("P2-10 script helpers forward within and refuse options they would drop
         'await page.check("#agree", { within: "@e1" });',
         'await page.uncheck("#agree", { within: "@e1" });',
         'await page.select("#size", "M", { within: "@e1" });',
-        'try { await page.fill("#name", "Ana", { timeout: 5 }); return "no"; } catch (e) { return String(e.message); }',
+        'try { await page.fill("#name", "Ana", { force: true }); return "no"; } catch (e) { return String(e.message); }',
       ].join(" ");
       const res = await cmdScript(new Ctx(ctx.state, ctx.options, ctx.cwd, ctx.env, code, "script"), []);
-      expect(String((res.data as Record<string, unknown>)["value"])).toContain("doesn't take timeout");
+      expect(String((res.data as Record<string, unknown>)["value"])).toContain("doesn't take force");
       expect(calls).toEqual([
         ["fill", "#name", "Ana", "--within", "@e1"],
         ["type", "#name", "x", "--within", "@e1"],

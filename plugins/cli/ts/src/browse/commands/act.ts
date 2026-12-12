@@ -112,7 +112,7 @@ function withinOf(options: Record<string, unknown>): string | null {
 export async function resolve(ctx: Ctx, selector: string, explicitSelector = false, within: string | null = null): Promise<[Page, Element]> {
   const reading = CHECKS_PRESENCE.has(ctx.command);
   if (!reading) await refuseIfDialogFor(ctx.state, selector, `\`${ctx.command}\``);
-  const [page, element] = within !== null ? await resolveWithin(ctx, selector, within) : await located(ctx, selector, reading ? 0 : APPEAR_WAIT, explicitSelector);
+  const [page, element] = within !== null ? await resolveWithin(ctx, selector, within) : await located(ctx, selector, reading ? 0 : ctx.appearWait(APPEAR_WAIT), explicitSelector);
   if (!reading) await guardDrift(page, element, selector, ctx.command);
   return [page, element];
 }
