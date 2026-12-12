@@ -148,7 +148,7 @@ async function knownTab(state: State, target: string): Promise<string> {
   try {
     return await state.findTab(target);
   } catch (error) {
-    if (!(error instanceof BrowseError) || error.code !== "tab_not_found") throw error;
+    if (!(error instanceof BrowseError) || error instanceof Usage || error.code !== "tab_not_found") throw error;
   }
   await state.connect();
   await state.refreshTargets();

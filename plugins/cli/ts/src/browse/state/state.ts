@@ -5,7 +5,7 @@ import { libcLoaded, processBasicInfo } from "../../libc.ts";
 import { Browser, EVENTS } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { envelopeGone } from "../cdp/raw.ts";
-import { BrowseError, CdpError, ConnectionLost } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import { announce, type Caller, pairedSocket, sameCaller } from "../daemon/announce.ts";
 import { release as releaseClaims } from "../daemon/claims.ts";
 import { type Endpoint, unreachableMessage } from "../endpoint.ts";
@@ -1110,7 +1110,8 @@ export class State extends Refs implements temptabs.TempTabState {
     await this.refreshTargets();
     if (!this.targetInfos.has(targetId) && authoritative) {
       const replacement = await this.activeTarget();
-      if (replacement && replacement !== UNKNOWN && replacement !== targetId) {
+      if (!replacement || replacement === UNKNOWN) throw new BrowseError(NO_PAGE, null, "no_tab");
+      if (replacement !== targetId) {
         targetId = replacement;
         if (!this.targetInfos.has(targetId)) await this.refreshTargets();
       }
@@ -1336,7 +1337,7 @@ export class State extends Refs implements temptabs.TempTabState {
     if (this.targetInfos.has(ref)) return ref;
     const prefixed = targetByPrefix(this.targetInfos.keys(), ref);
     if (prefixed !== null) return prefixed;
-    if (/^[0-9]+$/u.test(ref)) throw new BrowseError(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`, null, "tab_not_found");
+    if (/^[0-9]+$/u.test(ref)) throw new Usage(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`, null, "tab_not_found");
     if (APP_TAB.test(ref)) {
       const found = await appTabTarget(this, ref);
       if (found.target) {

@@ -438,3 +438,17 @@ test("tab errors distinguish invalid IDs, no selection and closing a borrowed pa
   const borrowed = await run(["close"]);
   expect([invalid.code, absent.code, borrowed.code]).toEqual(["tab_not_found", "no_session_tab", "borrowed_tab"]);
 });
+
+test("a late target event cannot override an explicit no-page answer during the active recheck", async () => {
+  const state = stateWith(new FakeBrowser());
+  let calls = 0;
+  state.activeTarget = async () => {
+    if (++calls === 1) return "OLD";
+    state.onEvent("Target.targetInfoChanged", { targetInfo: { targetId: "OLD", type: "page", url: "https://background.test" } }, null);
+    return null;
+  };
+  const error = await failure(dispatch(ctxOf(state, "tab"), "tab", ["active"]));
+  expect(error.code).toBe("no_tab");
+  expect(state.current).toBeNull();
+  expect(state.attached).toBeNull();
+});
