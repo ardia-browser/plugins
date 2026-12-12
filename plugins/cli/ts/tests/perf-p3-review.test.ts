@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -500,54 +500,60 @@ describe("PR P3 review hardening regressions", () => {
     }
   });
 
-  test("P2-8: native C11 stdio enforces MAX_RESPONSE_BYTES per frame, not across multi-reply chunks", async () => {
-    const dir = makeTempDir("ardia-p3r-frame-");
-    const testBin = path.join(dir, "ardia-thin-small-max");
-    const thinFiles = fs
-      .readdirSync(path.join(TS_DIR, "native", "thin"))
-      .filter((f) => f.endsWith(".c"))
-      .map((f) => path.join(TS_DIR, "native", "thin", f));
-    const cc = process.platform === "darwin" ? "xcrun" : "cc";
-    const ccArgs =
-      process.platform === "darwin"
-        ? ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMAX_RESPONSE_BYTES=4096", "-o", testBin, ...thinFiles]
-        : ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-D_GNU_SOURCE", "-pthread", "-DMAX_RESPONSE_BYTES=4096", "-o", testBin, ...thinFiles, "-lm"];
-    execFileSync(cc, ccArgs, { timeout: 30_000 });
-    fs.copyFileSync(path.join(TS_DIR, "dist", "ardia-libc.so"), path.join(dir, "ardia-libc.so"));
-    fs.copyFileSync(CORE, path.join(dir, "ardia-core"));
-    fs.chmodSync(path.join(dir, "ardia-core"), 0o755);
+  describe("native stdio with a 4 KiB frame limit", () => {
+    let testBin: string;
 
-    const build = "p3r-frame";
-    const seenIds: number[] = [];
-    const srv = await makeSocketServer("p3r-frame-s", build, (req, _send, socket) => {
-      seenIds.push(req["req_id"] as number);
-      if (seenIds.length === 2) {
-        const p1 = JSON.stringify({ req_id: seenIds[0], exit: 0, out: "a".repeat(3000), err: "" });
-        const p2 = JSON.stringify({ req_id: seenIds[1], exit: 0, out: "b".repeat(3000), err: "" });
-        socket.write(`${p1}\n${p2}\n`);
+    beforeAll(() => {
+      const dir = makeTempDir("ardia-p3r-frame-");
+      testBin = path.join(dir, "ardia-thin-small-max");
+      const thinFiles = fs
+        .readdirSync(path.join(TS_DIR, "native", "thin"))
+        .filter((f) => f.endsWith(".c"))
+        .map((f) => path.join(TS_DIR, "native", "thin", f));
+      const cc = process.platform === "darwin" ? "xcrun" : "cc";
+      const ccArgs =
+        process.platform === "darwin"
+          ? ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMAX_RESPONSE_BYTES=4096", "-o", testBin, ...thinFiles]
+          : ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-D_GNU_SOURCE", "-pthread", "-DMAX_RESPONSE_BYTES=4096", "-o", testBin, ...thinFiles, "-lm"];
+      execFileSync(cc, ccArgs, { timeout: 30_000 });
+      fs.copyFileSync(path.join(TS_DIR, "dist", "ardia-libc.so"), path.join(dir, "ardia-libc.so"));
+      fs.copyFileSync(CORE, path.join(dir, "ardia-core"));
+      fs.chmodSync(path.join(dir, "ardia-core"), 0o755);
+    }, 35_000);
+
+    test("P2-8: native C11 stdio enforces MAX_RESPONSE_BYTES per frame, not across multi-reply chunks", async () => {
+      const build = "p3r-frame";
+      const seenIds: number[] = [];
+      const srv = await makeSocketServer("p3r-frame-s", build, (req, _send, socket) => {
+        seenIds.push(req["req_id"] as number);
+        if (seenIds.length === 2) {
+          const p1 = JSON.stringify({ req_id: seenIds[0], exit: 0, out: "a".repeat(3000), err: "" });
+          const p2 = JSON.stringify({ req_id: seenIds[1], exit: 0, out: "b".repeat(3000), err: "" });
+          socket.write(`${p1}\n${p2}\n`);
+        }
+      });
+      try {
+        const res = await runStdioProcess(
+          testBin,
+          ["browse", "--session", "p3r-frame-s", "--data-dir", srv.dir, "stdio"],
+          { ARDIA_BROWSE_BUILD: build, ARDIA_TELEMETRY: "off" },
+          [
+            JSON.stringify({ id: 1, argv: ["get", "title"] }),
+            JSON.stringify({ id: 2, argv: ["get", "url"] }),
+          ],
+        );
+        expect(res.code).toBe(0);
+        const replies = res.stdout
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l) as Record<string, unknown>);
+        expect(replies.length).toBe(2);
+        expect(replies[0]?.["ok"]).toBe(true);
+        expect(replies[1]?.["ok"]).toBe(true);
+      } finally {
+        await srv.close();
       }
     });
-    try {
-      const res = await runStdioProcess(
-        testBin,
-        ["browse", "--session", "p3r-frame-s", "--data-dir", srv.dir, "stdio"],
-        { ARDIA_BROWSE_BUILD: build, ARDIA_TELEMETRY: "off" },
-        [
-          JSON.stringify({ id: 1, argv: ["get", "title"] }),
-          JSON.stringify({ id: 2, argv: ["get", "url"] }),
-        ],
-      );
-      expect(res.code).toBe(0);
-      const replies = res.stdout
-        .trim()
-        .split("\n")
-        .map((l) => JSON.parse(l) as Record<string, unknown>);
-      expect(replies.length).toBe(2);
-      expect(replies[0]?.["ok"]).toBe(true);
-      expect(replies[1]?.["ok"]).toBe(true);
-    } finally {
-      await srv.close();
-    }
   });
 
   test("P2-9: TS fallback redacts payload fields before serializing envelope so JSON stays valid", async () => {

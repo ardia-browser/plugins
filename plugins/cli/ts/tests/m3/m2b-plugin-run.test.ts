@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { liveGroups, signalGroup } from "../../src/browse/auth/run.ts";
 import { pluginRunResult, runPlugin, saveRegistry } from "../../src/browse/auth/providers.ts";
 import { dumps } from "../../src/json.ts";
 import { BrowseError } from "../../src/browse/daemon-errors.ts";
@@ -84,11 +85,17 @@ describe("plugin run boundary", () => {
   });
 
   test("a plugin that outlives its timeout is killed with its process group", async () => {
-    const root = plugin(`(sleep 30 &) ; echo $$ > "${"$(dirname \"$0\")"}/pid"; sleep 30`);
-    const error = await runPlugin(root, "tool", "command.run", {}, 0.5).catch((thrown: unknown) => thrown);
+    const root = plugin("sleep 30 & wait");
+    const existing = new Set(liveGroups());
+    const running = runPlugin(root, "tool", "command.run", {}, 0.5).catch((thrown: unknown) => thrown);
+    const started = liveGroups().filter((pid) => !existing.has(pid));
+    const error = await running;
     expect((error as BrowseError).text).toBe("Plugin tool didn't answer in 0.5s");
-    await Bun.sleep(800);
-    const pid = Number(fs.readFileSync(path.join(root, "bin", "pid"), "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
+    expect(started).toHaveLength(1);
+    const pid = started[0] as number;
+    const deadline = performance.now() + 3000;
+    while (performance.now() < deadline && (liveGroups().includes(pid) || signalGroup(pid, 0))) await Bun.sleep(10);
+    expect(liveGroups()).not.toContain(pid);
+    expect(signalGroup(pid, 0)).toBe(false);
   });
 });
