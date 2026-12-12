@@ -12,6 +12,7 @@ import { pyValue, Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { type Page, quiet, ROUTE_PATTERNS } from "../state/page.ts";
 import { clipHeaders, type Json, record } from "../state/records.ts";
+import { maskNetworkUrl } from "../changes/urls.ts";
 import type { Listener } from "../state/state.ts";
 import { MAX_DIAGNOSTICS_LIMIT, readTabDiagnostics, watermarksOf } from "../state/tabtools.ts";
 import { monotonic } from "../state/wait.ts";
@@ -59,7 +60,9 @@ export function requestRow(entry: Json): Json {
   for (const key of ROW_KEYS) {
     const value = entry[key];
     if (value !== null && value !== undefined) {
-      row[key] = key === "headers" || key === "responseHeaders" ? clipHeaders(value) : value;
+      if (key === "headers" || key === "responseHeaders") row[key] = clipHeaders(value);
+      else if (key === "url") row[key] = maskNetworkUrl(String(value));
+      else row[key] = value;
     }
   }
   return row;
@@ -116,7 +119,7 @@ async function networkRequests(ctx: Ctx, argv: string[]): Promise<Result> {
       }
       const mapped: Json[] = diag.network.map((entry) => ({
         requestId: `diag-${entry.seq}`,
-        url: entry.url,
+        url: maskNetworkUrl(entry.url),
         method: entry.method,
         resourceType: entry.type,
         status: entry.status || null,
@@ -156,7 +159,7 @@ async function networkRequests(ctx: Ctx, argv: string[]): Promise<Result> {
     page.network.dropped = 0;
     return new Result({ cleared: true }, "✓ Request log cleared");
   }
-  const rows = filterRequestRows([...page.network.requests.values()], options);
+  const rows = filterRequestRows([...page.network.requests.values()].map(requestRow), options);
   const lines = rows.map(
     (row) =>
       `[${text(row["requestId"])}] ${shownValue(given(row, "method"))} ${shownValue(given(row, "url"))} (${shownValue(given(row, "resourceType"))}) ` +
@@ -168,7 +171,7 @@ async function networkRequests(ctx: Ctx, argv: string[]): Promise<Result> {
         "run `network requests --reload` (add `--type xhr,fetch` for its data calls)",
     );
   }
-  return new Result({ requests: rows.map(requestRow), dropped: page.network.dropped, started }, lines.join("\n") || "(no requests)", true);
+  return new Result({ requests: rows, dropped: page.network.dropped, started }, lines.join("\n") || "(no requests)", true);
 }
 
 function shownValue(value: unknown): string {
@@ -251,7 +254,7 @@ async function networkRequest(ctx: Ctx, argv: string[]): Promise<Result> {
   detail["base64Encoded"] = encoded;
   if (body === null && bodyError !== null) detail["bodyError"] = bodyError;
   const lines = [
-    `${shownValue(given(entry, "method"))} ${shownValue(given(entry, "url"))}`,
+    `${shownValue(given(detail, "method"))} ${shownValue(given(detail, "url"))}`,
     trimSpaceEnd(`status: ${shownValue(given(entry, "status"))} ${shownValue(entry["statusText"] ?? "")}`),
     "request headers:",
   ];
@@ -294,10 +297,11 @@ async function harEntry(page: Page, requestId: string, entry: Json, mode: string
   }
   const headers = clipHeaders(entry["headers"]);
   const responseHeaders = clipHeaders(entry["responseHeaders"]);
+  const redirectLocation = Object.entries(responseHeaders).find(([name]) => name.toLowerCase() === "location")?.[1] ?? "";
   const postData = entry["postData"];
   const request = new Map<string, Value>([
     ["method", pyValue(entry["method"])],
-    ["url", pyValue(entry["url"])],
+    ["url", pyValue(maskNetworkUrl(text(entry["url"] ?? "")))],
     ["httpVersion", pyValue(entry["protocol"] || "")],
     ["headers", pyValue(headerList(headers))],
     ["queryString", []],
@@ -313,7 +317,7 @@ async function harEntry(page: Page, requestId: string, entry: Json, mode: string
     ["headers", pyValue(headerList(responseHeaders))],
     ["cookies", []],
     ["content", content],
-    ["redirectURL", pyValue(responseHeaders["location"] ?? "")],
+    ["redirectURL", pyValue(redirectLocation)],
     ["headersSize", -1n],
     ["bodySize", pyValue(entry["encodedDataLength"] || -1)],
   ]);

@@ -20,6 +20,7 @@ import { isSelectorFlag, parse } from "./parse.ts";
 import { FIND_FLAGS, findArguments, guessedFind } from "./find.ts";
 import { WITHIN_FLAG as WITHIN_OPT } from "./find-act.ts";
 import { MASKED, SENSITIVE_NAME } from "../snapshot/mask.ts";
+import { isSensitiveHeader } from "../state/records.ts";
 import { isSecret } from "../state/secrets.ts";
 import { inferredCode, remedyFor, remedyLine, tagged } from "../remedies.ts";
 import { restoreSeen, type Seen, snapshotSeen } from "../snapshot/fresh.ts";
@@ -419,7 +420,34 @@ function valueCommandTarget(words: readonly string[]): { name: string; target: s
   return { name, target: null };
 }
 
+const REDACTED_HEADER_VALUE = "<redacted>";
+
+function maskSensitiveHeadersArg(raw: string): { masked: string; changed: boolean } {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      let changed = false;
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (isSensitiveHeader(key, value)) {
+          out[key] = REDACTED_HEADER_VALUE;
+          changed = true;
+        } else {
+          out[key] = value;
+        }
+      }
+      return { masked: changed ? JSON.stringify(out) : raw, changed };
+    }
+  } catch {}
+  return { masked: MASKED, changed: true };
+}
+
 export function isSensitiveCommand(words: readonly string[], state?: State): boolean {
+  if (words.length >= 2 && canonical(words[0] as string) === "set") {
+    const setting = canonical(words[1] as string);
+    if (setting === "credentials" || setting === "auth") return true;
+    if (setting === "headers" && words.length >= 3) return maskSensitiveHeadersArg(words.slice(2).join(" ")).changed;
+  }
   const { name, target } = valueCommandTarget(words);
   return name === "fill-otp" || sensitiveTarget(target, state);
 }
@@ -429,6 +457,17 @@ export function maskSensitiveCommand(words: readonly string[]): string[] {
   const name = canonical(words[0] as string);
   const rest = words.slice(1);
   const out = [...words];
+  if (name === "set" && out.length >= 2) {
+    const setting = canonical(out[1] as string);
+    if (setting === "credentials" || setting === "auth") {
+      for (let i = 3; i < out.length; i += 1) out[i] = MASKED;
+      return out;
+    }
+    if (setting === "headers" && out.length >= 3) {
+      const { masked, changed } = maskSensitiveHeadersArg(out.slice(2).join(" "));
+      return changed ? [out[0] as string, out[1] as string, masked] : out;
+    }
+  }
   if (name === "fill-otp") {
     const posIndices: number[] = [];
     try {

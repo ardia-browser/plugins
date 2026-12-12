@@ -1,5 +1,6 @@
 import { floatRepr, quote } from "../../json.ts";
 import { codePointCount, codePoints } from "../../util/codepoints.ts";
+import { maskNetworkUrl } from "../changes/urls.ts";
 import { monotonic } from "./wait.ts";
 
 export const CONSOLE_LIMIT = 1000;
@@ -43,14 +44,60 @@ export function clip(text: unknown, limit = RECORD_TEXT_LIMIT): unknown {
   return `${points.slice(0, limit).join("")}… [${points.length - limit} more characters]`;
 }
 
-export const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(["cookie", "cookie2", "set-cookie", "set-cookie2", "authorization", "proxy-authorization"]);
+export const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
+  "cookie",
+  "cookie2",
+  "set-cookie",
+  "set-cookie2",
+  "authorization",
+  "proxy-authorization",
+  "api-key",
+  "apikey",
+  "x-api-key",
+  "x-apikey",
+  "x-auth-token",
+  "x-access-token",
+  "x-csrf-token",
+  "x-xsrf-token",
+  "x-session-token",
+  "x-session-id",
+  "x-secret",
+  "private-token",
+]);
+
+const NON_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
+  ":authority",
+  "authority",
+  "access-control-allow-credentials",
+  "access-control-allow-headers",
+  "access-control-expose-headers",
+  "access-control-request-headers",
+  "www-authenticate",
+  "proxy-authenticate",
+]);
+
+const URL_HEADERS: ReadonlySet<string> = new Set(["location", "referer"]);
+
+const SENSITIVE_HEADER_NAME =
+  /authorization|cookie2?|token|secret|api[-_]?key|(?:access|private|client|signing)[-_]?key|passwd|password|passphrase|credential|session|csrf|xsrf|signature|(?:^|[-_])auth(?:$|[-_])/iu;
+
+const CREDENTIAL_HEADER_VALUE = /^\s*(?:bearer\s+\S+|basic\s+[A-Za-z0-9+/_-]{8,}={0,2})\s*$/iu;
+
+export function isSensitiveHeader(name: string, value?: unknown): boolean {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized || NON_CREDENTIAL_HEADERS.has(normalized)) return false;
+  if (CREDENTIAL_HEADERS.has(normalized) || SENSITIVE_HEADER_NAME.test(normalized)) return true;
+  return typeof value === "string" && CREDENTIAL_HEADER_VALUE.test(value);
+}
 
 export function clipHeaders(headers: unknown): Json {
   const out: Json = {};
   let used = 0;
   for (const [name, value] of Object.entries(record(headers))) {
-    if (CREDENTIAL_HEADERS.has(name.trim().toLowerCase())) continue;
-    const kept = clip(String(value), HEADER_VALUE_LIMIT) as string;
+    if (isSensitiveHeader(name, value)) continue;
+    const normalized = name.trim().toLowerCase();
+    const raw = URL_HEADERS.has(normalized) ? maskNetworkUrl(String(value)) : String(value);
+    const kept = clip(raw, HEADER_VALUE_LIMIT) as string;
     used += codePointCount(name) + codePointCount(kept);
     if (used > HEADERS_LIMIT) {
       out["…"] = "more headers omitted";
@@ -137,7 +184,7 @@ export class NetworkLog {
       }
       const postData = typeof request["postData"] === "string" ? codePoints(request["postData"]).slice(0, 65536).join("") : "";
       Object.assign(entry, {
-        url: clip(String(request["url"] ?? ""), 16 * 1024),
+        url: clip(maskNetworkUrl(String(request["url"] ?? "")), 16 * 1024),
         method: request["method"] ?? "GET",
         headers: clipHeaders(request["headers"]),
         postData: postData || null,

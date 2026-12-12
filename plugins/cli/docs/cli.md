@@ -1737,8 +1737,8 @@ WebUI pages are tabs too: `tab list`, `tab <id>` and `open` take `chrome://`, `c
 `chrome-untrusted://` and `devtools://` pages (`PAGE_SCHEMES` in `ts/src/browse/state/state.ts`), which an older engine refuses to attach
 to (`to that target`).
 
-The command leaves `Cookie`, `Cookie2`, `Set-Cookie`, `Set-Cookie2`, `Authorization` and `Proxy-Authorization` out of every request it records
-(`clip_headers` / `clipHeaders`, `CREDENTIAL_HEADERS`), so `network requests`, `network request <id>` and HAR files
+The command leaves `Cookie`, `Cookie2`, `Set-Cookie`, `Set-Cookie2`, `Authorization`, `Proxy-Authorization`, API-key, token, secret, session, CSRF/XSRF, password, credential, and signature headers (as well as any header carrying a `Bearer` or `Basic` credential value) out of every request it records
+(`clip_headers` / `clipHeaders`, `isSensitiveHeader`, `CREDENTIAL_HEADERS`) and masks sensitive URL parameters (`maskNetworkUrl`), so `network requests`, `network request <id>` and HAR files
 never contain them, on any engine and over `--port` too. An older engine also stripped them from its events; from
 0.2.49 the engine passes events through unchanged, so the command does it.
 

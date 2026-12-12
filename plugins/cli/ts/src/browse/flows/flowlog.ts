@@ -9,6 +9,7 @@ import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
 import { FLOWLOG_FIELD } from "../js/index.ts";
 import type { Page } from "../state/page.ts";
+import { isSensitiveHeader } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
@@ -28,7 +29,6 @@ export const RECORDED = new Set(["open", "click", "dblclick", "fill", "type", "p
 export const ON_ELEMENT = new Set(["click", "dblclick", "fill", "type", "select", "check", "uncheck", "hover", "focus", "scrollintoview"]);
 export const TYPING = new Set(["fill", "type"]);
 export const KEPT_HEADERS = ["accept"];
-const CREDENTIAL_HEADER = /^(authorization|proxy-authorization|cookie)$|token|csrf|xsrf|api-?key|secret|session|signature|^x-auth/iu;
 const NO_HUMANIZE: Flags = { "--no-humanize": "bool" };
 const COMMAND_FLAGS: Readonly<Record<string, Flags>> = {
   open: { "--enable": "multi", "--init-script": "multi", "--capture-console": "bool", "--headers": "value", "--label": "value", "--show": "bool", "--lean": "bool", "--instant-motion": "bool" },
@@ -184,7 +184,7 @@ export function keptHeaders(headers: unknown): [Record<string, string>, boolean]
   const entries = headers !== null && typeof headers === "object" ? Object.entries(headers as Record<string, unknown>) : [];
   for (const [name, value] of entries) {
     const lower = String(name).toLowerCase();
-    if (CREDENTIAL_HEADER.test(lower)) stripped = true;
+    if (isSensitiveHeader(lower, value)) stripped = true;
     else if (KEPT_HEADERS.includes(lower)) kept[lower] = codePoints(String(value)).slice(0, 1024).join("");
   }
   return [kept, stripped];
