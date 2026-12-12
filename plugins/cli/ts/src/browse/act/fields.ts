@@ -42,6 +42,7 @@ export const EXACT = 4;
 export const PIECE = 3;
 export const WORDS = 2;
 export const MAX_SUGGESTIONS = 8;
+const CHECK_POLLS: readonly number[] = [0.005, 0.015, 0.03];
 export const EDITOR_WAIT = 1.0;
 export const COMMIT_WAIT = 0.5;
 export const COMMIT_CHECKS = Math.round(COMMIT_WAIT / POLL) + 1;
@@ -826,7 +827,7 @@ export async function checkedState(page: Page, element: Element): Promise<boolea
 }
 
 export async function setChecked(page: Page, element: Element, wanted: boolean, humanize: boolean): Promise<boolean> {
-  let facts = await info(page, element);
+  const facts = await info(page, element);
   const before = await checkedState(page, element);
   if (before === wanted || (before === null && facts["checked"] === wanted)) {
     flag("check_already_set", true);
@@ -843,10 +844,14 @@ export async function setChecked(page: Page, element: Element, wanted: boolean, 
     if (target === null) throw error;
   }
   await click(page, target, humanize);
-  await sleep(0.05);
-  facts = await info(page, element);
-  const after = await checkedState(page, element);
-  if ((after ?? facts["checked"]) !== wanted) throw new BrowseError(`Clicking ${element.label} didn't ${wanted ? "check" : "uncheck"} it`);
+  const landed = async () => ((await checkedState(page, element)) ?? (await info(page, element))["checked"]) === wanted;
+  let took = await landed();
+  for (const wait of CHECK_POLLS) {
+    if (took) break;
+    await sleep(wait);
+    took = await landed();
+  }
+  if (!took) throw new BrowseError(`Clicking ${element.label} didn't ${wanted ? "check" : "uncheck"} it`);
   return true;
 }
 
