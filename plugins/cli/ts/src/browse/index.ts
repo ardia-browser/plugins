@@ -310,6 +310,11 @@ async function serveHoisted(browse: string[], call: Call, plugin: boolean, pytho
     return plugin ? refuse(jsonIntent(browse), `can't run this here (${reason})`, call, python) : undefined;
   }
   if (outcome === undefined) return plugin ? refuse(jsonIntent(browse), "can't run this here", call, python) : undefined;
+  if (printer.closed && outcome.crash === undefined) {
+    call.noteErrorCode("stdout_closed");
+    finish(call, CLOSED, python);
+    return CLOSED;
+  }
   let exit = typeof outcome.status === "bigint" ? processStatus(outcome.status) : outcome.status;
   if (outcome.crash !== undefined) exit = sayCrash(printer, outcome.crash, jsonIntent(browse));
   finish(call, outcome.status, python, outcome.crash?.crash);

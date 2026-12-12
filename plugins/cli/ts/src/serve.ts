@@ -39,8 +39,10 @@ export function serveHelp(argv: string[], python: string | null, all = false): n
   try {
     writeAll(1, shown);
   } catch (error) {
-    finish(call, 0, python);
-    return stdoutFlushFailed(error);
+    const exit = stdoutFlushFailed(error);
+    if (exit === 141) call.noteErrorCode("stdout_closed");
+    finish(call, exit === 141 ? exit : 0, python);
+    return exit;
   }
   finish(call, 0, python);
   return 0;

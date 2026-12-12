@@ -259,6 +259,7 @@ export function versionWriteFailed(error: unknown): number {
 
 export function stdoutFlushFailed(error: unknown): number {
   const code = codeOf(error) ?? "";
+  if (code === "EPIPE" || code === "ESHUTDOWN") return 141;
   if (code === "EBADF") return 0;
   const errno = errnoOf(error);
   toStderr(`Exception ignored on flushing sys.stdout:\n${exceptionLine(errno)}`);
