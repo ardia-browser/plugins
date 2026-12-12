@@ -124,5 +124,6 @@ const matches = await p.$$eval('tr', (rows, min) =>
 
 - Frames: `const frame = (await p.frames()).find((f) => f.url.includes('/embed/')); await frame.$$eval('li', ...);`
 - Receipts & assertions: pass `{ receipt: true }` to an action (or use `p.act.click(sel)`) to inspect URL/title/DOM changes, and `await p.assertText('Saved', { timeout: 3000 })`.
+- Timeouts: actions take Playwright's `{ timeout: ms }` (`p.click(sel, { timeout: 15000 })`, `p.locator(sel).fill(v, { timeout })`); it is how long the action waits for its element (3 s without it).
 - Persistence: top-level `const`/`let`/`var`/`function` bindings survive across `ardia repl` calls; `state` survives even timeouts and `--reset`.
 - Raw fallback: `browse('network', 'requests')` runs any `ardia browse` command and returns `{ text, data }`. `browse('close')` is refused inside a script so it cannot end the daemon mid-run or discard your return value; pass `--close`, wrap tabs in `withTab`/`withTabs`, or call `closeTabs()` instead.

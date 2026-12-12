@@ -95,10 +95,23 @@ describe("the native launcher keeps a wait option's value even when it looks lik
   });
 
   test.skipIf(!BUILT)("every wait value flag keeps a flag-looking value, and a real global after it still counts", async () => {
-    for (const flag of ["--regex", "--flags", "--text", "-t", "--fn", "-f", "--url", "-u", "--load", "-l", "--state"]) {
+    for (const flag of ["--regex", "--flags", "--text", "-t", "--fn", "-f", "--url", "-u", "--state"]) {
       const native = await sentBy(NATIVE, ["--session", "test", "wait", flag, "--full", "--json"]);
       expect(native["argv"]).toEqual(["wait", flag, "--full"]);
       expect((native["options"] as Record<string, unknown>)["json"]).toBe(true);
+    }
+  });
+
+  test.skipIf(!BUILT)("wait --load and -l take no flag-looking value, so the flag after them counts in the launcher and the core alike", async () => {
+    for (const flag of ["--load", "-l"]) {
+      for (const program of [NATIVE, CORE]) {
+        const sent = await sentBy(program, ["--session", "test", "wait", flag, "--full", "--json"]);
+        expect(sent["argv"]).toEqual(["wait", flag]);
+        expect((sent["options"] as Record<string, unknown>)["full"]).toBe(true);
+        expect((sent["options"] as Record<string, unknown>)["json"]).toBe(true);
+      }
+      const named = await sentBy(NATIVE, ["--session", "test", "wait", flag, "networkidle", "--json"]);
+      expect(named["argv"]).toEqual(["wait", flag, "networkidle"]);
     }
   });
 });

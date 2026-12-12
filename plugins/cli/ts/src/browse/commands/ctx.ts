@@ -83,6 +83,11 @@ export class Ctx {
     return Number(this.options["timeout_ms"] || DEFAULT_TIMEOUT_MS) / 1000;
   }
 
+  appearWait(fallback: number): number {
+    const given = this.options["step_timeout_ms"];
+    return typeof given === "number" && Number.isFinite(given) && given > 0 ? given / 1000 : fallback;
+  }
+
   path(value: string): string {
     return pyResolve(joinPath(this.cwd, expandUser(value)));
   }

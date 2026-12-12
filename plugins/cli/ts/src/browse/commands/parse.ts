@@ -1,10 +1,11 @@
 import { flag } from "../metrics.ts";
 import { Usage } from "../daemon-errors.ts";
 import { closest } from "../suggest.ts";
+import { valueLeftOut } from "../wait-flags.ts";
 import { trimSpace } from "../../util/space.ts";
 import { decimalValue } from "../../util/unicode.ts";
 
-export type Kind = "bool" | "value" | "multi";
+export type Kind = "bool" | "value" | "multi" | "optional";
 export type Flags = Readonly<Record<string, Kind>>;
 export type Parsed = Record<string, unknown>;
 
@@ -96,6 +97,10 @@ export function parse(
       const key = name.replace(/^-+/u, "").replaceAll("-", "_");
       if (kind === "bool") options[key] = boolValue(name, inline);
       else {
+        if (inline === null && kind === "optional" && valueLeftOut(argv[index])) {
+          options[key] = true;
+          continue;
+        }
         if (inline === null) {
           if (index >= argv.length) throw new Usage(`${name} needs a value`);
           inline = argv[index] as string;

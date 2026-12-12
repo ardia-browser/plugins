@@ -224,11 +224,21 @@
     }
     return out;
   };
+  const MAX_STEP_TIMEOUT_MS = 600000;
+  const stepTimeout = (options, label) => {
+    if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
+    const ms = options.timeout;
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_STEP_TIMEOUT_MS) {
+      throw new TypeError(`${label} takes timeout as milliseconds above 0 and up to ${MAX_STEP_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
+    }
+    return ms;
+  };
   const actFlags = (options, table, label, extra = []) => {
     if (!plainObject(options)) return [];
-    const allowed = [...Object.keys(table), ...extra, "receipt"];
+    const allowed = [...Object.keys(table), ...extra, "timeout", "receipt"];
     const unknown = Object.keys(options).filter((key) => options[key] !== undefined && !allowed.includes(key));
     if (unknown.length > 0) throw new TypeError(`${label} doesn't take ${unknown.join(", ")}; it takes ${allowed.join(", ")}`);
+    stepTimeout(options, label);
     return flags(options, table);
   };
   const trailing = (args) => (args.length > 0 && plainObject(args[args.length - 1]) ? [args.slice(0, -1), args[args.length - 1]] : [args, undefined]);
@@ -707,7 +717,8 @@
       }
       return answer;
     };
-    const pCall = (argv, options) => request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt) })).then(track);
+    const pCall = (argv, options, timeoutMs = null) =>
+      request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt), ...(timeoutMs === null ? {} : { timeout_ms: timeoutMs }) })).then(track);
     const pCallWith = (argv, extra) => request("call", bind({ argv: argv.flat().map(String), ...(extra ? { options: extra } : {}) })).then(track);
     const pBrowse = (...argv) => request("call", bind({ argv: argv.flat().map(String) })).then(track);
     const pAbsolute = (url) => absoluteOn(url, pBrowse);
@@ -733,8 +744,8 @@
       }
       return pBrowse("wait", ...words(what), ...flags(options, { text: "--text", url: "--url", load: "--load", fn: "--fn", state: "--state", timeout: "--timeout" })).then(text);
     };
-    const runAct = (argv, options) => {
-      const pending = pCall(argv, options);
+    const runAct = (argv, options, timed = false) => {
+      const pending = pCall(argv, options, timed ? stepTimeout(options, `page.${argv[0]}()`) : null);
       const epoch = slot.epoch;
       return pending.then((answer) => {
         if (options && options.receipt === true) {
@@ -814,15 +825,15 @@
         await request("fillForm", bind({ entries: flat })).then(track);
         return pairs.length;
       },
-      click: (selector, options) => runAct(["click", selStr(selector, "page.click()"), ...actFlags(options, { newTab: "--new-tab", button: "--button", within: "--within" }, "page.click()", ["position"]), ...positionFlag(options)], options),
-      dblclick: (selector, options) => runAct(["dblclick", selStr(selector, "page.dblclick()"), ...actFlags(options, { within: "--within" }, "page.dblclick()", ["position"]), ...positionFlag(options)], options),
-      focus: (selector, options) => runAct(["focus", selStr(selector, "page.focus()"), ...actFlags(options, { within: "--within" }, "page.focus()")], options),
-      fill: (selector, value, options) => runAct(["fill", selStr(selector, "page.fill()"), String(value), ...actFlags(options, { within: "--within" }, "page.fill()")], options),
-      type: (selector, value, options) => runAct(["type", selStr(selector, "page.type()"), String(value), ...actFlags(options, { within: "--within", delay: "--delay" }, "page.type()")], options),
+      click: (selector, options) => runAct(["click", selStr(selector, "page.click()"), ...actFlags(options, { newTab: "--new-tab", button: "--button", within: "--within" }, "page.click()", ["position"]), ...positionFlag(options)], options, true),
+      dblclick: (selector, options) => runAct(["dblclick", selStr(selector, "page.dblclick()"), ...actFlags(options, { within: "--within" }, "page.dblclick()", ["position"]), ...positionFlag(options)], options, true),
+      focus: (selector, options) => runAct(["focus", selStr(selector, "page.focus()"), ...actFlags(options, { within: "--within" }, "page.focus()")], options, true),
+      fill: (selector, value, options) => runAct(["fill", selStr(selector, "page.fill()"), String(value), ...actFlags(options, { within: "--within" }, "page.fill()")], options, true),
+      type: (selector, value, options) => runAct(["type", selStr(selector, "page.type()"), String(value), ...actFlags(options, { within: "--within", delay: "--delay" }, "page.type()")], options, true),
       press: (...given) => {
         const [args, options] = trailing(given);
         const cleanArgs = args.slice(-2).map((item, i, all) => (all.length === 2 && i === 0 ? selStr(item, "page.press()") : String(item)));
-        return runAct(["press", ...cleanArgs], options);
+        return runAct(["press", ...cleanArgs], options, true);
       },
       keyboard,
       mouse,
@@ -856,14 +867,14 @@
         }
         if (indexes.length > 0 && values.length > 0) throw new TypeError("page.select() takes option values or { index } entries, not both");
         if (indexes.length > 0) values.push("--index", indexes.join(","));
-        return runAct(["select", sel, ...values, ...actFlags(options, { within: "--within" }, "page.select()")], options);
+        return runAct(["select", sel, ...values, ...actFlags(options, { within: "--within" }, "page.select()")], options, true);
       },
       selectOption: (selector, ...given) => pApi.select(selector, ...given),
-      check: (selector, options) => runAct(["check", selStr(selector, "page.check()"), ...actFlags(options, { within: "--within" }, "page.check()")], options),
-      uncheck: (selector, options) => runAct(["uncheck", selStr(selector, "page.uncheck()"), ...actFlags(options, { within: "--within" }, "page.uncheck()")], options),
-      hover: (selector, options) => runAct(["hover", selStr(selector, "page.hover()"), ...actFlags(options, { within: "--within" }, "page.hover()", ["position"]), ...positionFlag(options)], options),
+      check: (selector, options) => runAct(["check", selStr(selector, "page.check()"), ...actFlags(options, { within: "--within" }, "page.check()")], options, true),
+      uncheck: (selector, options) => runAct(["uncheck", selStr(selector, "page.uncheck()"), ...actFlags(options, { within: "--within" }, "page.uncheck()")], options, true),
+      hover: (selector, options) => runAct(["hover", selStr(selector, "page.hover()"), ...actFlags(options, { within: "--within" }, "page.hover()", ["position"]), ...positionFlag(options)], options, true),
       drag: (source, dst, options) => runAct(["drag", selectorOf(source, "page.drag()"), selectorOf(dst, "page.drag()"), ...flags(options, { before: "--before", after: "--after", synthetic: "--synthetic" })], options),
-      editCell: (selector, value, options) => runAct(["edit-cell", selectorOf(selector, "page.editCell()"), String(value), ...actFlags(options, { commit: "--commit", within: "--within" }, "page.editCell()")], options),
+      editCell: (selector, value, options) => runAct(["edit-cell", selectorOf(selector, "page.editCell()"), String(value), ...actFlags(options, { commit: "--commit", within: "--within" }, "page.editCell()")], options, true),
       fillOtp: (code, options) => {
         options = plainObject(options) ? options : {};
         const profile = totpHandles.has(code) ? totpHandles.get(code) : plainObject(code) && typeof code.profile === "string" ? code.profile : null;
