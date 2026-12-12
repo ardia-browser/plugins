@@ -9,6 +9,7 @@ import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { parse } from "../src/browse/commands/parse.ts";
 import { DAEMON_GRAMMAR, pluginVerdict } from "../src/browse/plugin-grammar.ts";
+import { sleep } from "../src/browse/cdp/cancel.ts";
 import { wireParams } from "../src/browse/cdp/params.ts";
 import { BrowseError, CdpError, Usage } from "../src/browse/daemon-errors.ts";
 import { Result } from "../src/browse/daemon/render.ts";
@@ -243,6 +244,25 @@ describe("script actions take Playwright's { timeout }", () => {
       expect(waits).toEqual([8, 3]);
       expect(new Ctx(state, { step_timeout_ms: 1500 }, "/", {}, null, "click").appearWait(3)).toBe(1.5);
       expect(new Ctx(state, { step_timeout_ms: "x" }, "/", {}, null, "click").appearWait(3)).toBe(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("a script action's { timeout } cancels slow execution in flight before it can complete", async () => {
+    let completed = false;
+    const spy = spyOn(commandsIndex, "dispatch").mockImplementation(async () => {
+      await sleep(1.5);
+      completed = true;
+      return new Result({}, "✓ Clicked");
+    });
+    try {
+      const started = performance.now();
+      const caught = await run('try { await page.click("#slow", { timeout: 80 }); return "clicked"; } catch (e) { return e.message; }');
+      const elapsed = performance.now() - started;
+      expect(completed).toBe(false);
+      expect(elapsed).toBeLessThan(800);
+      expect(String(caught)).toContain("`click` didn't finish within 0.08 s and was stopped");
     } finally {
       spy.mockRestore();
     }

@@ -11,7 +11,7 @@ import { parse } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { MUTATING } from "../daemon/names.ts";
 import { safeCode } from "../codes.ts";
-import { Result } from "../daemon/render.ts";
+import { Result, timedOut as commandTimedOut } from "../daemon/render.ts";
 import { shotBytesOf } from "../capture/store.ts";
 import { active, add, count, type DisplayImage, flag } from "../metrics.ts";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readSync, unlinkSync, writeSync } from "node:fs";
@@ -290,7 +290,16 @@ async function answerCall(
   ctx.state.scriptsRunning += 1;
   let healed: Healed;
   try {
-    healed = await runHealed(ctx, argv, { options, stdin: null, target, onHeal });
+    if (stepTimeoutMs !== null) {
+      const outcome = await withDeadline(stepTimeoutMs / 1000, () => runHealed(ctx, argv, { options, stdin: null, target, onHeal }));
+      if ("timedOut" in outcome) {
+        const failure = commandTimedOut(name, stepTimeoutMs / 1000);
+        return { ok: false, error: failure.text, code: failure.code ?? null };
+      }
+      healed = outcome.value;
+    } else {
+      healed = await runHealed(ctx, argv, { options, stdin: null, target, onHeal });
+    }
   } finally {
     ctx.state.scriptsRunning -= 1;
   }
