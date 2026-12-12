@@ -543,11 +543,9 @@ describe("a connection holding an admitted reply is never shed for unadmitted by
 });
 
 describe("a command word that can't be turned into text stays request-scoped", () => {
-  test("it gets an internal_error answer, leaves nothing registered and the connection keeps serving", async () => {
+  test("it gets a usage answer, leaves nothing registered and the connection keeps serving", async () => {
     const tmp = scratch();
     const daemon = daemonIn(tmp);
-    (daemon as unknown as { encodeRequest: Encoder }).encodeRequest = async (_request, _stop, reqId) =>
-      Buffer.from(`${JSON.stringify({ exit: 0, out: "ok\n", err: "", req_id: reqId })}\n`);
     const sock = path.join(tmp, "d.sock");
     const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
@@ -574,11 +572,11 @@ describe("a command word that can't be turned into text stays request-scoped", (
     client.write('{"keep_alive": true, "req_id": 1, "argv": [{"toString": 1}]}\n');
     expect(await until(() => answers.length >= 1)).toBe(true);
     const failed = answers.find((answer) => answer["req_id"] === 1) as Record<string, unknown>;
-    expect(failed["code"]).toBe("internal_error");
+    expect(failed["code"]).toBe("usage");
     expect(await until(() => (daemon as unknown as { pending: number }).pending === 0)).toBe(true);
-    client.write('{"req_id": 2, "argv": ["get", "title"], "options": {}}\n');
+    client.write('{"req_id": 2, "argv": ["session"], "options": {}}\n');
     expect(await until(() => answers.some((answer) => answer["req_id"] === 2))).toBe(true);
-    expect(answers.find((answer) => answer["req_id"] === 2)?.["out"]).toBe("ok\n");
+    expect(answers.find((answer) => answer["req_id"] === 2)?.["out"]).toBe("adm\n");
     expect(client.destroyed).toBe(false);
   });
 });
@@ -674,4 +672,14 @@ describe("uncovered control replies never drop a connection holding an admitted 
     expect(oneShot.dead).toBe(true);
     expect(budget.total).toBe(110);
   });
+});
+
+test("direct daemon execution rejects malformed command words before changing session state", async () => {
+  const daemon = daemonIn(scratch());
+  for (const argv of [undefined, [], [""], ["close", 42], [{ toString: 1 }]]) {
+    const [exit, out] = await daemon.execute({ argv, options: { json: true } });
+    expect(exit).toBe(1);
+    expect(JSON.parse(out)).toMatchObject({ success: false, code: "usage" });
+  }
+  expect((await daemon.execute({ argv: ["session"] }))[1]).toBe("adm\n");
 });

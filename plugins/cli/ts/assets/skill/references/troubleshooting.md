@@ -62,17 +62,32 @@ line succeeded. On `stale_ref`, take a new snapshot (or use the ref the error na
 ## Refused commands
 
 These need Ardia 0.2.49 or later: cookies, `state save` (and `state load` of a file with cookies),
-`set device|geo|offline|headers|credentials|media|permission`, `network route`, `upload`, `download` and
-`wait --download`, `highlight`, `clipboard`, `trace`, `profiler`, `record` and `stream enable`. From 0.2.49 the
+`set device|geo|offline|headers|credentials|media`, `network route`, `upload`, `highlight`, `clipboard copy|paste`,
+`trace`, `profiler`, `record` and `stream enable`. From 0.2.49 the
 ardia command is a full DevTools client of Ardia, so they work, and so does any method through `cdp`. An older
 Ardia keeps the command to a short list of methods: there they fail with exit 1 and `code: "policy_refused"`, name
-the method, say to update Ardia and what to do until then (ask the user to attach the file or download it,
+the method, say to update Ardia and what to do until then (ask the user to attach the file,
 `screenshot` instead of `record`, `storage local|session` or `eval` instead of cookies and `state`). Ask the user to
-update Ardia rather than retrying. `set viewport <w> <h>` works on a tab this session
+update Ardia rather than retrying.
+
+`download`, `wait --download`, `set permission` and `clipboard read|write` are different: Ardia's current engine
+blocks them on the browser target on purpose, since they would change downloads or permissions for every profile.
+They fail with exit 1, `code: "policy_refused"` and `data.reason` `on the browser target`, and the message says it is
+blocked on purpose and gives `Instead:` what to do. Updating Ardia doesn't lift it, so don't ask the user to update and
+don't retry: ask the user to save the file or allow the permission themselves (`download`'s message also says how to
+read a public file's address, or fetch a public text or JSON file with `read --http --raw`). An Ardia older than
+0.2.49 refuses them with no reason and says to update.
+
+`set viewport <w> <h>` works on a tab this session
 opened and never showed: it goes off-screen, and `--show` or `set viewport reset` reloads it at its own size. A refusal that says
-"which this Ardia allows for the ardia command, but not …" comes from an older Ardia and is about the tab or address,
-not the command: it gives the reason (`data.reason`) and, for a tab, what Ardia has there; 0.2.49 or later has no
-such limit. Pick another tab or `open` a web page. Not here at all: `connect`, `install`, `upgrade`, `doctor`, `dashboard`, `chat`, `mcp`, `profiles`,
+"which this Ardia allows for the ardia command, but not …" is about the tab or address, not the command: it gives the
+reason (`data.reason`) and, for a tab, what Ardia has there. When it ends "0.2.49 or later has no such limit" an older
+Ardia gave it and updating fixes it. The current engine's own limits (`on that target`, `while a private window is
+open`) are not lifted by an update. A reason this page doesn't name is neither: the message says nothing about
+updating, so go by the reason it gives and don't assume an update helps or doesn't. Pick another tab or `open` a web
+page.
+
+Not here at all: `connect`, `install`, `upgrade`, `doctor`, `dashboard`, `chat`, `mcp`, `profiles`,
 `confirm`/`deny`, iOS, cloud providers and launch flags (`--headed`, `--profile`, `--proxy`, …).
 
 A site Ardia's built-in ad blocker blocks opens as uBlock Origin's "Page blocked" page, which `ardia browse` can't
@@ -151,6 +166,7 @@ next line is `remedy: <command>` (`--json`: `remedy`): run it. Other codes are t
 | `frame_gone` | the frame the session acts in went away | `ardia browse frame main` |
 | `keychain_refused` | the macOS Keychain refused the change; the profile was kept |  |
 | `navigation_failed` | the page didn't load; the message says why |  |
+| `no_frame` | the tab isn't drawing frames (its window is covered, minimized or on another desktop), so Ardia couldn't copy its page; bring Ardia's window on screen |  |
 | `no_match` | nothing matches the selector or name | `ardia browse snapshot -i` |
 | `no_session_tab` | the session has no tab yet: open one or pick the user's | `ardia browse tab active` |
 | `no_tab` | that tab isn't there | `ardia browse tab list` |
@@ -160,7 +176,7 @@ next line is `remedy: <command>` (`--json`: `remedy`): run it. Other codes are t
 | `outcome_unknown` | the connection dropped mid-action; check the page before retrying | `ardia browse snapshot -i` |
 | `outside_viewport` | the element is outside the visible page | `ardia browse screenshot --annotate` |
 | `page_busy` | the page's script kept the tab busy | `ardia browse screenshot` |
-| `policy_refused` | this Ardia keeps the ardia command away from a DevTools method; Ardia 0.2.49 or later allows it |  |
+| `policy_refused` | this Ardia keeps the ardia command away from a DevTools method; the message says whether Ardia 0.2.49 or later allows it or Ardia blocks it on purpose |  |
 | `profile_busy` | another command is saving or deleting that profile; try again when it's done |  |
 | `ref_drifted` | the ref now points at an element with another role or name, so nothing was done | `ardia browse snapshot -i` |
 | `session_busy` | another command holds the session | `ardia browse session list` |

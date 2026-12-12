@@ -1009,3 +1009,16 @@ describe("review round 3: dead parents, cursors, retried detaches, empty pattern
     expect(laneOf("cdp", ["wait", "Log.*", "--target", "abcdef"], state).kind).not.toBe("read");
   });
 });
+
+test("a malformed numeric CDP target keeps the tN hint without a discovery attempt", async () => {
+  const state = stateWith(new FakeBrowser());
+  let connects = 0;
+  state.connect = async () => {
+    connects++;
+    throw new ConnectionLost();
+  };
+  const error = await failure(() => dispatch(ctxOf(state), "cdp", ["events", "--target", "42"]));
+  expect(error.code).toBe("tab_not_found");
+  expect(error.text).toContain("t42");
+  expect(connects).toBe(0);
+});

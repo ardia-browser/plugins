@@ -1,11 +1,12 @@
 import { dataRoot } from "./control.ts";
 import { controlFilePath, EndpointError, type ControlRecord, readControlFile } from "./browse/endpoint.ts";
-import { envSet, expandUser, join, LINUX, purePath } from "./paths.ts";
+import { dirname } from "node:path";
+import { envSet, expandUser, LINUX, purePath } from "./paths.ts";
 
 export { controlFilePath, dataRoot, EndpointError };
 
-export function chromiumDir(root: string): string {
-  return LINUX ? root : join(root, "Chromium");
+export function chromiumDir(root: string, linux = LINUX, named = false): string {
+  return dirname(controlFilePath(root, linux, named));
 }
 
 export function explicitDataRoot(dataDir: string | undefined): string | null {
@@ -13,6 +14,6 @@ export function explicitDataRoot(dataDir: string | undefined): string | null {
   return root ? purePath(expandUser(root)) : null;
 }
 
-export function requireControl(root: string): ControlRecord {
-  return readControlFile(controlFilePath(root));
+export function requireControl(root: string, named = false): ControlRecord {
+  return readControlFile(controlFilePath(root, LINUX, named), undefined, true, named ? root : undefined);
 }

@@ -189,7 +189,31 @@ describe(`requests (${label} daemon)`, () => {
     expect((await ask(found.data, key, ["session"]))["out"]).toBe("big\n");
     const log = fs.readFileSync(path.join(found.browse, `${key}.log`), "utf8");
     expect(log).toContain("request failed");
+    expect(log).not.toContain("ERROR request failed");
     await ask(found.data, key, ["close"]);
+  });
+
+  test("a malformed argv or timeout is rejected before scheduling even a close", async () => {
+    const found = fresh();
+    const { key, pid } = await start(found.data, "invalid", choose());
+    pids.push(pid);
+    try {
+      for (const extra of [
+        { argv: ["wait", null] },
+        { argv: [{ toString: null }] },
+        { options: { timeout_ms: "bad" } },
+        { options: { timeout_ms: " " } },
+        { options: { max_output: { toString: 1 } } },
+        { env: { AGENT_BROWSER_TIMEOUT: [] } },
+        { argv: ["close", 42] },
+      ]) {
+        const answer = await ask(found.data, key, ["session"], {}, extra);
+        expect(answer).toMatchObject({ exit: 1, code: "usage" });
+      }
+      expect((await ask(found.data, key, ["session"]))["out"]).toBe("invalid\n");
+    } finally {
+      await ask(found.data, key, ["close"]);
+    }
   });
 
   test("a client that hangs up cancels its command; the next one runs", async () => {

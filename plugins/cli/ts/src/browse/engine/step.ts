@@ -2,7 +2,7 @@ import { mayRetry, noteReadRetry } from "../act/retry.ts";
 import { Ctx } from "../commands/ctx.ts";
 import { asksHelp, dispatch } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
-import { BrowseError, ConnectionLost, StaleRef, SUPERSEDED } from "../daemon-errors.ts";
+import { BrowseError, commandFailure, ConnectionLost, StaleRef, SUPERSEDED } from "../daemon-errors.ts";
 import type { Options, Result } from "../daemon/render.ts";
 import type { Ref } from "../state/refs.ts";
 import { withTarget } from "../state/state.ts";
@@ -33,9 +33,15 @@ async function nestedScriptSource(ctx: Ctx, args: string[]): Promise<string> {
 export async function runCommand(ctx: Ctx, name: string, words: string[], ready: () => Promise<void> = async () => {}): Promise<Ran> {
   try {
     await ready();
-    return [await dispatch(ctx, name, words), null];
   } catch (error) {
     if (error instanceof BrowseError) return [null, error];
+    throw error;
+  }
+  try {
+    return [await dispatch(ctx, name, words), null];
+  } catch (error) {
+    const failure = commandFailure(error);
+    if (failure) return [null, failure];
     throw error;
   }
 }
@@ -58,7 +64,8 @@ export async function runStep(ctx: Ctx, argv: readonly string[], options: Option
   try {
     source = name === "script" && !helping ? await nestedScriptSource(ctx, words) : stdin;
   } catch (error) {
-    if (error instanceof BrowseError) return [null, error];
+    const failure = commandFailure(error);
+    if (failure) return [null, failure];
     throw error;
   }
   const sub = new Ctx(ctx.state, { ...ctx.options, ...options }, ctx.cwd, ctx.env, source, name);

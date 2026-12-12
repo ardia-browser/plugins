@@ -60,8 +60,10 @@ export function serveArgparse(served: Served, argv: string[], python: string | n
   try {
     writeAll(1, shown);
   } catch (error) {
-    finish(call, served.status, python);
-    return stdoutFlushFailed(error);
+    const exit = stdoutFlushFailed(error);
+    if (exit === 141) call.noteErrorCode("stdout_closed");
+    finish(call, exit === 141 ? exit : served.status, python);
+    return exit;
   }
   finish(call, served.status, python);
   return served.status;

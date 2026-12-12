@@ -58,11 +58,11 @@ export function wire(caller: Caller): Record<string, string> {
   return caller.app ? { name: caller.name, app: caller.app } : { name: caller.name };
 }
 
-export function announcePaths(controlFile: string, linux: boolean = LINUX, named = false): readonly [string, ...string[]] {
+export function announcePaths(controlFile: string, linux: boolean = LINUX, namedRoot?: string): readonly [string, ...string[]] {
   const folder = path.dirname(controlFile);
-  const root = linux ? folder : path.dirname(folder);
+  const root = namedRoot ?? (linux && path.basename(folder) !== "Chromium" ? folder : path.dirname(folder));
   const beside = path.join(root, SOCKET_FILE);
-  const app = named ? undefined : appSocket(root, linux);
+  const app = namedRoot === undefined ? appSocket(root, linux) : undefined;
   return app === undefined ? [beside] : socketOrder([app, beside]);
 }
 

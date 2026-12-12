@@ -186,7 +186,7 @@ ARDIA_DATA_DIR=$work/no-ardia
 export ARDIA_DATA_DIR
 smoke=0
 ARDIA_CLI_HOME="$work/cli-home" ARDIA_TELEMETRY=off "$root/bin/ardia" tabs 2>"$work/smoke" >/dev/null || smoke=$?
-[ "$smoke" = 2 ] && grep -q "Ardia isn't running" "$work/smoke" \
+[ "$smoke" = 2 ] && grep -Fq "no ArdiaControl.sock in " "$work/smoke" \
   || { echo "build.sh: bin/ardia tabs doesn't run by itself ($smoke: $(cat "$work/smoke"))" >&2; exit 1; }
 ARDIA_BROWSE_FOR_PLUGIN=1
 export ARDIA_BROWSE_FOR_PLUGIN

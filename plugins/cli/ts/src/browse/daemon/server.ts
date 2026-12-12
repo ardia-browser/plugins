@@ -75,12 +75,46 @@ function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+const INVALID_ARGV = "argv must be a non-empty array of strings";
+
+function commandWords(value: unknown): value is [string, ...string[]] {
+  return stringList(value) && Boolean(value[0]);
+}
+
+function invalidRequest(request: Request): string | null {
+  if (!commandWords(request["argv"])) return INVALID_ARGV;
+  if (request["thin_argv"] !== undefined && !stringList(request["thin_argv"])) return "thin_argv must be an array of strings";
+  const options = record(request["options"]);
+  if (request["options"] !== undefined && options !== request["options"]) return "options must be an object";
+  const env = request["env"];
+  if (env != null && (record(env) !== env || Object.values(record(env)).some((value) => typeof value !== "string"))) return "env must be an object of strings";
+  const maxOutput = options["max_output"];
+  if (maxOutput != null && typeof maxOutput !== "bigint" && (typeof maxOutput !== "number" || !Number.isInteger(maxOutput))) return "max_output must be an integer";
+  const raw = options["timeout_ms"];
+  if (raw != null) {
+    const timeout = typeof raw === "string" && raw.trim() ? Number(raw) : raw;
+    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0) return "timeout_ms must be a non-negative number of milliseconds";
+  }
+  for (const key of ["enable", "init_scripts"]) {
+    if (options[key] != null && !stringList(options[key])) return `${key} must be an array of strings`;
+  }
+  for (const key of ["cwd", "stdin"]) {
+    if (request[key] != null && typeof request[key] !== "string") return `${key} must be text`;
+  }
+  return null;
+}
+
 function socketFd(socket: net.Socket): number | null {
   const handle = (socket as unknown as { _handle?: { fd?: unknown } })._handle;
   return typeof handle?.fd === "number" ? handle.fd : null;
 }
 
 export class Gone extends Error {}
+class InvalidFrame extends Error {}
 
 export class Daemon {
   readonly dirFd: number;
@@ -169,7 +203,7 @@ export class Daemon {
     try {
       return await resolve({ ws: this.config.ws, port: this.config.port, data_dir: this.config.dataDir });
     } catch (error) {
-      if (error instanceof EndpointError) throw new Unreachable(error.message);
+      if (error instanceof EndpointError) throw new Unreachable(error.message, null, "unreachable");
       throw error;
     }
   }
@@ -178,7 +212,7 @@ export class Daemon {
     try {
       return await resolveInstance({ ws: this.config.ws, port: this.config.port, data_dir: this.config.dataDir });
     } catch (error) {
-      if (error instanceof EndpointError) throw new Unreachable(error.message);
+      if (error instanceof EndpointError) throw new Unreachable(error.message, null, "unreachable");
       throw error;
     }
   }
@@ -613,10 +647,11 @@ export class Daemon {
   }
 
   private producerLane(request: Request): ProducerLane {
-    const argv = Array.isArray(request["argv"]) ? (request["argv"] as unknown[]) : [];
-    const name = argv.length > 0 ? canonical(String(argv[0])) : "";
-    if (name === "" || name === "close") return "other";
-    const words = argv.slice(1).map(String);
+    const argv = request["argv"];
+    if (!commandWords(argv)) return "other";
+    const name = canonical(argv[0]);
+    if (name === "close") return "other";
+    const words = argv.slice(1);
     if (laneOf(name, words, this.state).kind !== "read") return "other";
     return name === "cdp" && cdpSubcommand(words) === "wait" ? "wait" : "read";
   }
@@ -628,6 +663,13 @@ export class Daemon {
     socketClosed?: () => boolean,
     admit?: (bytes: number) => Promise<void>,
   ): Promise<Buffer> {
+    const invalid = invalidRequest(request);
+    if (invalid !== null) {
+      const [code, out, err] = render(record(request["options"]), null, new BrowseError(invalid, null, "usage"));
+      const fields: [string, Value][] = [["code", "usage"], ["daemon", `ts/${cliVersion()}`]];
+      if (reqId !== null) fields.push(["req_id", BigInt(reqId)]);
+      return encodeAnswer(code, out, err, fields, MAX_RESPONSE);
+    }
     if (request["thin_auto"] === true && !(await this.touchAutoSession(stop.signal))) {
       const fields: [string, Value][] = [["busy_elsewhere", true], ["daemon", `ts/${cliVersion()}`]];
       if (reqId !== null) fields.push(["req_id", BigInt(reqId)]);
@@ -1061,7 +1103,8 @@ export class Daemon {
         outbound.close();
       }
     } catch (error) {
-      if (!(error instanceof Gone) && !(error instanceof Cancelled)) log.exception("request failed", error);
+      if (error instanceof InvalidFrame) log.warning(`request failed: ${error.message}`);
+      else if (!(error instanceof Gone) && !(error instanceof Cancelled)) log.exception("request failed", error);
     } finally {
       if (!handedOff) {
         this.pending -= 1;
@@ -1072,15 +1115,16 @@ export class Daemon {
   }
 
   async execute(request: Request): Promise<Answer> {
-    const argv = Array.isArray(request["argv"]) ? (request["argv"] as unknown[]) : [];
+    const argv = request["argv"];
     const options = record(request["options"]);
-    const name = argv.length > 0 ? canonical(String(argv[0])) : "";
+    if (!commandWords(argv)) return render(options, null, new BrowseError(INVALID_ARGV, null, "usage"));
+    const name = canonical(argv[0]);
     const cwd = typeof request["cwd"] === "string" && request["cwd"] ? request["cwd"] : (process.env["HOME"] ?? "/");
     const ctx = new Ctx(this.state, options, cwd, record(request["env"]), typeof request["stdin"] === "string" ? request["stdin"] : null, name);
     if (options["no_auto_dialog"]) this.state.autoDialog = false;
     if (options["pin_tab"] !== undefined && options["pin_tab"] !== null) this.state.pinTab = Boolean(options["pin_tab"]);
     if (this.stopping) return this.refuseClosing(options, name);
-    const words = argv.slice(1).map(String);
+    const words = argv.slice(1);
     if (name !== "close" && request["beside_if_busy"] && (this.lock.exclusive || this.lock.holds(SESSION_LANE))) {
       request["busy_elsewhere"] = true;
       return render(options, null, this.busyError(false), name);
@@ -1358,33 +1402,21 @@ const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
 const SLOW_JSON_REQUEST = /\d{16}|\\u[dD][89aAbB][0-9a-fA-F]{2}|-0(?![.0-9eE])/;
 
 export function parseRequest(line: Buffer): Request | null {
-  let text: string;
   try {
-    text = UTF8_FATAL.decode(line);
-  } catch (error) {
-    log.exception("request failed", error);
-    return null;
-  }
-  if (!SLOW_JSON_REQUEST.test(text)) {
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Request;
-      log.exception("request failed", new TypeError("the request isn't a JSON object"));
-      return null;
-    } catch {}
-  }
-  let parsed: Value | undefined;
-  try {
-    parsed = parseText(text);
-  } catch (error) {
-    log.exception("request failed", error);
-    return null;
-  }
-  if (!(parsed instanceof Map)) {
-    log.exception("request failed", new TypeError(parsed === undefined ? "the request isn't JSON" : "the request isn't a JSON object"));
-    return null;
-  }
-  return plainOf(parsed) as Request;
+    const text = UTF8_FATAL.decode(line);
+    if (!SLOW_JSON_REQUEST.test(text)) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Request;
+        log.warning("request failed: expected a JSON object");
+        return null;
+      } catch {}
+    }
+    const parsed = parseText(text);
+    if (parsed instanceof Map) return plainOf(parsed) as Request;
+  } catch {}
+  log.warning("request failed: expected a valid UTF-8 JSON object");
+  return null;
 }
 
 function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tail: Buffer }>; gone: Promise<void>; detach: () => Buffer } {
@@ -1406,7 +1438,7 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
   const timer = setTimeout(() => {
     if (!lineDone) {
       lineDone = true;
-      rejectFirst(new Error("the request didn't arrive within 30 s"));
+      rejectFirst(new InvalidFrame("the request didn't arrive within 30 s"));
     }
   }, READ_TIMEOUT * 1000);
   const finishLine = (data: Buffer, tail: Buffer) => {
@@ -1429,7 +1461,7 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
       if (size > MAX_REQUEST) {
         lineDone = true;
         clearTimeout(timer);
-        rejectFirst(new Error("the request is over the 16 MB limit"));
+        rejectFirst(new InvalidFrame("the request is over the 16 MB limit"));
         return;
       }
       const tail = newline + 1 < chunk.length ? chunk.subarray(newline + 1) : Buffer.alloc(0);
@@ -1441,7 +1473,7 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
     if (size >= MAX_REQUEST) {
       lineDone = true;
       clearTimeout(timer);
-      rejectFirst(new Error("the request is over the 16 MB limit"));
+      rejectFirst(new InvalidFrame("the request is over the 16 MB limit"));
     }
   };
   const ended = () => {

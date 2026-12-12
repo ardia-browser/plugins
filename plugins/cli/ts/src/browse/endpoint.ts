@@ -1,23 +1,23 @@
 import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
-import { installedDataDir, namedDataRoot, NOT_REACHABLE } from "../control.ts";
+import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
-import { announcePath, announcePaths } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, UnsafeSocket } from "./state/apptabs.ts";
+import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
-import { firstAccepting } from "../socket-folder.ts";
+import { CONTROL_FILE, controlFilePath, firstAccepting } from "../socket-folder.ts";
 import { parseQsl, quote, urlsplit } from "../util/url.ts";
 import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
 import { reprText } from "../util/repr.ts";
 import { decimalValue } from "../util/unicode.ts";
 
-export const CONTROL_FILE = "ArdiaControl.json";
+export { CONTROL_FILE, controlFilePath };
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
 const TOKEN = /^[\x21-\x7e]{16,1024}\n?$/;
 const MAX_CONTROL_FILE = 64 * 1024;
@@ -45,10 +45,6 @@ export type Endpoint = {
 };
 
 export type EndpointConfig = { ws?: unknown; port?: unknown; data_dir?: unknown };
-
-export function controlFilePath(root: string): string {
-  return LINUX ? `${root}/${CONTROL_FILE}` : `${root}/Chromium/${CONTROL_FILE}`;
-}
 
 export function registerUrlSecrets(url: string): void {
   for (const [name, value] of parseQsl(urlsplit(url).query, true)) if (name === "token") addSecret(value);
@@ -237,14 +233,14 @@ export type ControlRecord = {
   readonly served?: string;
 };
 
-export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named = false): ControlRecord {
+export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string): ControlRecord {
   const label = file.slice(file.lastIndexOf("/") + 1);
   let fd: number;
   try {
     fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw new EndpointError(NOT_REACHABLE);
+    if (code === "ENOENT") throw new EndpointError(missingControl(label));
     const errno = -((error as NodeJS.ErrnoException).errno ?? 0);
     const reason = code === "ELOOP" ? "is a symbolic link" : strerror(errno);
     throw new EndpointError(`${NOT_REACHABLE} (${label} ${reason})`);
@@ -334,7 +330,7 @@ export async function fromControl(
   signal: AbortSignal | null = currentSignal(),
   call: EndpointCall = askSocket,
   pids?: (pid: number, sig: 0) => unknown,
-  named = false,
+  named?: string,
 ): Promise<Endpoint> {
   let record = readControlFile(file, pids, true, named);
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
@@ -366,6 +362,9 @@ export async function fromControl(
     if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
+    }
+    if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
+      throw new EndpointError(`${missingControl(SOCKET_FILE)} (${redact(error.message)})`);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
@@ -409,7 +408,7 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   const fromEnv = envEndpoint();
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const found = await fromControl(controlFilePath(named ?? installedDataDir()), signal, undefined, undefined, named !== undefined);
+  const found = await fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named);
   checkCancelled(signal);
   return found;
 }
@@ -418,7 +417,8 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
   if (setting(config.ws) !== null || typeof config.port === "number" || typeof config.port === "bigint" || envEndpoint() !== null) {
     return (await resolve(config, signal)).instance;
   }
-  const record = readControlFile(controlFilePath(namedDataRoot(setting(config.data_dir) ?? undefined) ?? installedDataDir()), undefined, false);
+  const named = namedDataRoot(setting(config.data_dir) ?? undefined);
+  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), undefined, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 

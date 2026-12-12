@@ -74,10 +74,10 @@ export function runNew(args: ScriptsArgs, out: Say): number {
   return 0;
 }
 
-function alive(root: string): () => boolean {
+function alive(root: string, named: boolean): () => boolean {
   return () => {
     try {
-      requireControl(root);
+      requireControl(root, named);
       return true;
     } catch (error) {
       if (error instanceof EndpointError) return false;
@@ -93,6 +93,7 @@ function failure(error: unknown): string | undefined {
 
 export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
   const root = dataRoot(args.dataDir);
+  const named = explicitDataRoot(args.dataDir) !== null;
   let built: Build | undefined;
   if (args.sub === "install") {
     try {
@@ -109,7 +110,7 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
     }
   }
   try {
-    requireControl(root);
+    requireControl(root, named);
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;
     out.complain(`ardia: ${error.message}`);
@@ -146,7 +147,7 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
     }
     out.say(summary);
     out.say(`generation ${generation}`);
-    [outcome, status] = await waitStatus(store, generation, alive(root), interrupted);
+    [outcome, status] = await waitStatus(store, generation, alive(root, named), interrupted);
   } catch (error) {
     if (error instanceof BrokenPipe) {
       out.complain("ardia scripts: [Errno 32] Broken pipe");

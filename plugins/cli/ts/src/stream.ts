@@ -342,9 +342,9 @@ function socketFd(socket: Socket): number | undefined {
   return typeof fd === "number" ? fd : undefined;
 }
 
-function checked(path: string): void {
+function checked(path: string, candidates: readonly string[]): void {
   try {
-    checkSocket(path);
+    checkSocket(path, candidates);
   } catch (error) {
     if (error instanceof ControlFailure && error.failure.kind === "unreachable") throw new Unreachable(error.failure.message);
     throw error;
@@ -352,10 +352,11 @@ function checked(path: string): void {
 }
 
 export async function connectStream(paths: string | readonly [string, ...string[]], caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
+  const candidates = typeof paths === "string" ? ([paths] as const) : paths;
   const { path, socket } = await firstAccepting(
-    typeof paths === "string" ? [paths] : paths,
+    candidates,
     async (path) => {
-      checked(path);
+      checked(path, candidates);
       return { path, socket: await connectSocket(path, timeout, stopped) };
     },
     (error) => error instanceof Unreachable && !(error instanceof Stopped),

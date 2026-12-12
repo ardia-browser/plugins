@@ -1,5 +1,7 @@
 import { trimSpace } from "../util/space.ts";
 import { formatG } from "../util/numbers.ts";
+import { OsError } from "../util/os-errors.ts";
+import { TooDeep } from "../json.ts";
 import { TypedError } from "../util/exceptions.ts";
 
 export const POLICY_REFUSAL = "isn't allowed for the ardia command";
@@ -68,6 +70,15 @@ export const REFUSAL_HINTS: Readonly<Record<string, string>> = {
   "with that option": "only a width, a height, a scale and mobile can be set",
   "on a tab that isn't off-screen": "Ardia sets a viewport only on a tab it has taken off-screen, which `ardia browse set viewport <w> <h>` does for a tab this session opened and never showed",
 };
+
+export const OLDER_ENGINE_REASONS: ReadonlySet<string> = new Set([
+  "to that target",
+  "to that URL",
+  "on a tab the ardia command didn't open",
+  "with that option",
+  "on a tab that isn't off-screen",
+]);
+export const ON_PURPOSE_REASONS: ReadonlySet<string> = new Set(["on the browser target", "with browserContextId", "on a token connection"]);
 
 export function refusalReason(text: string, method: string): string {
   const refusal = text.indexOf(POLICY_REFUSAL);
@@ -138,6 +149,14 @@ export function notYetMessage(command: string | null | undefined, method: string
   );
 }
 
+function onPurposeMessage(command: string | null | undefined, method: string, why: string, refusal: string): string {
+  const what = command ? `\`${command}\` needs ${method}` : `${method} is needed`;
+  return (
+    `${what}, which this Ardia blocks on purpose ${why} (${refusal}). It would act on every profile, private ones ` +
+    `included, not only the tab this command drives, so updating Ardia won't allow it. Instead: ${insteadFor(command)}`
+  );
+}
+
 export class Gated extends BrowseError {
   readonly refusal: string;
 
@@ -153,9 +172,12 @@ export class Gated extends BrowseError {
     let message: string;
     if (NOT_YET_REASONS.has(why)) {
       message = notYetMessage(command, method, refusal);
+    } else if (ON_PURPOSE_REASONS.has(why)) {
+      message = onPurposeMessage(command, method, why, refusal);
     } else if (why) {
       const hint = Object.hasOwn(REFUSAL_HINTS, why) ? REFUSAL_HINTS[why] : undefined;
-      message = `${what}, which this Ardia allows for the ardia command, but not ${why} (${refusal})` + (hint ? `: ${hint}` : "") + `. Ardia ${FULL_CONTROL_ARDIA} or later has no such limit`;
+      const update = OLDER_ENGINE_REASONS.has(why) ? `. Ardia ${FULL_CONTROL_ARDIA} or later has no such limit` : "";
+      message = `${what}, which this Ardia allows for the ardia command, but not ${why} (${refusal})` + (hint ? `: ${hint}` : "") + update;
     } else {
       message = notYetMessage(command, method, refusal);
     }
@@ -215,3 +237,21 @@ export class PageBusy extends CdpTimeout {
 }
 
 export class Usage extends BrowseError {}
+
+const FILE_ERRORS = new Set(["FileNotFoundError", "PermissionError", "IsADirectoryError", "NotADirectoryError", "FileExistsError", "OSError"]);
+const INPUT_ERRORS = new Set(["ValueError", "JSONDecodeError", "UnicodeDecodeError", "RecursionError", "OverflowError"]);
+
+export function commandFailure(error: unknown): BrowseError | null {
+  if (error instanceof BrowseError) return error;
+  if (error instanceof OsError) return new BrowseError(error.text(), null, "file_error");
+  if (error instanceof TooDeep) return new BrowseError("The JSON input is nested too deeply", null, "bad_value");
+  if (!(error instanceof Error)) return null;
+  const kind = error instanceof TypedError ? error.type : error.name;
+  const system = error as NodeJS.ErrnoException;
+  if (FILE_ERRORS.has(kind) || (typeof system.code === "string" && (system.path !== undefined || system.code === "ENOENT"))) {
+    return new BrowseError(error.message, null, "file_error");
+  }
+  if (INPUT_ERRORS.has(kind)) return new BrowseError(error.message, null, "bad_value");
+  if (error instanceof SyntaxError) return new BrowseError("Invalid command syntax. Check the input, quotes and JSON", null, "bad_value");
+  return null;
+}

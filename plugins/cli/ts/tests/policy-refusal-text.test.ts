@@ -12,6 +12,14 @@ function refused(method: string, command: string): Gated {
   return (error as Gated).during(command);
 }
 
+function refusedWith(method: string, reason: string, command: string | null): Gated {
+  const error = failure(method, new CommandFailed("m", { code: -32000, message: `ardia: ${method} ${reason} isn't allowed for the ardia command` }));
+  expect(error).toBeInstanceOf(Gated);
+  return command === null ? (error as Gated) : (error as Gated).during(command);
+}
+
+const UPDATE_ADVICE = /update Ardia|updating Ardia fixes|or later (has no such limit|allows)|needs Ardia 0\.2\.49/iu;
+
 test("a refused upload says which Ardia allows it, to update, and what to do until then", () => {
   const error = refused("DOM.setFileInputFiles", "upload");
   expect(error.code).toBe("policy_refused");
@@ -62,20 +70,89 @@ test("a refusal with a reason about the tab keeps its own message", () => {
   expect(error.text).not.toContain("needs Ardia");
 });
 
+test("the engine's block on the browser target is on purpose: it says so, never to update, and what to do instead", () => {
+  const cases: [string, string, string][] = [
+    ["Browser.setDownloadBehavior", "download", "Instead: `read --links <part of the link's address> --list` prints its full URL"],
+    ["Browser.setDownloadBehavior", "wait --download", "Instead: ask the user to download the file"],
+    ["Browser.setPermission", "set permission", "Instead: ask the user to allow it when the site asks"],
+    ["Browser.setPermission", "clipboard read", "Instead: `fill` or `type` puts text in"],
+  ];
+  for (const [method, command, instead] of cases) {
+    const error = refusedWith(method, "on the browser target", command);
+    expect(error.code).toBe("policy_refused");
+    expect(error.exitCode).toBe(1);
+    expect(error.data).toEqual({ method, reason: "on the browser target" });
+    expect(error.text).toContain(`\`${command}\` needs ${method}, which this Ardia blocks on purpose on the browser target`);
+    expect(error.text).toContain(`(${method} on the browser target isn't allowed for the ardia command)`);
+    expect(error.text).toContain("updating Ardia won't allow it");
+    expect(error.text).toContain(instead);
+    expect(error.text).not.toMatch(UPDATE_ADVICE);
+  }
+  const raw = refusedWith("Browser.setDownloadBehavior", "on the browser target", null);
+  expect(raw.text).toContain("Browser.setDownloadBehavior is needed, which this Ardia blocks on purpose on the browser target");
+  expect(raw.text).toContain("Instead: do this step another way, or ask the user to do it");
+});
+
+test("the other things the current engine blocks on purpose read the same way", () => {
+  for (const reason of ["with browserContextId", "on a token connection"]) {
+    const error = refusedWith("Target.createTarget", reason, "cdp");
+    expect(error.text).toContain(`which this Ardia blocks on purpose ${reason}`);
+    expect(error.text).toContain("updating Ardia won't allow it");
+    expect(error.text).not.toMatch(UPDATE_ADVICE);
+    expect((error.data as Record<string, unknown>)["reason"]).toBe(reason);
+  }
+});
+
+test("only a reason an older engine gave says that updating lifts the limit", () => {
+  for (const reason of ["to that URL", "with that option", "on a tab the ardia command didn't open", "on a tab that isn't off-screen"]) {
+    expect(refusedWith("Emulation.setDeviceMetricsOverride", reason, "set viewport").text).toContain("Ardia 0.2.49 or later has no such limit");
+  }
+  const target = refusedWith("Page.navigate", "on that target", "open");
+  expect(target.text).toContain("but not on that target");
+  expect(target.text).toContain("the tab is gone, isn't a web page");
+  expect(target.text).not.toMatch(UPDATE_ADVICE);
+  const trace = refusedWith("Tracing.start", "while a private window is open", "trace start");
+  expect(trace.text).toContain("but not while a private window is open");
+  expect(trace.text).not.toMatch(UPDATE_ADVICE);
+  const unknown = refusedWith("Page.navigate", "while the tab is frozen", "open");
+  expect(unknown.text).toContain("but not while the tab is frozen");
+  expect(unknown.text).not.toMatch(UPDATE_ADVICE);
+});
+
 test("the help says these commands need Ardia 0.2.49 or later, which an update fixes", () => {
   const overview = commandHelp("--all");
-  expect(overview).toContain("Need Ardia 0.2.49 or later: cookies, state save (and state load of a file with cookies), set device|geo|\noffline|headers|credentials|media|permission, network route");
+  expect(overview).toContain("Need Ardia 0.2.49 or later: cookies, state save (and state load of a file with cookies), set device|geo|\noffline|headers|credentials|media, network route");
   expect(overview).toContain("updating Ardia fixes it");
   expect(overview).toContain("set viewport works on a tab this session opened and never showed");
   expect(overview).not.toContain("Not available yet");
   expect(commandHelp("network")).toContain("route needs Fetch.enable: Ardia 0.2.49 or later");
   expect(commandHelp("cdp")).not.toContain("Storage.getCookies");
-  expect(commandHelp("set")).toContain("Browser.setPermission: Ardia\n0.2.49 or later");
-  for (const name of ["upload", "download", "record", "stream", "set"]) {
+  for (const name of ["upload", "record", "stream"]) {
     expect(commandHelp(name)).toContain("Ardia 0.2.49");
     expect(commandHelp(name)).not.toContain("Not available yet");
     expect(commandHelp(name)).not.toContain("on purpose");
   }
+});
+
+test("the help says download, wait --download and set permission are blocked on purpose by the current Ardia, and that an update doesn't lift it", () => {
+  const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/gu, " ");
+  const overview = flat(commandHelp("--all"));
+  expect(overview).toContain("download, wait --download and set permission (and clipboard read|write) are the exception");
+  expect(overview).toContain("blocks them on the browser target on purpose");
+  expect(overview).toContain("updating Ardia doesn't lift it");
+  expect(overview).not.toMatch(/media\|permission/u);
+  expect(overview).not.toContain("upload, download,");
+  const download = flat(commandHelp("download"));
+  expect(download).toContain("blocks on purpose");
+  expect(download).toContain("the reason `on the browser target`");
+  expect(download).toContain("updating doesn't lift it");
+  expect(download).toContain("for wait --download, ask the user to download it");
+  expect(download).not.toContain("Both need Ardia 0.2.49");
+  const set = flat(commandHelp("set"));
+  expect(set).toContain("(Browser.setPermission). Ardia's current engine blocks that on the browser target on purpose");
+  expect(set).toContain("updating doesn't lift it");
+  expect(set).toContain("ask the user to allow it when the site asks");
+  expect(set).toContain("device, geo, offline, headers, credentials and media need Ardia 0.2.49 or later");
 });
 
 test("only the engine's own refusal reply counts, never the phrase echoed inside another error", () => {

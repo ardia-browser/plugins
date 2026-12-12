@@ -186,3 +186,13 @@ test("the flag table knows --touch, --isolated and --main-world", () => {
   expect(allowedFlags("wait")).toEqual(expect.arrayContaining(["--isolated", "--main-world"]));
   expect(knownFlags("--isolated,--main-world,--touch")).toBe("--isolated,--main-world,--touch");
 });
+
+test("the uploader preserves unknown browse commands separately from parse failures and drops free text", async () => {
+  const { telemetrySubcommand } = await import("../src/telemetry.ts");
+  const { commandName } = await import("../src/browse/args.ts");
+  const sent = (argv: string[]) => cleaned([["command", "browse"], ["subcommand", telemetrySubcommand("browse", commandName(argv))]]).get("subcommand");
+  expect(sent(["snpashot"])).toBe("unknown");
+  expect(sent(["--state=wrong"])).toBe("other");
+  expect(sent(["network", "requests"])).toBe("network");
+  expect(cleaned([["subcommand", "user-input"]]).get("subcommand")).toBe("other");
+});

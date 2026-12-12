@@ -343,6 +343,7 @@ export async function nativeText(page: Page, text: string): Promise<boolean> {
 }
 
 const HEX_HASH_PATTERN = /^[0-9a-fA-F]{1,64}$/;
+const SURFACE_NOT_COPIED = /the page's surface couldn't be copied/iu;
 const MAX_NATIVE_SCREENSHOT_SIDE = 8192;
 
 function validNativeDimension(value: unknown): number | null {
@@ -410,8 +411,18 @@ export async function nativeScreenshot(state: State, page: Page, query: NativeSc
       if (error.code === "failed" && /the screenshot is too big to send/iu.test(error.message)) {
         return { oversized: true };
       }
+      if (error.code === "failed" && SURFACE_NOT_COPIED.test(error.message)) throw noFrame(state.tabId(page.targetId), error.message);
       return null;
     }
     throw error;
   }
+}
+
+function noFrame(tab: string, engineSaid: string): BrowseError {
+  const said = engineSaid.trim().replace(/[.\s]+$/u, "");
+  return new BrowseError(
+    `[${tab}] isn't drawing frames, so Ardia has no picture of its page to copy: ${said}. Its window is probably covered, minimized or on another desktop; bring Ardia's window on screen, or run \`ardia browse tab ${tab} --show\`, then take the screenshot again`,
+    { tabId: tab, use: `ardia browse tab ${tab} --show` },
+    "no_frame",
+  );
 }

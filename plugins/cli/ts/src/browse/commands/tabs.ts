@@ -35,7 +35,7 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
   const state = ctx.state;
   await state.refreshTargets();
   const targetId = which !== undefined ? await state.findTab(which) : state.current;
-  if (targetId === null) throw new BrowseError("This session has no current tab to close");
+  if (targetId === null) throw new BrowseError("This session has no current tab to close", null, "no_session_tab");
   if (state.mustClose.has(targetId)) {
     throw new BrowseError(`Tab [${state.tabId(targetId)}] is already being closed (an earlier \`tab close\` was interrupted)`, null, "tab_closing");
   }
@@ -49,7 +49,7 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
       flag("script_tab_detached", true);
       return new Result({ detached: tab, targetId }, `✓ Detached tab [${tab}]`);
     }
-    throw new BrowseError(`Tab [${state.tabId(targetId)}] is one of the user's tabs; ardia browse only closes tabs this session opened`);
+    throw new BrowseError(`Tab [${state.tabId(targetId)}] is one of the user's tabs; ardia browse only closes tabs this session opened`, null, "borrowed_tab");
   }
   if (!state.registry.reserveClose(state.instance, targetId)) {
     const users = state.registry.others(state.instance)[1].get(targetId) ?? [];

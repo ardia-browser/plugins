@@ -182,7 +182,7 @@ export class Browser {
       if (failure instanceof LinkLost) throw new ConnectionLost();
       const safe = failure instanceof OpenFailed ? failure : new OpenFailed("ConnectionError", "the WebSocket connection failed");
       safe.endpoint = link.endpoint;
-      throw new Unreachable(this.unreachable(safe));
+      throw new Unreachable(this.unreachable(safe), null, "unreachable");
     }
     if (!current || this.state !== "connecting") {
       await link.close();
