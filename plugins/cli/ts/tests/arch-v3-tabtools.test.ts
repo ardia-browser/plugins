@@ -13,7 +13,7 @@ import { encodePng } from "../src/browse/media/png.ts";
 import { closedMenu } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
-import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
+import { BrowseError, OutcomeUnknown, PageBusy } from "../src/browse/daemon-errors.ts";
 import { Input, installInput } from "../src/browse/input/input.ts";
 import { answerFields, begin } from "../src/browse/metrics.ts";
 import { Page } from "../src/browse/state/page.ts";
@@ -671,6 +671,35 @@ describe("tabs.screenshot CLI integration", () => {
       expect(captureOf(state).oversizedNativeViews.size).toBe(0);
       expect(captureOf(state).lastShots.size).toBe(0);
       expect(captureOf(state).lastShotHashes.size).toBe(0);
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
+      await sock.close();
+    }
+  });
+
+  test("a surface Ardia couldn't copy ends the screenshot without asking Chromium to capture the same surface", async () => {
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.screenshot" }] };
+      if (method === "tabs.screenshot") return { error: { code: "failed", message: "the page's surface couldn't be copied (timeout)" } };
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-shot-noframe-")));
+    try {
+      const { state, page, cdpCalls } = makeFakePage(sock.dir);
+      page.send = (async (method: string, params?: unknown) => {
+        cdpCalls.push({ method, params });
+        if (method === "Page.captureScreenshot") throw new PageBusy(method, 60, "the page's own scripts are keeping its tab busy");
+        return {};
+      }) as Page["send"];
+      const out = path.join(outDir, "none.png");
+      const failure = (await cmdScreenshot(new Ctx(state, {}, outDir, {}, null, "screenshot"), [out]).catch((error: unknown) => error)) as BrowseError;
+      expect(failure).toBeInstanceOf(BrowseError);
+      expect(failure.code).toBe("no_frame");
+      expect(failure.text).toContain("the page's surface couldn't be copied (timeout)");
+      expect(failure.text).toContain("ardia browse tab t1 --show");
+      expect(cdpCalls.filter((call) => call.method === "Page.captureScreenshot")).toHaveLength(0);
+      expect(fs.existsSync(out)).toBe(false);
+      expect(sock.calls.filter((call) => call.method === "tabs.screenshot")).toHaveLength(1);
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
       await sock.close();

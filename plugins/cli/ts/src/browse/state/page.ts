@@ -41,6 +41,8 @@ export const SETUP_NAMES: Readonly<Record<string, string>> = {
 export const ROUTE_PATTERNS = [{ urlPattern: "*", requestStage: "Request" }];
 const BUSY_WHY = (probe: number) =>
   `the page's own scripts are keeping its tab busy, so it isn't answering. While it stays that way, commands on this tab give up after ${formatG(probe)} s instead of waiting; \`ardia browse reload\` it, or work from a lighter page (search results, the site's own API, or \`read --http <url>\`)`;
+const NO_FRAME_WHY = (tab: string) =>
+  `the tab isn't presenting a frame to copy. Usually Ardia's window is covered, minimized or on another desktop: bring it on screen, or run \`ardia browse tab ${tab} --show\`, and take the screenshot again. If the page's own scripts are keeping the tab busy instead, \`ardia browse reload\` it`;
 const CRASH_SAFE = new Set(["Inspector.enable", "Page.reload", "Page.navigate"]);
 const BUSY_SAFE = new Set(["Page.handleJavaScriptDialog"]);
 const OTHER_WORLD = "same JavaScript world";
@@ -522,7 +524,7 @@ export class Page {
       if (error instanceof CdpTimeout) {
         if (options.markBusy !== false) this.unansweredAt = monotonic();
         if (unknown) throw new OutcomeUnknown(`\`${method}\``, `Ardia didn't answer ${method} in ${formatG(timeout)}s after it was sent`);
-        throw new PageBusy(method, timeout, BUSY_WHY(BUSY_PROBE));
+        throw new PageBusy(method, timeout, method === "Page.captureScreenshot" ? NO_FRAME_WHY(this.state.tabId(this.targetId)) : BUSY_WHY(BUSY_PROBE));
       }
       if (error instanceof OutcomeUnknown && error.text.includes(`didn't answer ${method} in `)) this.unansweredAt = monotonic();
       throw error;

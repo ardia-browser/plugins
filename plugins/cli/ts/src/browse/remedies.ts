@@ -23,6 +23,7 @@ export const ERROR_CODES: Readonly<Record<string, CodeHelp>> = {
   frame_gone: { means: "the frame the session acts in went away", remedy: "ardia browse frame main" },
   keychain_refused: { means: "the macOS Keychain refused the change; the profile was kept" },
   navigation_failed: { means: "the page didn't load; the message says why" },
+  no_frame: { means: "the tab isn't drawing frames (its window is covered, minimized or on another desktop), so Ardia couldn't copy its page; bring Ardia's window on screen" },
   no_match: { means: "nothing matches the selector or name", remedy: "ardia browse snapshot -i" },
   no_session_tab: { means: "the session has no tab yet: open one or pick the user's", remedy: "ardia browse tab active" },
   no_tab: { means: "that tab isn't there", remedy: "ardia browse tab list" },
