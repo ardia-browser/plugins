@@ -257,7 +257,6 @@ function writeStreamUrl(file: string, url: string): void {
     throw osError(error, file);
   } finally {
     if (staging !== undefined && parent !== undefined) {
-      // The parent can be shared. Clean up through the held directory and remove only an empty entry.
       try {
         if (stagedFile) unlinkQuietly("url", staging);
       } catch {}
