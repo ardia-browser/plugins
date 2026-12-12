@@ -8,7 +8,12 @@ set -euo pipefail
 case "${1:-}" in ''|-h|--help) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
 out=$1
 version=$2
-case $(uname -s) in Darwin) platform=macos-arm64 ;; *) platform=linux-x64 ;; esac
+case $(uname -s)-$(uname -m) in
+  Darwin-arm64) platform=macos-arm64 ;;
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
+  *) echo "Unsupported host: $(uname -s) $(uname -m)" >&2; exit 64 ;;
+esac
 
 test "$("$out/cli/bin/ardia" --version)" = "ardia $version"
 test -f "$out/cli/bin/ardia-libc.so"

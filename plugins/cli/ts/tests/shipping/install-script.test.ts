@@ -11,7 +11,7 @@ function commandExists(name: string): boolean {
   return spawnSync("/bin/sh", ["-c", `command -v ${name}`], { stdio: "ignore", timeout: 20_000 }).status === 0;
 }
 
-const RUNS_HERE = process.platform === "linux" && process.arch === "x64" && commandExists("flock") && commandExists("sha256sum");
+const RUNS_HERE = process.platform === "linux" && ["x64", "arm64"].includes(process.arch) && commandExists("flock") && commandExists("sha256sum");
 const POSIX_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
 const FISH_LINE = "contains -- $HOME/.local/bin $PATH; or set -gx PATH $HOME/.local/bin $PATH";
 const FISH_FILE = ".config/fish/conf.d/ardia.fish";
@@ -26,7 +26,7 @@ function tarUp(tarball: string, stage: string, members: string[]): void {
 }
 
 function fakeTarball(folder: string, version: string): string {
-  const tarball = path.join(folder, `ardia-cli-${version}-linux-x64.tar.gz`);
+  const tarball = path.join(folder, `ardia-cli-${version}-linux-${process.arch}.tar.gz`);
   const stage = fs.mkdtempSync(path.join(folder, "stage-"));
   const root = path.join(stage, `ardia-cli-${version}`);
   fs.mkdirSync(path.join(root, "bin"), { recursive: true, mode: 0o755 });
@@ -70,7 +70,7 @@ class Installer {
 
   install(version: string | null, args: string[] = [], options: { urlVersion?: string; env?: Record<string, string> } = {}) {
     const urlVersion = options.urlVersion ?? version ?? "";
-    const tarball = path.join(this.dist, `ardia-cli-${urlVersion}-linux-x64.tar.gz`);
+    const tarball = path.join(this.dist, `ardia-cli-${urlVersion}-linux-${process.arch}.tar.gz`);
     if (!fs.existsSync(tarball)) fakeTarball(this.dist, urlVersion);
     const env = {
       PATH: `${this.tools}:/usr/local/bin:/usr/bin:/bin`,
@@ -102,7 +102,7 @@ class Installer {
   }
 }
 
-describe.skipIf(!RUNS_HERE)("install.sh on Linux x86_64", () => {
+describe.skipIf(!RUNS_HERE)("install.sh on Linux", () => {
   let it: Installer;
   beforeEach(() => {
     it = new Installer();
@@ -250,7 +250,7 @@ describe.skipIf(!RUNS_HERE)("install.sh on Linux x86_64", () => {
 
   test("refuses a tarball with links that point outside it", () => {
     it.loginShell("zsh");
-    const tarball = path.join(it.dist, "ardia-cli-0.0.9-linux-x64.tar.gz");
+    const tarball = path.join(it.dist, `ardia-cli-0.0.9-linux-${process.arch}.tar.gz`);
     const stage = fs.mkdtempSync(path.join(it.temp, "stage-"));
     fs.mkdirSync(path.join(stage, "ardia-cli-0.0.9", "bin"), { recursive: true });
     fs.symlinkSync("/bin/sh", path.join(stage, "ardia-cli-0.0.9", "bin", "ardia"));

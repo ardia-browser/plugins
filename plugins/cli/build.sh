@@ -30,7 +30,12 @@ build_main() {
   cp "$here/main/dist/main.js" "$dest/dist/main.js"
 }
 
-case $(uname -s) in Darwin) platform=macos-arm64 ;; *) platform=linux-x64 ;; esac
+case $(uname -s)-$(uname -m) in
+  Darwin-arm64) platform=macos-arm64 ;;
+  Linux-x86_64) platform=linux-x64 ;;
+  Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
+  *) echo "Unsupported host: $(uname -s) $(uname -m)" >&2; exit 64 ;;
+esac
 tarball="$out/ardia-cli-$version-$platform.tar.gz"
 packed="cli-plugin-$version-$platform.tar.gz"
 

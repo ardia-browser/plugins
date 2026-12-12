@@ -58,8 +58,16 @@ jobs:
 
   build:
     needs: version
-    name: Build on linux-x64
-    runs-on: ubuntu-24.04
+    name: Build on ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -76,19 +84,19 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ardia-cli-build
-          key: ardia-cli-build-linux-x64-${{ hashFiles('plugins/cli/scripts/build.sh') }}
+          key: ardia-cli-build-${{ matrix.platform }}-${{ hashFiles('plugins/cli/scripts/build.sh') }}
       - name: Build
         run: ARDIA_PLUGIN_VERSION="$VERSION" plugins/cli/build.sh "$RUNNER_TEMP/out"
       - name: Check
         run: .github/release/check-build.sh "$RUNNER_TEMP/out" "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-linux-x64
+          name: cli-${{ matrix.platform }}
           path: |
-            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-linux-x64.tar.gz
-            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-linux-x64.tar.gz.sha256
-            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-linux-x64.tar.gz
-            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-linux-x64.tar.gz.sha256
+            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz.sha256
+            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -270,7 +278,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: cli-linux-x64
+          pattern: cli-linux-*
+          merge-multiple: true
           path: ${{ runner.temp }}/assets
       - uses: actions/download-artifact@v4
         with:
@@ -280,8 +289,10 @@ jobs:
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/assets"
-          for file in "cli-plugin-$VERSION-macos-arm64.tar.gz" "ardia-cli-$VERSION-macos-arm64.tar.gz" "cli-plugin-$VERSION-linux-x64.tar.gz" "ardia-cli-$VERSION-linux-x64.tar.gz"; do
-            test -f "$assets/$file" || { echo "::error::$file is missing"; exit 1; }
+          for platform in macos-arm64 linux-x64 linux-arm64; do
+            for file in "cli-plugin-$VERSION-$platform.tar.gz" "ardia-cli-$VERSION-$platform.tar.gz"; do
+              test -f "$assets/$file" && test -f "$assets/$file.sha256" || { echo "::error::$file or its checksum is missing"; exit 1; }
+            done
           done
           cp plugins/cli/install.sh "$assets/install.sh"
           (cd "$assets" && sha256sum install.sh > install.sh.sha256 && sha256sum -c ./*.sha256)

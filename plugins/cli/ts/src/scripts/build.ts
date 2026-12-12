@@ -13,7 +13,7 @@ import { splitlines, trimSpace } from "../util/space.ts";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".css"];
 const CHROME_TARGET = "chrome130";
-const ESBUILD_PACKAGE = process.platform === "linux" ? "linux-x64" : "darwin-arm64";
+const ESBUILD_PACKAGE = process.platform === "linux" ? `linux-${process.arch}` : "darwin-arm64";
 const STOP_POLL_MS = 50;
 const ESBUILD_TIMEOUT_MS = 60_000;
 
