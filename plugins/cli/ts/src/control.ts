@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
+import { browserRunning } from "./browser-process.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -7,7 +8,7 @@ import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, str
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { routedCaller } from "./routed.ts";
-import { firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
+import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 import { Unsupported } from "./util/exceptions.ts";
@@ -97,6 +98,26 @@ export function socketFile(dataDir: string | undefined): string {
   return socketFiles(dataDir)[0];
 }
 
+export function missingControl(name: string, running = browserRunning()): string {
+  if (!running) return NOT_REACHABLE;
+  const missing = name === SOCKET_FILE ? "no control socket was found" : `${name} is missing`;
+  return `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
+}
+
+function socketMissing(path: string): ControlFailure {
+  const folder = path.slice(0, path.lastIndexOf("/")) || "/";
+  let detail = missingSocketDetail(path);
+  try {
+    const info = lstatSync(controlFilePath(folder, LINUX, true));
+    if (!info.isFile()) detail += ", ArdiaControl.json isn't a regular file";
+    else if (info.uid !== uid()) detail += ", ArdiaControl.json belongs to another user";
+    else if ((info.mode & 0o7777) !== 0o600) detail += ", ArdiaControl.json must be mode 0600";
+  } catch (error) {
+    if (errnoOf(error) === EACCES) detail += ", permission denied checking ArdiaControl.json";
+  }
+  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE)} (${detail})`, sent: false });
+}
+
 export function missingSocketDetail(path: string): string {
   const at = path.lastIndexOf("/");
   const folder = at <= 0 ? "/" : path.slice(0, at);
@@ -138,7 +159,7 @@ export function checkSocket(path: string): void {
     info = lstatSync(path);
   } catch (error) {
     const errno = errnoOf(error);
-    if (errno === ENOENT || errno === ENOTDIR) throw unreachable(missingSocketDetail(path));
+    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path);
     throw unreachable(socketRefusal(path, errno));
   }
   if (!info.isSocket()) throw unreachable(`${name} isn't a socket`);
@@ -163,7 +184,7 @@ function connectSocket(path: string, timeout: number): Promise<Socket> {
       const errno = errnoOf(error);
       socket.destroy();
       if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
-      else reject(unreachable(errno === ENOENT ? missingSocketDetail(path) : socketRefusal(path, errno)));
+      else reject(errno === ENOENT ? socketMissing(path) : unreachable(socketRefusal(path, errno)));
     });
   });
 }

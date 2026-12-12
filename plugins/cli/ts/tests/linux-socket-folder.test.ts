@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
-import { announcePath } from "../src/browse/daemon/announce.ts";
+import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
@@ -483,7 +483,7 @@ linuxTest("naming the old ~/.config/ardia folder itself to browse with --data-di
     await withEnv({ HOME: root, ARDIA_DATA_DIR: old }, async () => {
       assert.equal((await resolve({}, null)).control, besideSocket);
       releaseControlGrants();
-      assert.equal((await fromControl(path.join(old, "ArdiaControl.json"), null, undefined, eperm, true)).control, besideSocket);
+      assert.equal((await fromControl(path.join(old, "ArdiaControl.json"), null, undefined, eperm, old)).control, besideSocket);
     });
     assert.equal(app.connections, 0);
     await withEnv({ HOME: root }, async () => {
@@ -621,4 +621,49 @@ linuxTest("browse runs a separate daemon for --data-dir or ARDIA_DATA_DIR naming
     const scratchRoot = path.join(root, "scratch");
     assert.equal(endpointKey({ ...plain, dataDir: scratchRoot }, scratchRoot, {}), `token:${scratchRoot}`);
   });
+});
+
+test("Linux pairs the GPUI control file, Chromium profiles and socket without escaping a named root", async () => {
+  const { chromiumDir } = await import("../src/control-file.ts");
+  const root = home();
+  const old = path.join(root, "config", "ardia");
+  const current = path.join(root, "data", "ardia-gpui");
+  const named = path.join(root, "chosen");
+  await withEnv({ HOME: root, XDG_CONFIG_HOME: path.join(root, "config"), XDG_DATA_HOME: path.join(root, "data") }, () => {
+    const legacy = path.join(old, "ArdiaControl.json");
+    const fresh = path.join(current, "Chromium", "ArdiaControl.json");
+    writeControl(legacy, process.pid);
+    assert.equal(controlFilePath(old, true), legacy);
+    assert.equal(chromiumDir(old, true), old);
+    writeControl(fresh, process.pid);
+    assert.equal(controlFilePath(old, true), fresh);
+    assert.equal(chromiumDir(old, true), path.dirname(fresh));
+    assert.equal(announcePath(fresh, true), path.join(current, "ArdiaControl.sock"));
+    assert.equal(controlFilePath(old, true, true), legacy);
+    writeControl(path.join(named, "Chromium", "ArdiaControl.json"), process.pid);
+    assert.equal(chromiumDir(named, true), path.join(named, "Chromium"));
+    assert.equal(announcePath(controlFilePath(named, true), true), path.join(named, "ArdiaControl.sock"));
+    const explicit = path.join(named, "Chromium");
+    assert.deepEqual(announcePaths(controlFilePath(explicit, true, true), true, explicit), [path.join(explicit, "ArdiaControl.sock")]);
+  });
+});
+
+linuxTest("a fresh GPUI profile resolves the same instance through browse and its socket", async () => {
+  const root = home();
+  const current = path.join(root, ".local", "share", "ardia-gpui");
+  const server = granting(await serve(current, "gpui"));
+  const file = path.join(current, "Chromium", "ArdiaControl.json");
+  try {
+    writeControl(file, process.pid);
+    await withEnv({ HOME: root }, async () => {
+      const { resolveInstance } = await import("../src/browse/endpoint.ts");
+      const endpoint = await resolve({});
+      assert.equal(endpoint.source, file);
+      assert.equal(endpoint.control, path.join(current, "ArdiaControl.sock"));
+      assert.equal(await resolveInstance({}), endpoint.instance);
+    });
+  } finally {
+    releaseControlGrants();
+    await server.stop();
+  }
 });

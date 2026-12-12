@@ -3,7 +3,8 @@ import { chmodSync, closeSync, writeSync, copyFileSync, constants as fsConstants
 import { openAt } from "./libc.ts";
 import { constants, tmpdir } from "node:os";
 import { now } from "./clock.ts";
-import { chromiumDir, EndpointError, requireControl } from "./control-file.ts";
+import { dirname } from "node:path";
+import { EndpointError, requireControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
@@ -43,14 +44,13 @@ function outOfTime(deadline: number, what: string): void {
   if (monotonic() > deadline) throw new OutOfTime(`${what} ran out of time`);
 }
 
-function checkedRoot(root: string): string {
+function checkedRoot(root: string, named: boolean): string {
   try {
-    requireControl(root);
+    return dirname(requireControl(root, named).file);
   } catch (error) {
     if (error instanceof EndpointError) throw new NotRunning(error.message);
     throw error;
   }
-  return root;
 }
 
 function directoryFlag(): number {
@@ -134,12 +134,12 @@ function appProfileFolder(root: string, deadline: number): string {
   return regularProfileFolder(lastUsed) ? lastUsed : "Default";
 }
 
-function readSession(root: string, deadline: number): JsonObject {
-  if (LINUX) {
+function readSession(root: string, chromium: string, deadline: number): JsonObject {
+  if (LINUX && chromium === root) {
     const session = readJson(root, [appProfileFolder(root, deadline), ...LINUX_SESSION], deadline, MAX_LINUX_SESSION_BYTES);
     return dict(session) ?? new Map();
   }
-  const session = dict(readJson(root, ["session.json"], deadline, MAX_SESSION_BYTES));
+  const session = dict(readJson(dirname(chromium), ["session.json"], deadline, MAX_SESSION_BYTES));
   if (session === undefined) return new Map();
   const version = session.get("version");
   return typeof version === "bigint" && version >= 2n ? session : new Map();
@@ -243,10 +243,10 @@ function orderedWindows(session: JsonObject): JsonObject[] {
   return windows.map((window) => ({ window, rank: rank(window) })).sort((a, b) => a.rank - b.rank).map(({ window }) => window);
 }
 
-export function pinned(root: string): Row[] {
+export function pinned(root: string, named = false): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  checkedRoot(root);
-  const session = readSession(root, deadline);
+  const chromium = checkedRoot(root, named);
+  const session = readSession(root, chromium, deadline);
   const names = profileNames(session);
   const savedOrder = strings(session.get("profileOrder"));
   const order = [...savedOrder.filter((pid) => names.has(pid)), ...[...names.keys()].filter((pid) => !savedOrder.includes(pid))];
@@ -314,8 +314,7 @@ export function pinned(root: string): Row[] {
     .map(({ row }) => row[1]);
 }
 
-function profileDirs(root: string, session: JsonObject): [Value, string][] {
-  const chromium = chromiumDir(root);
+function profileDirs(chromium: string, session: JsonObject): [Value, string][] {
   const names = profileNames(session);
   const profiles = dict(session.get("profiles"));
   const byDir = new Map<string, Value>();
@@ -582,11 +581,11 @@ function hostOf(url: string): string {
 
 export type HistoryOptions = { days: number; limit: number | undefined; profile: string | undefined; domains: boolean };
 
-export function history(root: string, options: HistoryOptions): Row[] {
+export function history(root: string, options: HistoryOptions, named = false): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  checkedRoot(root);
-  const session = readSession(root, deadline);
-  const profiles = pickProfiles(profileDirs(root, session), options.profile);
+  const chromium = checkedRoot(root, named);
+  const session = readSession(root, chromium, deadline);
+  const profiles = pickProfiles(profileDirs(chromium, session), options.profile);
   const cutoff = BigInt(Math.trunc((now() - options.days * 86400 + WEBKIT_EPOCH_OFFSET) * 1_000_000));
   const rows: Row[] = [];
   cleanStaleSnapshots();
