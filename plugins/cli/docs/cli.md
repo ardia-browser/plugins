@@ -3147,6 +3147,12 @@ tag, the `remedy:` lines, a `--json` failure's `remedy` key and the `remedy_show
 `skill-docs` reads the shipped skill's current `SKILL.md` and `references/troubleshooting.md` as their captured
 text (`ts/tests/parity/fixtures/frozen`), drops `references/commands.md` and the marker's `hash`, and moves
 `output_chars` by the difference; `help-text` does the same for the browse overview and changed help entries.
+The `linux-gpui` rule covers `pinned`, `history` and `scripts uninstall` cases with a nested
+`Chromium/ArdiaControl.json` and no flat control file. When the captured Linux CLI missed that file and
+reported Ardia offline, the runner checks the complete outcome recorded for the nested profile on macOS,
+retaining the Linux wording for control errors. Status, streams, file changes, usage and telemetry still
+have to match. Flat profiles keep their original Linux expectations.
+
 Each rule is scoped to what it names: a `remedy` key only on a parsed top-level failure envelope or a failed `batch`
 row (`success: false` or `ok: false`), never inside `data` or a successful object (`ts/tests/remedy-strip.ts`, shared
 with the m3 corpus normalizer), and the skill paths only inside an `ardia` skill folder an install target

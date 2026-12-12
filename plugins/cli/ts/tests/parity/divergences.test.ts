@@ -45,3 +45,25 @@ test("a remedy inside a successful payload or a successful batch row is never dr
   const okRow = '[{"command":["read"],"success":true,"result":null,"error":null,"remedy":"ardia keep"},{"command":["click"],"success":false,"result":null,"error":"e","code":"stale_ref","remedy":"ardia browse snapshot -i"}]';
   expect(withoutRemedies(okRow)).toBe('[{"command":["read"],"success":true,"result":null,"error":null,"remedy":"ardia keep"},{"command":["click"],"success":false,"result":null,"error":"e","code":"stale_ref"}]');
 });
+
+test("Linux GPUI fixtures check the full nested profile outcome and keep Linux control diagnostics", async () => {
+  const { loadCases } = await import("./cases.ts");
+  const { expectedFor, decodeExpected, compare } = await import("./compare.ts");
+  const cases = loadCases();
+  const profile = cases.find((row) => row.id === "pinned--live-json")!;
+  const expected = decodeExpected(expectedFor(profile, "linux")!);
+  expect(expected.status).toBe(0);
+  expect(compare(expected, decodeExpected(profile.expected!), false)).toEqual([]);
+  expect(compare(decodeExpected(profile.expectedLinux!), expected, false).map(([field]) => field)).toContain("status");
+  const bad = cases.find((row) => row.id === "scripts--uninstall-control-mode")!;
+  const { stderr } = decodeExpected(expectedFor(bad, "linux")!);
+  expect("bytes" in stderr && stderr.bytes.toString()).toBe('ardia: Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings. (ArdiaControl.json must be mode 0600)\n');
+  for (const id of ["history--live-json", "scripts--uninstall-by-id", "scripts--uninstall-scripts-link"]) {
+    const row = cases.find((item) => item.id === id)!;
+    expect(compare(decodeExpected(expectedFor(row, "linux")!), decodeExpected(row.expected!), false)).toEqual([]);
+  }
+  expect(expectedFor({ ...profile, files: [] }, "linux")).toBe(profile.expectedLinux);
+  expect(expectedFor({ ...profile, files: [...profile.files, ["data/ArdiaControl.json", null]] }, "linux")).toBe(profile.expectedLinux);
+  expect(expectedFor({ ...profile, command: "windows" }, "linux")).toBe(profile.expectedLinux);
+  expect(expectedFor(profile, "darwin")).toBe(profile.expected);
+});
