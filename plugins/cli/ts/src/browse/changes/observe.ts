@@ -26,7 +26,7 @@ import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
 import { pageSite } from "../../notes.ts";
 import { background, knownCollector, playerMedia } from "./background.ts";
-import { keepStill, markPage, stillView } from "./still.ts";
+import { keepStill, markPage, ReadAhead, readPage, stillView } from "./still.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
@@ -53,6 +53,7 @@ export const REACTION_LIMIT = 1.5;
 export const REACTION_CALL_TIMEOUT = 1.0;
 export const FIRST_QUIET = 0.05;
 export const QUIET = 0.12;
+export const AHEAD_AFTER = 0.015;
 export const POLL = 0.025;
 export const STOP_TIMEOUT = 2.0;
 export const STALE_REQUEST = 1.5;
@@ -326,7 +327,7 @@ export class NetworkWatch {
     }
   }
 
-  async settle(pageBusy: (() => Promise<boolean>) | null = null, fast = false): Promise<boolean> {
+  async settle(pageBusy: (() => Promise<boolean>) | null = null, fast = false, ahead: ReadAhead | null = null): Promise<boolean> {
     const started = monotonic();
     const deadline = started + this.limit;
     const firstQuiet = fast ? 0.025 : FIRST_QUIET;
@@ -349,7 +350,11 @@ export class NetworkWatch {
       }
       if (now >= deadline) return false;
       const left = deadline - now;
-      const waitFor = busy ? Math.min(step, left) : since < quiet ? Math.min(Math.max(quiet - since, 0.002), left) : Math.min(step, left);
+      let waitFor = busy ? Math.min(step, left) : since < quiet ? Math.min(Math.max(quiet - since, 0.002), left) : Math.min(step, left);
+      if (ahead !== null && !busy) {
+        if (since >= AHEAD_AFTER) ahead.begin();
+        else waitFor = Math.min(waitFor, Math.max(AHEAD_AFTER - since, 0.002));
+      }
       await this.waitOrWake(waitFor);
     }
   }
@@ -987,9 +992,10 @@ async function finish(
 ): Promise<Report> {
   const state = ctx.state;
   let settledNow: boolean;
+  const ahead = new ReadAhead(state, page);
   try {
     const settling = clock();
-    settledNow = await watch.settle(() => navigationBusy(page, navigations));
+    settledNow = await watch.settle(() => navigationBusy(page, navigations), false, ahead);
     if (afterSettle !== undefined && (await afterSettle())) {
       settledNow = await watch.settle(() => navigationBusy(page, navigations));
     }
@@ -1002,8 +1008,9 @@ async function finish(
   let after: View;
   try {
     await state.reattach(page);
-    const marks = await markPage(page);
-    nodes = await collect(state, page);
+    const read = (await ahead.take()) ?? (await readPage(state, page));
+    const { marks } = read;
+    nodes = read.nodes;
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
     keepStill(state, page, nodes, after, marks);

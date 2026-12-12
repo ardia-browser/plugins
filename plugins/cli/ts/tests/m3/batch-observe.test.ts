@@ -29,6 +29,7 @@ class FormBrowser {
   readonly counts = { mousedown: 0, mouseup: 0, click: 0, mousemove: 0, keydown: 0, keyup: 0, wheel: 0, beforeinput: 0, input: 0 };
   focused: number | null = null;
   still: string | null = "one 0";
+  movesOnRead = false;
 
   async send(method: string, params: Record<string, unknown> | null = null): Promise<Record<string, unknown>> {
     this.sent.push(method);
@@ -57,7 +58,15 @@ class FormBrowser {
       if (params?.["type"] === "mousePressed") this.counts.mousedown += 1;
       if (params?.["type"] === "mouseReleased") this.counts.mouseup += 1;
     }
-    if (method === "Accessibility.getFullAXTree") return { nodes: this.tree() };
+    if (method === "Accessibility.getFullAXTree") {
+      const nodes = this.tree();
+      if (this.movesOnRead) {
+        this.movesOnRead = false;
+        this.values.set(11, "Late");
+        this.still = "one 9";
+      }
+      return { nodes };
+    }
     return {};
   }
 
@@ -189,6 +198,17 @@ describe("separate commands on a page that stood still between them", () => {
   test("a page that moved, or can't say whether it did, is read again", async () => {
     expect(await reads((_, browser) => void (browser.still = "one 1"))).toBe(2);
     expect(await reads((_, browser) => void (browser.still = null))).toBe(2);
+  });
+
+  test("a page that moves while it is read during the settle is read again, and its change is reported", async () => {
+    const { state, browser } = setup();
+    await begin({ argv: ["click"] }, () => state.page("T"));
+    await click(state);
+    const first = browser.count("Accessibility.getFullAXTree");
+    browser.movesOnRead = true;
+    const result = await click(state);
+    expect(browser.count("Accessibility.getFullAXTree") - first).toBe(2);
+    expect(JSON.stringify(result)).toContain("Late");
   });
 
   test("a field marked secret in between never reaches a report through the kept view", async () => {

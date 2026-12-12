@@ -1,8 +1,9 @@
-() => {
+async (flush) => {
   const WATCHED = { subtree: true, childList: true, attributes: true, characterData: true };
   const EVENTS = ["input", "change", "toggle", "focusin", "focusout", "resize", "transitionend", "animationend", "play", "pause", "volumechange", "timeupdate"];
   const FIELDS = 500;
   const IDLE_MS = 300000;
+  const FLUSH_MS = 60;
   let still = globalThis.ardiaBrowseStill;
   if (!still) {
     still = { id: Math.random().toString(36).slice(2), moves: 0, scanned: -1, roots: new WeakSet(), timer: 0 };
@@ -15,6 +16,13 @@
       if (globalThis.ardiaBrowseStill === still) globalThis.ardiaBrowseStill = undefined;
     };
     globalThis.ardiaBrowseStill = still;
+  }
+  if (flush) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, FLUSH_MS);
+      if (globalThis.scheduler?.postTask) scheduler.postTask(resolve, { priority: "background" });
+      else setTimeout(resolve, 0);
+    });
   }
   clearTimeout(still.timer);
   still.timer = setTimeout(still.stop, IDLE_MS);

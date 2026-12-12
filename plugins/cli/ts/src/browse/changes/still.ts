@@ -1,7 +1,7 @@
 import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
 import { CHANGES_STILL } from "../js/index.ts";
-import { collectedIdentity } from "../snapshot/collect.ts";
+import { collect, collectedIdentity } from "../snapshot/collect.ts";
 import type { Node } from "../snapshot/tree.ts";
 import type { Page } from "../state/page.ts";
 import { secretVersion } from "../state/secrets.ts";
@@ -18,13 +18,13 @@ type Still = { view: View; frame: string; marks: Marks; secrets: number };
 
 const STILLS = new WeakMap<Page, Still>();
 
-async function marksOf(page: Page, frames: readonly string[]): Promise<Marks | null> {
+async function marksOf(page: Page, frames: readonly string[], flush = false): Promise<Marks | null> {
   const marks: Marks = new Map();
   const asked = Promise.all(
     frames.map(async (frame) => {
       const loader = page.loader(frame);
       const session = page.sessionFor(frame);
-      const token = await page.call(CHANGES_STILL, [], { frame, read: true, timeout: PROBE_TIMEOUT });
+      const token = await page.call(CHANGES_STILL, [flush], { frame, read: true, timeout: PROBE_TIMEOUT });
       if (typeof token === "string") marks.set(frame, { loader, session, token });
     }),
   );
@@ -68,4 +68,55 @@ export async function stillView(state: State, page: Page): Promise<View | null> 
   const now = await marksOf(page, [...still.marks.keys()]);
   if (now === null || !current()) return null;
   return [...still.marks].every(([frame, mark]) => now.get(frame)?.token === mark.token) ? still.view : null;
+}
+
+export type Read = { nodes: Node[]; marks: Marks | null };
+
+export async function readPage(state: State, page: Page): Promise<Read> {
+  const marks = await markPage(page);
+  return { nodes: await collect(state, page), marks };
+}
+
+const WASTED = new WeakSet<Page>();
+
+export class ReadAhead {
+  private early: Promise<Read | null> | null = null;
+  private readonly allowed: boolean;
+
+  constructor(
+    private readonly state: State,
+    private readonly page: Page,
+  ) {
+    this.allowed = !WASTED.delete(page);
+  }
+
+  begin(): void {
+    if (this.allowed) this.early ??= this.read().catch(() => null);
+  }
+
+  private async read(): Promise<Read | null> {
+    const marks = await markPage(this.page);
+    if (marks === null || marks.size !== this.page.frames.size) return null;
+    return { nodes: await collect(this.state, this.page), marks };
+  }
+
+  async take(): Promise<Read | null> {
+    if (this.early === null) return null;
+    const read = await this.unmoved(await this.early);
+    if (read === null) WASTED.add(this.page);
+    return read;
+  }
+
+  private async unmoved(read: Read | null): Promise<Read | null> {
+    if (!read?.marks) return null;
+    const identity = collectedIdentity.get(read.nodes);
+    if (identity === undefined) return null;
+    const now = await marksOf(this.page, [...identity.keys()], true);
+    const same = [...identity].every(([frame, { loader, session }]) => {
+      const mark = read.marks?.get(frame);
+      const later = now?.get(frame);
+      return mark !== undefined && later?.token === mark.token && [mark, later].every((at) => at.loader === loader && at.session === session);
+    });
+    return same ? read : null;
+  }
 }

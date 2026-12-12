@@ -3653,6 +3653,11 @@ by `ts/tests/m3/read*.test.ts` or the `d4/*` recordings:
   marked secrets changed, with more than 12 frames, or when a frame doesn't answer within 0.5 s. The view after the
   action is always read fresh. A change the page makes by itself where the frame can't see it (a closed shadow root, a
   rule added through `CSSStyleSheet`) is listed with the next action's, as it is between two lines of a `batch`.
+- The view after an action is read while the settle still waits for its quiet window, from 15 ms after the last request
+  event, and used if the same check says nothing moved by the time the settle ends and the page's queued tasks have run.
+  Otherwise it is read again, and the next action on that tab doesn't read early.
+- `open <url>#<fragment>` on the page already at `<url>` waits up to 3 s for a client-side route to show, unless the
+  fragment names an element (`:target`) or is `#top`.
 - A snapshot records each frame's document (its loader) when it reads that frame's tree, and checks it again before it
   names clickable elements, before it reads field values and before it hands out refs. If a document changed in
   between, the snapshot fails with `document_changed` (`snapshot_document_changed`) instead of mixing two documents' refs.
