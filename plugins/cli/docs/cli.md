@@ -424,7 +424,7 @@ match from 0 (`-1` the last): `main >> text=Save`, `[role=option] >> nth=3`.
 `[role=main]` also matches `<main>`, and so on for the other implicit roles (`nav`, `dialog`, `tr`, `a[href]`, `h1`–`h6`,
 `select`, text inputs, `input[type=search]` as `searchbox`, `option`, `progress`, …); a bare role word such as `grid`
 that matches no element is tried as that role. A selector that matches several elements takes the first visible one.
-`find` waits up to 1.5 s for its element to appear. `find label`, `text`, `placeholder`, `alt` and `title` take an exact
+`find` waits up to 1.5 s for its element to appear, and bare `find` (no action) defaults to `click` (triggering side effects); pass `text`, `hover`, or `is <state>` (or use `snapshot -i` / `snapshot find <query>`) to inspect a control without clicking. `find label`, `text`, `placeholder`, `alt` and `title` take an exact
 match first (case and spacing aside, a trailing `*` or `:` too), then a whole-word one, then any substring.
 
 ### Input

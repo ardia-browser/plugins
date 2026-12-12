@@ -50,7 +50,7 @@ line succeeded. On `stale_ref`, take a new snapshot (or use the ref the error na
 - A field that ignores `fill`: `focus @e1`, then `keyboard inserttext "text"` (or `keyboard type` for keystrokes).
 - A typeahead or chip input: `select`, not `fill`; it types each value and clicks the match
   (`select @e5 "Priya Raman" alex@example.com`). When it lists two or no suggestions, pick an exact one.
-- `find role` with several matches clicks nothing and lists them with refs; use the ref you mean.
+- Bare `find` (no action) defaults to `click` and triggers side effects when one element matches; pass `text`, `hover`, or `is <state>` (or use `snapshot -i` / `snapshot find <query>`) to inspect without clicking. `find role` with several matches clicks nothing and lists them with refs; use the ref you mean.
 - When `select` says no list is linked to the field, click the option: `find role option click --name "…"`.
 - Selectors take CSS, `@e3`, `text=Save`, `role=button[name="Save"]` and `li:has-text("Ana")`; `[role=main]` also
   matches `<main>`.
