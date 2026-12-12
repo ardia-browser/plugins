@@ -1101,12 +1101,20 @@ export class State extends Refs implements temptabs.TempTabState {
 
   async takeActive(): Promise<string> {
     let targetId = await this.activeTarget();
+    const authoritative = targetId !== UNKNOWN;
     if (targetId === UNKNOWN) {
       await this.refreshTargets();
       targetId = (await appActiveTarget(this)) ?? (await this.shownTarget());
     }
     if (!targetId) throw new BrowseError(NO_PAGE, null, "no_tab");
     await this.refreshTargets();
+    if (!this.targetInfos.has(targetId) && authoritative) {
+      const replacement = await this.activeTarget();
+      if (replacement && replacement !== UNKNOWN && replacement !== targetId) {
+        targetId = replacement;
+        if (!this.targetInfos.has(targetId)) await this.refreshTargets();
+      }
+    }
     if (!this.targetInfos.has(targetId)) throw new BrowseError(NO_PAGE, null, "no_tab");
     this.current = targetId;
     this.attached = targetId;
@@ -1328,7 +1336,7 @@ export class State extends Refs implements temptabs.TempTabState {
     if (this.targetInfos.has(ref)) return ref;
     const prefixed = targetByPrefix(this.targetInfos.keys(), ref);
     if (prefixed !== null) return prefixed;
-    if (/^[0-9]+$/u.test(ref)) throw new BrowseError(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`);
+    if (/^[0-9]+$/u.test(ref)) throw new BrowseError(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`, null, "tab_not_found");
     if (APP_TAB.test(ref)) {
       const found = await appTabTarget(this, ref);
       if (found.target) {

@@ -402,3 +402,39 @@ describe("test_browse_borrowed, ported", () => {
     expect(page.targetId).toBe("USER");
   });
 });
+
+test("tab active refreshes an obsolete active ID once before borrowing a replacement", async () => {
+  const state = stateWith(new FakeBrowser());
+  const answers = ["REPLACED", "TARGET"];
+  state.activeTarget = async () => answers.shift() ?? null;
+  await dispatch(ctxOf(state, "tab"), "tab", ["active"]);
+  expect(state.current).toBe("TARGET");
+  expect(state.attached).toBe("TARGET");
+  expect(state.opened.size).toBe(0);
+  expect(answers).toHaveLength(0);
+});
+
+test("here never guesses a target after a missing or stale active answer", async () => {
+  for (const first of [null, "REPLACED"]) {
+    const state = stateWith(new FakeBrowser());
+    let calls = 0;
+    state.activeTarget = async () => {
+      calls += 1;
+      return first;
+    };
+    const error = await failure(dispatch(ctxOf(state, "here"), "here", []));
+    expect(error.code).toBe("no_tab");
+    expect(calls).toBe(first === null ? 1 : 2);
+    expect(state.current).toBeNull();
+  }
+});
+
+test("tab errors distinguish invalid IDs, no selection and closing a borrowed page", async () => {
+  const state = stateWith(new FakeBrowser());
+  const run = (args: string[]) => failure(dispatch(ctxOf(state, "tab"), "tab", args));
+  const invalid = await run(["42"]);
+  const absent = await run(["close"]);
+  state.current = "TARGET";
+  const borrowed = await run(["close"]);
+  expect([invalid.code, absent.code, borrowed.code]).toEqual(["tab_not_found", "no_session_tab", "borrowed_tab"]);
+});

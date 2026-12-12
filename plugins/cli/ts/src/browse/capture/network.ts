@@ -237,9 +237,11 @@ async function networkRequest(ctx: Ctx, argv: string[]): Promise<Result> {
     if (id.startsWith("diag-")) {
       throw new BrowseError(
         `Request ${id} came from Ardia's always-on diagnostics log, which keeps no headers or bodies; run \`ardia browse network requests --reload\` to capture full request details`,
+        null,
+        "no_data",
       );
     }
-    throw new BrowseError(`No captured request ${id}; run \`ardia browse network requests\` first`);
+    throw new BrowseError(`No captured request ${id}; run \`ardia browse network requests\` first`, null, "no_data");
   }
   await waitForFinished(entry);
   const detail = requestRow(entry);
@@ -345,7 +347,7 @@ async function networkHar(ctx: Ctx, argv: string[]): Promise<Result> {
   const har = capture.har;
   capture.har = null;
   ctx.state.leases.delete("har");
-  if (har === null) throw new BrowseError("No HAR recording is running; start one with `ardia browse network har start`");
+  if (har === null) throw new BrowseError("No HAR recording is running; start one with `ardia browse network har start`", null, "no_data");
   releaseClaim(ctx, har.target, "har");
   const entries: Value[] = [];
   const total = { used: 0 };
