@@ -12,7 +12,7 @@ export type Example = { file: string; line: number; text: string; batch: boolean
 export type Problem = { example: Example; problem: string };
 
 const HELP_WORDS = ["--help", "--help-all", "-h", "help", "--version", "-V"];
-const ALWAYS_FLAGS = ["--help", "-h"];
+const ALWAYS_FLAGS = ["--help", "-h", "--help-all"];
 const STOP_WORDS = new Set(["|", "||", "&&", ";", ">", ">>", "2>", "2>&1", "<", "&"]);
 const HEREDOC = /<<-?\s*['"]?([A-Za-z_]+)['"]?/u;
 const SHARED_VALUE = ["--port", "--ws", "--data-dir", "--timeout"];

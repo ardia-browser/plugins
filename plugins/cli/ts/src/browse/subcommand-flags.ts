@@ -20,7 +20,7 @@ export const SUBCOMMAND_FLAGS: Readonly<Record<string, Readonly<Record<string, r
   },
 };
 
-const ALWAYS = ["--help", "-h"];
+const ALWAYS = ["--help", "-h", "--help-all"];
 
 export function subcommandFlagProblem(command: string, subcommand: string | undefined, words: readonly string[]): string | undefined {
   const table = own(SUBCOMMAND_FLAGS, command);

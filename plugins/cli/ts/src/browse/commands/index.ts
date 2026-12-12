@@ -129,7 +129,7 @@ export function unknownCommand(name: string): Usage {
   return new Usage(`Unknown command: ${name}. Did you mean \`ardia browse ${guess}\`? Run \`ardia browse --help\` for the rest`, null, "unknown_command");
 }
 
-const HELP_WORDS = new Set(["--help", "-h"]);
+const HELP_WORDS = new Set(["--help", "-h", "--help-all"]);
 export const TAKES_SUBCOMMAND: ReadonlySet<string> = new Set([
   "network", "tab", "window", "storage", "cookies", "state", "set", "dialog", "diff", "record", "stream", "trace", "profiler", "react", "plugin",
   "session", "notes", "flow", "auth", "perf", "logpoint", "keyboard", "mouse", "get", "is", "snapshot", "clipboard", "cdp",
@@ -137,10 +137,18 @@ export const TAKES_SUBCOMMAND: ReadonlySet<string> = new Set([
 
 export function asksHelp(name: string, argv: readonly string[]): boolean {
   if (argv.length > 0 && HELP_WORDS.has(argv[0] as string)) return true;
+  if (name === "script" && argv.length > 1 && (argv[0] === "--repl" || argv[0] === "--persist") && HELP_WORDS.has(argv[1] as string)) return true;
   return TAKES_SUBCOMMAND.has(name) && argv.length > 1 && HELP_WORDS.has(argv[1] as string) && !(argv[0] as string).startsWith("-");
 }
 
 export async function dispatch(ctx: Ctx, name: string, argv: string[]): Promise<Result> {
+  if (name === "--help-all" || name === "--help" || name === "-h" || name === "help") {
+    flag("help_in_daemon", true);
+    const all = name === "--help-all" || argv[0] === "--all" || argv[0] === "--help-all";
+    const topic = all || argv[0] === "--help" || argv[0] === "-h" ? undefined : argv[0];
+    const text = commandHelp(topic, all);
+    return new Result({ help: text }, text);
+  }
   if ((Object.hasOwn(OWNERS, name) || Object.hasOwn(SKIPPED, name)) && asksHelp(name, argv)) {
     flag("help_in_daemon", true);
     return new Result({ help: commandHelp(name) }, commandHelp(name));

@@ -129,7 +129,7 @@ export function hasHelpFlag(rest: readonly string[]): boolean {
       i += 1;
       continue;
     }
-    if (token === "--help" || token === "-h") return true;
+    if (token === "--help" || token === "-h" || token === "--help-all") return true;
   }
   return false;
 }

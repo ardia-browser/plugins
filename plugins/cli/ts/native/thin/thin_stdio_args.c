@@ -354,7 +354,7 @@ bool stdio_prepare_script_stdin(
       continue;
     }
     if (!after_dash) {
-      if (stdio_str_eq(a, i, "--help") || stdio_str_eq(a, i, "-h")) {
+      if (stdio_str_eq(a, i, "--help") || stdio_str_eq(a, i, "-h") || stdio_str_eq(a, i, "--help-all")) {
         is_help = true;
         continue;
       }
