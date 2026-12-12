@@ -3645,6 +3645,14 @@ by `ts/tests/m3/read*.test.ts` or the `d4/*` recordings:
   action's two views described every clickable element again (77 calls for one Wikipedia article).
 - A change report reuses the frame tree it read in the last 0.75 s unless a frame navigated, detached or attached since
   (`Page.getFrameTree` used to run four to ten times per action); a world it creates checks the tree again.
+- An action reuses the view the last action's change report ended with as its view before, when nothing on the page has
+  changed since, instead of reading the whole page again (about 190 ms on a long MDN page). Each frame's isolated world
+  holds a `MutationObserver` over its document and open shadow roots, listens for field, focus, toggle, resize, animation
+  and media events, and hashes the first 500 fields' values (`browse/changes/still.ts`); it stops itself after five
+  minutes unused. The page is read again when any of that moved, when a frame, its document, the URL or the session's
+  marked secrets changed, with more than 12 frames, or when a frame doesn't answer within 0.5 s. The view after the
+  action is always read fresh. A change the page makes by itself where the frame can't see it (a closed shadow root, a
+  rule added through `CSSStyleSheet`) is listed with the next action's, as it is between two lines of a `batch`.
 - A snapshot records each frame's document (its loader) when it reads that frame's tree, and checks it again before it
   names clickable elements, before it reads field values and before it hands out refs. If a document changed in
   between, the snapshot fails with `document_changed` (`snapshot_document_changed`) instead of mixing two documents' refs.

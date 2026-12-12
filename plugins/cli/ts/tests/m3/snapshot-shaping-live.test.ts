@@ -41,6 +41,8 @@ const DIVHOST = `<!doctype html><meta charset="utf-8"><title>Div host</title><h1
 const NESTED = `<!doctype html><meta charset="utf-8"><title>Nested</title><h1>Nested</h1><div id="host"></div>
 <script>const outer = document.getElementById("host").attachShadow({ mode: "closed" }); outer.innerHTML = '<p>Outer shown</p><section></section>'; outer.querySelector("section").style.height = "90px";
 outer.querySelector("section").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Nested ghost</span><p>Nested shown</p><div style="cursor:pointer" onclick="1">Nested clicker</div>';</script>`;
+const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</h1><button id="noop">Noop</button><button id="late" onclick="this.textContent='Late pressed'">Late</button><button id="plain">Plain</button><input aria-label="Field"><div id="host"></div>
+<iframe srcdoc="<button>Framed</button>"></iframe><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<button>Shadowed</button>";</script>`;
 const TICKER = `<!doctype html><meta charset="utf-8"><title>Ticker</title><h1>Ticker</h1><p id="tick">0</p>
 <script>let ticks = 0; setInterval(() => { document.getElementById("tick").textContent = String(++ticks); }, 5);</script>`;
 const ALERT = `<!doctype html><meta charset="utf-8"><title>Alert</title><h1>Account</h1>${Array.from({ length: 40 }, (_, index) => `<button>Action ${index}</button>`).join("")}<button id="open" onclick="document.body.insertAdjacentHTML('beforeend', '<div role=alertdialog aria-label=Session style=&quot;position:fixed;left:10px;top:10px;width:200px;height:60px&quot;>Your session expired</div>'); document.querySelectorAll('button').forEach((el, index) => { if (index < 40) el.textContent = 'Renamed ' + index; })">Expire</button>`;
@@ -72,7 +74,7 @@ const start = (routes) => new Promise((resolve) => {
 function serve(): Promise<number> {
   const file = path.join(root, "server.cjs");
   fs.writeFileSync(file, SERVER);
-  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, idle: IDLE, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
   server = child;
   return new Promise((resolve, reject) => {
     let out = "";
@@ -357,6 +359,25 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
     expect(out.err).not.toContain("[output capped at ");
     expect(out.out.split("\n")[0]).toMatch(/^✓ Screenshot saved \(\d+×\d+ px, \d+ ref box(es)? in image pixels/u);
     expect(fs.existsSync(deep)).toBe(true);
+  });
+
+  test("what the page changed by itself between two actions isn't put down to the second one", () => {
+    expect(browse("open", `http://127.0.0.1:${pagePort}/idle`).status).toBe(0);
+    expect(browse("click", "#noop").status).toBe(0);
+    const changes = [
+      "document.getElementById('plain').textContent = 'Itself plain'",
+      "document.getElementById('host').shadowRoot.querySelector('button').textContent = 'Itself shadowed'",
+      "document.querySelector('iframe').contentDocument.querySelector('button').textContent = 'Itself framed'",
+      "document.querySelector('input').value = 'Itself typed'",
+      "document.getElementById('host').shadowRoot.innerHTML += '<button>Itself added</button>'",
+    ];
+    for (const change of changes) {
+      expect(browse("eval", change).status).toBe(0);
+      const report = browse("click", "#noop");
+      expect(report.status).toBe(0);
+      expect(report.out).not.toContain("Itself");
+    }
+    expect(browse("click", "#late").out).toContain("Late pressed");
   });
 
   test("tiny caps: --diff-new and the paired line fit whole or are left out", () => {

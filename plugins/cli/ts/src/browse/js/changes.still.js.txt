@@ -1,0 +1,40 @@
+() => {
+  const WATCHED = { subtree: true, childList: true, attributes: true, characterData: true };
+  const EVENTS = ["input", "change", "toggle", "focusin", "focusout", "resize", "transitionend", "animationend", "play", "pause", "volumechange", "timeupdate"];
+  const FIELDS = 500;
+  const IDLE_MS = 300000;
+  let still = globalThis.ardiaBrowseStill;
+  if (!still) {
+    still = { id: Math.random().toString(36).slice(2), moves: 0, scanned: -1, roots: new WeakSet(), timer: 0 };
+    const moved = () => { still.moves += 1; };
+    still.observer = new MutationObserver(moved);
+    for (const name of EVENTS) addEventListener(name, moved, { capture: true, passive: true });
+    still.stop = () => {
+      still.observer.disconnect();
+      for (const name of EVENTS) removeEventListener(name, moved, { capture: true });
+      if (globalThis.ardiaBrowseStill === still) globalThis.ardiaBrowseStill = undefined;
+    };
+    globalThis.ardiaBrowseStill = still;
+  }
+  clearTimeout(still.timer);
+  still.timer = setTimeout(still.stop, IDLE_MS);
+  if (still.observer.takeRecords().length > 0) still.moves += 1;
+  const watch = (root) => {
+    if (!still.roots.has(root)) {
+      still.roots.add(root);
+      still.observer.observe(root, WATCHED);
+    }
+    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) watch(el.shadowRoot);
+  };
+  if (still.scanned !== still.moves) {
+    watch(document);
+    still.scanned = still.moves;
+  }
+  const fields = [...document.querySelectorAll("input,textarea,select")].slice(0, FIELDS);
+  let held = 5381;
+  for (const field of fields) {
+    const text = `${field.value}|${field.checked}|${field.disabled}|${field.selectedIndex}`;
+    for (let at = 0; at < text.length; at += 1) held = (Math.imul(held, 33) ^ text.charCodeAt(at)) | 0;
+  }
+  return `${still.id} ${still.moves} ${held} ${location.href}`;
+}
