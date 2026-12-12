@@ -4,6 +4,7 @@ import { record } from "../state/records.ts";
 import { tokenHex } from "../tokens.ts";
 
 export const MAX_CLOSED_ROOTS = 32;
+const HOSTS_AT_ONCE = 200;
 const CLOSED_HOSTS = "() => { const hosts = globalThis.ardiaBrowseClosedHosts || []; globalThis.ardiaBrowseClosedHosts = null; return hosts; }";
 
 export function closedRootOf(host: Record<string, unknown>): number | null {
@@ -27,17 +28,21 @@ export async function probedClosedRoots(page: Page, frame: string): Promise<numb
       const objectId = record(prop["value"])["objectId"];
       if (/^[0-9]+$/u.test(String(prop["name"] ?? "")) && typeof objectId === "string") objectIds.push(objectId);
     }
-    const roots = await Promise.all(
-      objectIds.map(async (objectId) => {
-        try {
-          return closedRootOf(record((await page.send("DOM.describeNode", { objectId }, { session }))["node"]));
-        } catch (error) {
-          if (error instanceof CdpError) return null;
-          throw error;
-        }
-      }),
-    );
-    return roots.filter((backend) => backend !== null).slice(0, MAX_CLOSED_ROOTS);
+    const roots: number[] = [];
+    for (let at = 0; at < objectIds.length && roots.length < MAX_CLOSED_ROOTS; at += HOSTS_AT_ONCE) {
+      const found = await Promise.all(
+        objectIds.slice(at, at + HOSTS_AT_ONCE).map(async (objectId) => {
+          try {
+            return closedRootOf(record((await page.send("DOM.describeNode", { objectId }, { session }))["node"]));
+          } catch (error) {
+            if (error instanceof CdpError) return null;
+            throw error;
+          }
+        }),
+      );
+      roots.push(...found.filter((backend) => backend !== null));
+    }
+    return roots.slice(0, MAX_CLOSED_ROOTS);
   } finally {
     page.send("Runtime.releaseObjectGroup", { objectGroup }, { session }).catch(() => {});
   }

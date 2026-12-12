@@ -41,6 +41,8 @@ const DIVHOST = `<!doctype html><meta charset="utf-8"><title>Div host</title><h1
 const NESTED = `<!doctype html><meta charset="utf-8"><title>Nested</title><h1>Nested</h1><div id="host"></div>
 <script>const outer = document.getElementById("host").attachShadow({ mode: "closed" }); outer.innerHTML = '<p>Outer shown</p><section></section>'; outer.querySelector("section").style.height = "90px";
 outer.querySelector("section").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Nested ghost</span><p>Nested shown</p><div style="cursor:pointer" onclick="1">Nested clicker</div>';</script>`;
+const ADOPTED = `<!doctype html><meta charset="utf-8"><title>Adopted</title><h1>Adopted</h1><div id="host"><b>Light</b></div><div style="width:20px;height:20px"></div>
+<script>document.getElementById("host").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Adopted ghost</span><p>Adopted shown</p><div style="cursor:pointer" onclick="1">Adopted clicker</div>';</script>`;
 const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</h1><button id="noop">Noop</button><button id="late" onclick="this.textContent='Late pressed'">Late</button><button id="plain">Plain</button><input aria-label="Field"><div id="host"></div>
 <iframe srcdoc="<button>Framed</button>"></iframe><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<button>Shadowed</button>";</script>`;
 const TICKER = `<!doctype html><meta charset="utf-8"><title>Ticker</title><h1>Ticker</h1><p id="tick">0</p>
@@ -74,7 +76,7 @@ const start = (routes) => new Promise((resolve) => {
 function serve(): Promise<number> {
   const file = path.join(root, "server.cjs");
   fs.writeFileSync(file, SERVER);
-  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, idle: IDLE, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, adopted: ADOPTED, idle: IDLE, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
   server = child;
   return new Promise((resolve, reject) => {
     let out = "";
@@ -359,6 +361,14 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
     expect(out.err).not.toContain("[output capped at ");
     expect(out.out.split("\n")[0]).toMatch(/^✓ Screenshot saved \(\d+×\d+ px, \d+ ref box(es)? in image pixels/u);
     expect(fs.existsSync(deep)).toBe(true);
+  });
+
+  test("a closed shadow root is found when its host has children of its own", () => {
+    expect(browse("open", `http://127.0.0.1:${pagePort}/adopted`).status).toBe(0);
+    const { out } = browse("snapshot");
+    expect(out).toContain("Adopted shown");
+    expect(out).not.toContain("Adopted ghost");
+    expect(out).toMatch(/Adopted clicker.*\[ref=/u);
   });
 
   test("what the page changed by itself between two actions isn't put down to the second one", () => {

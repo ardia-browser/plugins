@@ -1,3 +1,4 @@
+import { sleep } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
 import { CHANGES_STILL } from "../js/index.ts";
 import { collectedIdentity } from "../snapshot/collect.ts";
@@ -15,19 +16,20 @@ type Mark = { loader: string | null; session: string | null; token: string };
 export type Marks = Map<string, Mark>;
 type Still = { view: View; frame: string; marks: Marks; secrets: number };
 
-const STILLS = new WeakMap<State, Map<string, Still>>();
+const STILLS = new WeakMap<Page, Still>();
 
 async function marksOf(page: Page, frames: readonly string[]): Promise<Marks | null> {
   const marks: Marks = new Map();
+  const asked = Promise.all(
+    frames.map(async (frame) => {
+      const loader = page.loader(frame);
+      const session = page.sessionFor(frame);
+      const token = await page.call(CHANGES_STILL, [], { frame, read: true, timeout: PROBE_TIMEOUT });
+      if (typeof token === "string") marks.set(frame, { loader, session, token });
+    }),
+  );
   try {
-    await Promise.all(
-      frames.map(async (frame) => {
-        const loader = page.loader(frame);
-        const session = page.sessionFor(frame);
-        const token = await page.call(CHANGES_STILL, [], { frame, read: true, timeout: PROBE_TIMEOUT });
-        if (typeof token === "string") marks.set(frame, { loader, session, token });
-      }),
-    );
+    if ((await Promise.race([asked, sleep(PROBE_TIMEOUT)])) === undefined) return null;
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     return null;
@@ -41,12 +43,7 @@ export async function markPage(page: Page): Promise<Marks | null> {
 }
 
 export function keepStill(state: State, page: Page, nodes: Node[], view: View, marks: Marks | null): void {
-  let stills = STILLS.get(state);
-  if (stills === undefined) {
-    stills = new Map();
-    STILLS.set(state, stills);
-  }
-  stills.delete(page.targetId);
+  STILLS.delete(page);
   const read = collectedIdentity.get(nodes);
   if (marks === null || read === undefined) return;
   const seen: Marks = new Map();
@@ -55,11 +52,11 @@ export function keepStill(state: State, page: Page, nodes: Node[], view: View, m
     if (mark === undefined || mark.loader !== loader || mark.session !== session) return;
     seen.set(frame, mark);
   }
-  stills.set(page.targetId, { view, frame: viewFrame(state, page), marks: seen, secrets: secretVersion(state) });
+  STILLS.set(page, { view, frame: viewFrame(state, page), marks: seen, secrets: secretVersion(state) });
 }
 
 export async function stillView(state: State, page: Page): Promise<View | null> {
-  const still = STILLS.get(state)?.get(page.targetId);
+  const still = STILLS.get(page);
   if (still === undefined) return null;
   const current = () =>
     still.secrets === secretVersion(state) &&

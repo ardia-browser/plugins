@@ -3,7 +3,7 @@
   const MODAL_LIMIT = 50;
   const scope = root || document;
   const hidden = [];
-  const closedHosts = [];
+  const closedHosts = new Set();
   const textual = (el) => (el.textContent || "").trim().length > 0;
   const clippedEmpty = (el, style) => {
     if (style.display === "contents" || style.display === "inline") return false;
@@ -22,8 +22,10 @@
     return rect.width >= 1 && rect.height >= 1;
   };
   const rejected = (el) => {
-    if (maybeClosedHost(el)) closedHosts.push(el);
+    if (maybeClosedHost(el)) closedHosts.add(el);
     const style = getComputedStyle(el);
+    const parent = el.parentElement;
+    if (style.display === "" && parent && !parent.shadowRoot) closedHosts.add(parent);
     if (style.display === "none") return true;
     if (hidden.length < HIDDEN_LIMIT && (Number(style.opacity) === 0 || clippedEmpty(el, style)) && textual(el)) {
       hidden.push(el);
@@ -122,6 +124,6 @@
   }
   const elements = modal ? [modal.el, ...hidden] : hidden;
   globalThis.ardiaBrowseScopeElements = elements;
-  globalThis.ardiaBrowseClosedHosts = closedHosts;
-  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts: closedHosts.length };
+  globalThis.ardiaBrowseClosedHosts = [...closedHosts];
+  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts: closedHosts.size };
 }
