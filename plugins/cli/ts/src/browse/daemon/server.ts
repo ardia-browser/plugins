@@ -127,6 +127,7 @@ export class Daemon {
   pending = 0;
   last = monotonic();
   stopping = false;
+  private unreached = false;
   private holdsOf: TabHolds | null = null;
   private scannedAt = Number.NEGATIVE_INFINITY;
   closing = 0;
@@ -294,6 +295,10 @@ export class Daemon {
     } catch {}
   }
 
+  private drainAccepted(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
   private enterStopping(): void {
     this.stopping = true;
     stopSpares();
@@ -356,14 +361,23 @@ export class Daemon {
           });
       }, WATCH_INTERVAL * 1000);
       await this.stopped;
+    } catch (error) {
+      this.dropSocket();
+      this.server.close();
+      throw error;
     } finally {
       this.enterStopping();
-      this.server.close();
       if (idle !== null) clearInterval(idle);
       if (watch !== null) clearInterval(watch);
       for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.off(signal, onSignal);
     }
-    if (this.watchdogState === "failed") return SHUTDOWN_EXIT;
+    if (this.watchdogState === "failed") {
+      this.server.close();
+      return SHUTDOWN_EXIT;
+    }
+    this.dropSocket();
+    await this.drainAccepted();
+    this.server.close();
     await this.settle();
     await this.cleanup();
     if (this.watchdogState === "armed" && this.watchdog.disarm() !== 0) {
@@ -394,22 +408,22 @@ export class Daemon {
   }
 
   async settle(): Promise<void> {
-    const active = [...this.active];
-    if (active.length === 0) return;
-    let settled = false;
-    await within(
-      Promise.allSettled(active.map((task) => task.done)).then(() => {
-        settled = true;
-      }),
-      this.settleTimeout,
-    );
-    if (settled) return;
-    for (const task of active) task.stop.abort(new Cancelled());
+    if (this.active.size === 0) return;
+    const deadline = monotonic() + this.settleTimeout;
+    while (this.active.size > 0) {
+      const remaining = deadline - monotonic();
+      if (remaining <= 0) break;
+      const batch = [...this.active];
+      await within(Promise.allSettled(batch.map((task) => task.done)), remaining);
+    }
+    if (this.active.size === 0) return;
+    const stuck = [...this.active];
+    for (const task of stuck) task.stop.abort(new Cancelled());
     for (const entry of [...this.persistentSockets]) {
       entry.stopAccepting();
       entry.destroy();
     }
-    await within(Promise.allSettled(active.map((task) => task.done)), this.cleanupTimeout);
+    await within(Promise.allSettled(stuck.map((task) => task.done)), this.cleanupTimeout);
   }
 
   refuseClosing(options: Options, name: string): Answer {
@@ -473,7 +487,9 @@ export class Daemon {
           this.lock.release();
         }
       }
-    } else if (this.pending === 0 && now - this.last > this.idleLimit) this.stopNow();
+    } else if (this.pending === 0 && (now - this.last > this.idleLimit || (this.unreached && this.state.instance === null && now - this.last > EXIT_GRACE))) {
+      this.stopNow();
+    }
   }
 
   async watchTick(): Promise<void> {
@@ -1013,6 +1029,7 @@ export class Daemon {
     drainBuffer();
     if (socket.destroyed) finish();
     else if (socket.readableEnded) endInput();
+    else maybeEndDrained();
     await done;
     await Promise.allSettled(tasks);
     await allWritten();
@@ -1034,8 +1051,26 @@ export class Daemon {
     this.pending += 1;
     this.last = monotonic();
     let handedOff = false;
+    const stop = new AbortController();
+    let settleDone!: () => void;
+    const activeTask = {
+      done: new Promise<void>((resolve) => {
+        settleDone = resolve;
+      }),
+      stop,
+      startedAt: monotonic(),
+    };
+    this.active.add(activeTask);
+    let activeReleased = false;
+    const releaseActive = () => {
+      if (activeReleased) return;
+      activeReleased = true;
+      this.active.delete(activeTask);
+      settleDone();
+    };
+    let reading: ReturnType<typeof readFirstLine> | null = null;
     try {
-      const reading = readFirstLine(socket);
+      reading = readFirstLine(socket, stop.signal);
       const { line, tail } = await reading.first;
       if (line.length === 0) return;
       const request = parseRequest(line);
@@ -1045,9 +1080,13 @@ export class Daemon {
         const recorded = this.recordedThinIds.has(id);
         if (!recorded) this.noteBounded(this.cancelledThinIds, id);
         const outbound = this.responses.open(socket);
+        const dropOnAbort = () => outbound.drop();
+        stop.signal.addEventListener("abort", dropOnAbort, { once: true });
         try {
+          if (stop.signal.aborted) throw new Cancelled();
           await outbound.write(Buffer.from(`${JSON.stringify({ recorded })}\n`, "utf8"));
         } finally {
+          stop.signal.removeEventListener("abort", dropOnAbort);
           outbound.close();
         }
         return;
@@ -1058,7 +1097,9 @@ export class Daemon {
         this.last = monotonic();
         const extra = reading.detach();
         const combined = extra.length > 0 ? Buffer.concat([tail, extra]) : tail;
-        await this.handlePersistent(socket, request, combined);
+        const persistent = this.handlePersistent(socket, request, combined);
+        releaseActive();
+        await persistent;
         return;
       }
       if (tail.length > 0) return;
@@ -1068,7 +1109,6 @@ export class Daemon {
         this.outstandingThinIds.add(thinReqId);
         socket.once("close", () => this.outstandingThinIds.delete(thinReqId));
       }
-      const stop = new AbortController();
       const outbound = this.responses.open(socket);
       const reservation: Admitted = { bytes: 0, release: () => {} };
       try {
@@ -1085,19 +1125,24 @@ export class Daemon {
             this.leaveDaemonProducer(lane);
           }
         })();
-        const task = { done: execute.catch(() => undefined), stop, startedAt: monotonic() };
-        this.active.add(task);
-        task.done.finally(() => this.active.delete(task));
+        const settled = execute.catch(() => undefined);
         const outcome = await Promise.race([execute.then((encoded) => ({ encoded }), (error: unknown) => ({ error })), reading.gone.then(() => ({ gone: true }))]);
         if ("gone" in outcome) {
           stop.abort(new Cancelled());
-          await task.done;
+          await settled;
           return;
         }
         if ("error" in outcome) throw outcome.error;
-        const writing = outbound.write(outcome.encoded, reservation);
-        reservation.release();
-        await writing;
+        if (stop.signal.aborted) return;
+        const dropOnAbort = () => outbound.drop();
+        stop.signal.addEventListener("abort", dropOnAbort, { once: true });
+        try {
+          const writing = outbound.write(outcome.encoded, reservation);
+          reservation.release();
+          await writing;
+        } finally {
+          stop.signal.removeEventListener("abort", dropOnAbort);
+        }
       } finally {
         reservation.release();
         outbound.close();
@@ -1107,10 +1152,12 @@ export class Daemon {
       else if (!(error instanceof Gone) && !(error instanceof Cancelled)) log.exception("request failed", error);
     } finally {
       if (!handedOff) {
+        reading?.detach();
         this.pending -= 1;
         this.last = monotonic();
         socket.destroy();
       }
+      releaseActive();
     }
   }
 
@@ -1249,12 +1296,14 @@ export class Daemon {
     }
     const [result, failure] = ran;
     if (failure === null) {
+      if (this.state.instance !== null) this.unreached = false;
       if (result.lost !== null) this.state.lost = true;
       return render(options, result, null, name);
     }
     const { error, lost } = settledError(failure, this.state.browser);
     if (lost) this.state.lost = true;
-    if (error instanceof Unreachable && this.state.instance === null) this.state.restarted = true;
+    if (this.state.instance !== null) this.unreached = false;
+    else if (error instanceof Unreachable) this.unreached = true;
     return render(options, null, error, name);
   }
 
@@ -1419,7 +1468,7 @@ export function parseRequest(line: Buffer): Request | null {
   return null;
 }
 
-function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tail: Buffer }>; gone: Promise<void>; detach: () => Buffer } {
+function readFirstLine(socket: net.Socket, signal?: AbortSignal): { first: Promise<{ line: Buffer; tail: Buffer }>; gone: Promise<void>; detach: () => Buffer } {
   const chunks: Buffer[] = [];
   const bufferedExtra: Buffer[] = [];
   let size = 0;
@@ -1435,15 +1484,20 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
   const gone = new Promise<void>((resolve) => {
     resolveGone = resolve;
   });
+  const cleanupSignal = () => {
+    signal?.removeEventListener("abort", onAbort);
+  };
   const timer = setTimeout(() => {
     if (!lineDone) {
       lineDone = true;
+      cleanupSignal();
       rejectFirst(new InvalidFrame("the request didn't arrive within 30 s"));
     }
   }, READ_TIMEOUT * 1000);
   const finishLine = (data: Buffer, tail: Buffer) => {
     lineDone = true;
     clearTimeout(timer);
+    cleanupSignal();
     socket.pause();
     resolveFirst({ line: data, tail });
   };
@@ -1461,6 +1515,7 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
       if (size > MAX_REQUEST) {
         lineDone = true;
         clearTimeout(timer);
+        cleanupSignal();
         rejectFirst(new InvalidFrame("the request is over the 16 MB limit"));
         return;
       }
@@ -1473,6 +1528,7 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
     if (size >= MAX_REQUEST) {
       lineDone = true;
       clearTimeout(timer);
+      cleanupSignal();
       rejectFirst(new InvalidFrame("the request is over the 16 MB limit"));
     }
   };
@@ -1481,13 +1537,26 @@ function readFirstLine(socket: net.Socket): { first: Promise<{ line: Buffer; tai
     if (!lineDone) finishLine(Buffer.concat(chunks), Buffer.alloc(0));
     resolveGone();
   };
+  const onAbort = () => {
+    if (detached || lineDone) return;
+    lineDone = true;
+    clearTimeout(timer);
+    socket.off("data", onData);
+    socket.off("end", ended);
+    socket.off("close", ended);
+    socket.off("error", ended);
+    rejectFirst(new Cancelled());
+  };
   socket.on("data", onData);
   socket.on("end", ended);
   socket.on("close", ended);
   socket.on("error", ended);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
   const detach = (): Buffer => {
     detached = true;
     clearTimeout(timer);
+    cleanupSignal();
     socket.off("data", onData);
     socket.off("end", ended);
     socket.off("close", ended);
