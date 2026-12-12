@@ -43,7 +43,7 @@ const NESTED = `<!doctype html><meta charset="utf-8"><title>Nested</title><h1>Ne
 outer.querySelector("section").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Nested ghost</span><p>Nested shown</p><div style="cursor:pointer" onclick="1">Nested clicker</div>';</script>`;
 const ADOPTED = `<!doctype html><meta charset="utf-8"><title>Adopted</title><h1>Adopted</h1><div id="host"><b>Light</b></div><div style="width:20px;height:20px"></div>
 <script>document.getElementById("host").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Adopted ghost</span><p>Adopted shown</p><div style="cursor:pointer" onclick="1">Adopted clicker</div>';</script>`;
-const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</h1><button id="noop">Noop</button><button id="late" onclick="this.textContent='Late pressed'">Late</button><button id="plain">Plain</button><input aria-label="Field"><div id="host"></div>
+const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</h1><button id="noop">Noop</button><button id="late" onclick="this.textContent='Late pressed'">Late</button><button id="plain">Plain</button><button id="twice" onclick="this.textContent='First step';setTimeout(() => { this.textContent = 'Second step'; }, 40)">Twice</button><input aria-label="Field"><div id="host"></div>
 <iframe srcdoc="<button>Framed</button>"></iframe><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<button>Shadowed</button>";</script>`;
 const ANCHORS = `<!doctype html><meta charset="utf-8"><title>Anchors</title><h1>Anchors</h1><p id="view">Start</p><div style="height:3000px"></div><h2 id="section">Section</h2>
 <script>addEventListener("hashchange", () => { if (location.hash.startsWith("#/")) setTimeout(() => { document.getElementById("view").textContent = "Route " + location.hash; }, 700); });</script>`;
@@ -390,6 +390,7 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
       expect(report.out).not.toContain("Itself");
     }
     expect(browse("click", "#late").out).toContain("Late pressed");
+    expect(browse("click", "#twice").out).toContain("Second step");
   });
 
   test("opening a section of the page it is on doesn't wait for a route, and a hash route is still waited for", () => {

@@ -12,7 +12,7 @@ import { viewFrame } from "./views.ts";
 const MAX_FRAMES = 12;
 const PROBE_TIMEOUT = 0.5;
 
-type Mark = { loader: string | null; session: string | null; token: string };
+type Mark = { loader: string | null; session: string | null; content: string; focuses: number };
 export type Marks = Map<string, Mark>;
 type Still = { view: View; frame: string; marks: Marks; secrets: number };
 
@@ -24,8 +24,10 @@ async function marksOf(page: Page, frames: readonly string[], flush = false): Pr
     frames.map(async (frame) => {
       const loader = page.loader(frame);
       const session = page.sessionFor(frame);
-      const token = await page.call(CHANGES_STILL, [flush], { frame, read: true, timeout: PROBE_TIMEOUT });
-      if (typeof token === "string") marks.set(frame, { loader, session, token });
+      const found = await page.call(CHANGES_STILL, [flush], { frame, read: true, timeout: PROBE_TIMEOUT });
+      if (!Array.isArray(found)) return;
+      const [content, focuses] = found as unknown[];
+      if (typeof content === "string" && typeof focuses === "number") marks.set(frame, { loader, session, content, focuses });
     }),
   );
   try {
@@ -35,6 +37,10 @@ async function marksOf(page: Page, frames: readonly string[], flush = false): Pr
     return null;
   }
   return marks;
+}
+
+function unmoved(mark: Mark | undefined, later: Mark | undefined): boolean {
+  return mark !== undefined && later !== undefined && mark.content === later.content && mark.focuses === later.focuses;
 }
 
 export async function markPage(page: Page): Promise<Marks | null> {
@@ -67,7 +73,7 @@ export async function stillView(state: State, page: Page): Promise<View | null> 
   if (!current()) return null;
   const now = await marksOf(page, [...still.marks.keys()]);
   if (now === null || !current()) return null;
-  return [...still.marks].every(([frame, mark]) => now.get(frame)?.token === mark.token) ? still.view : null;
+  return [...still.marks].every(([frame, mark]) => unmoved(mark, now.get(frame))) ? still.view : null;
 }
 
 export type Read = { nodes: Node[]; marks: Marks | null };
@@ -75,6 +81,15 @@ export type Read = { nodes: Node[]; marks: Marks | null };
 export async function readPage(state: State, page: Page): Promise<Read> {
   const marks = await markPage(page);
   return { nodes: await collect(state, page), marks };
+}
+
+export async function contentWatch(page: Page): Promise<() => Promise<boolean>> {
+  const before = await markPage(page);
+  return async () => {
+    if (before === null || before.size !== page.frames.size) return false;
+    const now = await markPage(page);
+    return now !== null && now.size === before.size && [...before].every(([frame, mark]) => now.get(frame)?.content === mark.content);
+  };
 }
 
 const WASTED = new WeakSet<Page>();
@@ -102,12 +117,12 @@ export class ReadAhead {
 
   async take(): Promise<Read | null> {
     if (this.early === null) return null;
-    const read = await this.unmoved(await this.early);
+    const read = await this.current(await this.early);
     if (read === null) WASTED.add(this.page);
     return read;
   }
 
-  private async unmoved(read: Read | null): Promise<Read | null> {
+  private async current(read: Read | null): Promise<Read | null> {
     if (!read?.marks) return null;
     const identity = collectedIdentity.get(read.nodes);
     if (identity === undefined) return null;
@@ -115,7 +130,7 @@ export class ReadAhead {
     const same = [...identity].every(([frame, { loader, session }]) => {
       const mark = read.marks?.get(frame);
       const later = now?.get(frame);
-      return mark !== undefined && later?.token === mark.token && [mark, later].every((at) => at.loader === loader && at.session === session);
+      return unmoved(mark, later) && [mark, later].every((at) => at?.loader === loader && at.session === session);
     });
     return same ? read : null;
   }

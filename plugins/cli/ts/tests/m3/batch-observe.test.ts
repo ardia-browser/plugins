@@ -29,6 +29,7 @@ class FormBrowser {
   readonly counts = { mousedown: 0, mouseup: 0, click: 0, mousemove: 0, keydown: 0, keyup: 0, wheel: 0, beforeinput: 0, input: 0 };
   focused: number | null = null;
   still: string | null = "one 0";
+  focuses = 0;
   movesOnRead = false;
 
   async send(method: string, params: Record<string, unknown> | null = null): Promise<Record<string, unknown>> {
@@ -97,7 +98,7 @@ class FormBrowser {
       const selector = String(args[0]?.value);
       return FIELDS[selector] ? { type: "object", subtype: "node", objectId: selector } : { type: "object", subtype: "null" };
     }
-    if (source === CHANGES_STILL) return { value: this.still };
+    if (source === CHANGES_STILL) return { value: this.still === null ? null : [this.still, this.focuses] };
     if (source === CLICKABLES) return { value: { known: [], hints: [], fresh: 0, title: "Form" } };
     if (source === FIELD_FACTS) {
       if (target === "#boom") return { value: { tag: "div", editable: false, disabled: false, kind: null, shown: true } };
@@ -198,6 +199,7 @@ describe("separate commands on a page that stood still between them", () => {
   test("a page that moved, or can't say whether it did, is read again", async () => {
     expect(await reads((_, browser) => void (browser.still = "one 1"))).toBe(2);
     expect(await reads((_, browser) => void (browser.still = null))).toBe(2);
+    expect(await reads((_, browser) => void (browser.focuses = 1))).toBe(2);
   });
 
   test("a page that moves while it is read during the settle is read again, and its change is reported", async () => {
