@@ -312,7 +312,7 @@ async function createProfileTarget(state: State, profile: string): Promise<{ tar
 }
 
 async function reopenLostTab(state: State, url: string | null): Promise<string> {
-  const page = await newTab(new Ctx(state, {}, process.cwd(), {}, null, "open"), url);
+  const page = await newTab(new Ctx(state, {}, process.cwd(), {}, null, "open"), url, null, false, false, (late) => temptabs.mustClose(state, late, true));
   return page.targetId;
 }
 

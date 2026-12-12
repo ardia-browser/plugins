@@ -1079,15 +1079,26 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   async noteTabWindow(targetId: string): Promise<void> {
+    const windowId = await this.windowOf(targetId);
+    if (windowId === null) return;
+    for (const [other, info] of [...this.targetInfos]) {
+      if (other === targetId || !String(info["url"] ?? "").startsWith("chrome-extension://")) continue;
+      if ((await this.windowOf(other)) !== windowId) continue;
+      if (this.targetInfos.has(targetId)) this.tabWindows.set(targetId, windowId);
+      return;
+    }
+  }
+
+  private async windowOf(targetId: string): Promise<number | null> {
     let found: Record<string, unknown>;
     try {
       found = await (this.browser as Browser).send("Browser.getWindowForTarget", { targetId });
     } catch (error) {
-      if (quiet(error)) return;
+      if (quiet(error)) return null;
       throw error;
     }
     const windowId = found["windowId"];
-    if (typeof windowId === "number" && this.targetInfos.has(targetId)) this.tabWindows.set(targetId, windowId);
+    return typeof windowId === "number" ? windowId : null;
   }
 
   private async windowGone(windowId: number): Promise<boolean> {
@@ -1117,16 +1128,17 @@ export class State extends Refs implements temptabs.TempTabState {
     const gone = lost.tab ? ` [${lost.tab}]` : "";
     const url = lost.url && !lost.url.startsWith("about:") ? lost.url : null;
     this.lostTab = null;
+    const why = `→ Ardia closed the window that held this session's tab${gone} (a window it keeps for itself, like the one its ad blocker starts in)`;
     let targetId: string;
     try {
       targetId = await reopen(url);
     } catch (error) {
-      if (this.current === null) this.lostTab ??= lost;
+      const opened = this.current;
+      if (opened === null) this.lostTab ??= lost;
+      else this.notice = `${why}, so the session opened a tab of its own, [${this.tabId(opened)}], to load ${url ?? "a blank page"} again, and that load failed`;
       throw error;
     }
-    this.notice =
-      `→ Ardia closed the window that held this session's tab${gone} (a window it keeps for itself, like the one its ad blocker ` +
-      `starts in), so the session reopened ${url ?? "a blank page"} in a tab of its own: [${this.tabId(targetId)}]`;
+    this.notice = `${why}, so the session reopened ${url ?? "a blank page"} in a tab of its own: [${this.tabId(targetId)}]`;
     return targetId;
   }
 

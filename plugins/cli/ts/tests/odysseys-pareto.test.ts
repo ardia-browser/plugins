@@ -214,6 +214,15 @@ describe("script actions take Playwright's { timeout }", () => {
       const locator = await run('try { await page.locator("#b").fill("x", { timeout: -1 }); return "ran"; } catch (e) { return e.constructor.name + ": " + e.message; }');
       expect(String(locator)).toBe("TypeError: page.fill() takes timeout as milliseconds above 0 and up to 600000, not -1");
       const unknown = await run('try { await page.click("#a", { force: true }); return "ran"; } catch (e) { return e.message; }');
+      expect(calls).toEqual([]);
+      const untimed = await run('await page.keyboard.press("Enter", { timeout: 0 }); await page.mouse.wheel(0, 100, { timeout: "5s" }); await page.scroll("down", 100, { timeout: 0 }); return "ran";');
+      expect(untimed).toBe("ran");
+      expect(calls.map((call) => [call.argv[0], call.timeout])).toEqual([
+        ["press", undefined],
+        ["mouse", undefined],
+        ["scroll", undefined],
+      ]);
+      calls.length = 0;
       expect(String(unknown)).toBe("page.click() doesn't take force; it takes newTab, button, within, position, timeout, receipt");
       expect(calls).toEqual([]);
     } finally {
@@ -252,6 +261,7 @@ class Windows {
   readonly sessions = new Map<string, string>();
   readonly states: State[] = [];
   windowLookup: "answer" | "refuse" = "answer";
+  unreachable = new Set<string>();
 
   constructor() {
     this.lastActive = this.openWindow();
@@ -305,6 +315,9 @@ class Windows {
         const sessionId = `SESSION-${this.attached}`;
         this.sessions.set(sessionId, String(params["targetId"]));
         return { sessionId };
+      }
+      if (method === "Page.navigate" && this.unreachable.has(String(params["url"]))) {
+        return { frameId: MAIN, loaderId: LOADER, errorText: "net::ERR_NAME_NOT_RESOLVED" };
       }
       if (method === "Page.navigate") {
         const tab = this.tabs.get(this.sessions.get(String(session)) ?? "");
@@ -405,6 +418,36 @@ describe("a session's tab that Ardia closes with its window", () => {
     state.reopenLost = reopen;
     expect((await command(state, "get", ["url"])).text).toBe("https://www.google.com/");
     expect(state.current).toBe("T-CLI-2");
+  });
+
+  test("a reopen whose page fails to load again leaves the session on the new tab and says why", async () => {
+    const { world, hidden } = startup();
+    const state = world.session("s1");
+    await command(state, "open", ["https://www.google.com/"]);
+    world.closeWindow(hidden);
+    world.unreachable.add("https://www.google.com/");
+    await failureOf(() => command(state, "get", ["url"]));
+    expect(state.current).toBe("T-CLI-2");
+    expect(state.notice).toBe(
+      "→ Ardia closed the window that held this session's tab [t1] (a window it keeps for itself, like the one its ad blocker starts in), " +
+        "so the session opened a tab of its own, [t2], to load https://www.google.com/ again, and that load failed",
+    );
+    expect(createCount(state)).toBe(2);
+  });
+
+  test("a window the session's tab shares only with ordinary pages is never noted, even with an extension page open elsewhere", async () => {
+    const { world } = startup();
+    const userWindow = world.openWindow();
+    world.lastActive = userWindow;
+    world.put("T-USER", "https://mail.example/inbox", userWindow);
+    const state = world.session("s1");
+    await command(state, "open", ["https://www.google.com/"]);
+    expect(world.tabs.get("T-CLI-1")?.window).toBe(userWindow);
+    expect(state.tabWindows.size).toBe(0);
+    world.closeWindow(userWindow);
+    const failure = await failureOf(() => command(state, "get", ["url"]));
+    expect(failure.code).toBe("tab_gone");
+    expect(createCount(state)).toBe(1);
   });
 
   test("a blank lost tab comes back blank", async () => {

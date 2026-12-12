@@ -671,8 +671,8 @@ visible (each tab is probed through a flat session and an isolated world, then d
 when there's no such page, as on New Tab. Once a session's tab closes it doesn't move on to whatever the user is
 looking at: commands fail with `tab_gone` until `tab active`, `tab <id>` or `open`. The one exception is a tab the
 session opened whose whole window Ardia closed, as it does with the hidden window its ad blocker starts in (a tab
-`Target.createTarget` makes in Ardia's first seconds can land there): when an extension page is open, the session notes
-the window of each tab it opens, and when the tab and that window are both gone, the next command reopens the tab's last address in a new tab of the
+`Target.createTarget` makes in Ardia's first seconds can land there): when a tab the session opens shares its window with an
+extension's page, the session notes that window, and when the tab and that window are both gone, the next command reopens the tab's last address in a new tab of the
 session's own and says so in a `→` notice. A tab closed on its own, or one picked with `tab active`, is never reopened. A tab taken with `tab active` is
 the user's: the session reads it, clicks and types in it, but `open` never navigates it: it opens its own background
 tab, as with no tab, and its answer's first line says so (`→ Opened in a new background tab [t2];
@@ -1305,7 +1305,7 @@ still cleaned up when it lands, as for any command.
 `check`, `uncheck`, `hover`, `focus`, `dblclick`, `keyboard`, `scroll`) wait for the page to settle (network and the
 DOM's reaction) but skip the change report's snapshots and text; pass `{receipt: true}` as their last argument for the
 report. They also take Playwright's `{timeout: ms}` (on `page.*` and on locators; above 0 and up to 600000): the action
-waits that long for its element to appear (3 s without it), and it is the step's deadline for what the command waits
+waits that long for its element to appear (3 s without it; with `within` the element is matched at once, as before), and it is the step's deadline for what the command waits
 on; any other value throws a TypeError before anything runs. `browse('click', …)` is the command as typed, with its report. `page.evaluate(fn, ...args)` (also `page.eval`)
 is `eval` of `(fn)(...args)` in the page's main world, the arguments JSON. `page.$eval(sel, fn, ...args)` calls `fn`
 with the first match (failing when none matches) and `page.$$eval(sel, fn, ...args)` with an array of every match;
