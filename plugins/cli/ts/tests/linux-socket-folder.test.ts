@@ -8,7 +8,7 @@ import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
-import { call, ControlFailure, type Failure, HELLO_WAIT } from "../src/control.ts";
+import { call, ControlFailure, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { hooksFile } from "../src/hooks/cli.ts";
 import { hooksService } from "../src/hooks/commands.ts";
@@ -666,4 +666,23 @@ linuxTest("a fresh GPUI profile resolves the same instance through browse and it
     releaseControlGrants();
     await server.stop();
   }
+});
+
+linuxTest("a missing GPUI socket checks the adopted control file without escaping an explicit data directory", async () => {
+  const root = home();
+  const current = path.join(root, ".local", "share", "ardia-gpui");
+  const legacy = path.join(root, ".config", "ardia", "ArdiaControl.json");
+  fs.mkdirSync(current, { recursive: true, mode: 0o700 });
+  writeControl(legacy, process.pid);
+  fs.chmodSync(legacy, 0o644);
+  await withEnv({ HOME: root }, async () => {
+    await assert.rejects(windows(), /ArdiaControl.json must be mode 0600/);
+    const missingCurrent = (error: Error) => error.message.includes(current) && !error.message.includes("mode 0600");
+    await assert.rejects(windows(current), missingCurrent);
+    await withEnv({ HOME: root, ARDIA_DATA_DIR: current }, () => assert.rejects(windows(), missingCurrent));
+    await assert.rejects(connectStream(socketFiles(undefined), null), /ArdiaControl.json must be mode 0600/);
+    writeControl(path.join(current, "Chromium", "ArdiaControl.json"), process.pid);
+    await assert.rejects(windows(), missingCurrent);
+    await assert.rejects(windows(path.dirname(legacy)), /ArdiaControl.json must be mode 0600/);
+  });
 });

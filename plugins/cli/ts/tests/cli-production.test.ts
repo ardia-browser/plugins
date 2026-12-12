@@ -139,6 +139,9 @@ test("browser detection distinguishes the main executable from helpers and stale
   expect(browserProcess(`"Ardia.exe","${process.pid}","Console"`, "win32")).toBe(false);
   expect(browserProcess(`"Ardia Helper.exe","${pid}","Console"`, "win32")).toBe(false);
   expect(browserProcess(`${pid} S chrome`, "linux", () => "/usr/lib/chromium/chrome")).toBe(false);
+  expect(browserProcess(`${pid} S chrome`, "linux", () => "/usr/lib/ardia/chrome (deleted)")).toBe(true);
+  expect(browserProcess(`${pid} S chrome`, "linux", () => "/usr/lib/chromium/chrome (deleted)")).toBe(false);
+  expect(browserProcess(`${pid} S chrome`, "linux", () => "/usr/lib/ardia/chrome helper")).toBe(false);
   expect(browserProcess(`${pid} S chrome\n${pid + 1} R chrome`, "linux", (id) => {
     if (Number(id) === pid) throw new Error("gone");
     return "/usr/lib/ardia/chrome";

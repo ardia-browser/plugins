@@ -104,11 +104,12 @@ export function missingControl(name: string, running = browserRunning()): string
   return `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
 }
 
-function socketMissing(path: string): ControlFailure {
+function socketMissing(path: string, candidates: readonly string[]): ControlFailure {
   const folder = path.slice(0, path.lastIndexOf("/")) || "/";
   let detail = missingSocketDetail(path);
   try {
-    const info = lstatSync(controlFilePath(folder, LINUX, true));
+    const installed = LINUX && candidates.length > 1 && candidates.includes(join(gpuiDataDir(), SOCKET_FILE)) && candidates.includes(join(webuiDataDir(), SOCKET_FILE));
+    const info = lstatSync(installed ? controlFilePath(installedDataDir()) : controlFilePath(folder, LINUX, true));
     if (!info.isFile()) detail += ", ArdiaControl.json isn't a regular file";
     else if (info.uid !== uid()) detail += ", ArdiaControl.json belongs to another user";
     else if ((info.mode & 0o7777) !== 0o600) detail += ", ArdiaControl.json must be mode 0600";
@@ -143,7 +144,7 @@ function seconds(value: number): string {
   return String(value);
 }
 
-export function checkSocket(path: string): void {
+export function checkSocket(path: string, candidates: readonly string[] = [path]): void {
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -159,14 +160,14 @@ export function checkSocket(path: string): void {
     info = lstatSync(path);
   } catch (error) {
     const errno = errnoOf(error);
-    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path);
+    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path, candidates);
     throw unreachable(socketRefusal(path, errno));
   }
   if (!info.isSocket()) throw unreachable(`${name} isn't a socket`);
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[]): Promise<Socket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path, allowHalfOpen: true });
@@ -184,7 +185,7 @@ function connectSocket(path: string, timeout: number): Promise<Socket> {
       const errno = errnoOf(error);
       socket.destroy();
       if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
-      else reject(errno === ENOENT ? socketMissing(path) : unreachable(socketRefusal(path, errno)));
+      else reject(errno === ENOENT ? socketMissing(path, candidates) : unreachable(socketRefusal(path, errno)));
     });
   });
 }
@@ -331,11 +332,12 @@ export class Session {
 }
 
 export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
+  const candidates = socketFiles(dataDir);
   const { path, socket } = await firstAccepting(
-    socketFiles(dataDir),
+    candidates,
     async (path) => {
-      checkSocket(path);
-      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT) };
+      checkSocket(path, candidates);
+      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
     },
     (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
   );

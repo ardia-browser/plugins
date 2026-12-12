@@ -10,12 +10,12 @@ export function browserProcess(listing: string, platform: NodeJS.Platform, execu
       continue;
     }
     const row = /^\s*(\d+)\s+(\S+)\s+(.+)$/u.exec(line);
-    if (!row || Number(row[1]) === process.pid || row[2]?.startsWith("Z")) continue;
+    if (!row?.[1] || Number(row[1]) === process.pid || row[2]?.startsWith("Z")) continue;
     const command = row[3] ?? "";
     if (platform === "darwin" && /\.app\/Contents\/MacOS\/[Aa]rdia$/u.test(command)) return true;
     if (platform === "linux" && command === "chrome") {
       try {
-        if (executable(row[1] as string).endsWith("/lib/ardia/chrome")) return true;
+        if (executable(row[1]).replace(/ \(deleted\)$/u, "").endsWith("/lib/ardia/chrome")) return true;
       } catch {}
     }
   }
