@@ -1,4 +1,4 @@
-import { plainParams, pyLoads } from "../cdp/params.ts";
+import { ParamsError, strictJson } from "../cdp/params.ts";
 import { BrowseError, Gated, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
@@ -47,8 +47,35 @@ async function overridden(page: Page, method: string, params: Record<string, unk
   noteManagedThrottle(page, method);
 }
 
-function int(text: string): number {
-  return Number(parseIntText(text));
+function viewport(args: string[]): { width: number; height: number; deviceScaleFactor: number; mobile: boolean } {
+  need(args, 3, "set viewport <w> <h> [scale] | reset");
+  const width = Number(parseIntText(args[1] as string));
+  const height = Number(parseIntText(args[2] as string));
+  const deviceScaleFactor = args.length > 3 ? parseFloatText(args[3] as string) : 1;
+  if (![width, height].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 10_000_000) || !Number.isFinite(deviceScaleFactor) || deviceScaleFactor < 0) {
+    throw new Usage("set viewport takes dimensions from 0 to 10000000 and a finite, non-negative scale", null, "bad_value");
+  }
+  return { width, height, deviceScaleFactor, mobile: false };
+}
+
+function coordinates(args: string[]): { latitude: number; longitude: number } {
+  need(args, 3, "set geo <lat> <lng>");
+  const latitude = parseFloatText(args[1] as string);
+  const longitude = parseFloatText(args[2] as string);
+  if (!(Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180)) throw new Usage("set geo takes latitude from -90 to 90 and longitude from -180 to 180", null, "bad_value");
+  return { latitude, longitude };
+}
+
+function headerValues(args: string[]): Record<string, string> {
+  need(args, 2, "set headers <json>");
+  try {
+    const value = strictJson(args.slice(1).join(" "), "set headers");
+    if (value instanceof Map && [...value.values()].every((v) => typeof v === "string")) return Object.fromEntries(value) as Record<string, string>;
+  } catch (error) {
+    if (!(error instanceof ParamsError)) throw error;
+    throw new Usage(error.message, null, "bad_value");
+  }
+  throw new Usage("set headers takes a JSON object with string values", null, "bad_value");
 }
 
 async function goOffscreen(ctx: Ctx, page: Page): Promise<boolean> {
@@ -112,11 +139,15 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   need(args, 1, SET_USAGE);
   const setting = canonical(args[0] as string);
+  const reset = args.length === 2 && (args[1] === "reset" || args[1] === "off");
+  const size = setting === "viewport" && !reset ? viewport(args) : null;
+  const location = setting === "geo" ? coordinates(args) : null;
+  const headers = setting === "headers" ? headerValues(args) : null;
   const page = await ctx.state.page();
   refuseOnBorrowed(ctx, page, `change the ${setting} of`);
   try {
     if (setting === "viewport") {
-      if (args.length === 2 && (args[1] === "reset" || args[1] === "off")) {
+      if (size === null) {
         if (await engineOffscreen(ctx.state, page.targetId)) {
           const fresh = await leaveOffscreen(ctx, page);
           const tab = ctx.state.leftOffscreen;
@@ -132,12 +163,9 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
         ctx.state.leases.delete("emulation");
         return new Result({ reset: true }, "✓ Viewport reset");
       }
-      need(args, 3, "set viewport <w> <h> [scale] | reset");
-      const width = int(args[1] as string);
-      const height = int(args[2] as string);
-      const scale = args.length > 3 ? parseFloatText(args[3] as string) : 1.0;
+      const { width, height, deviceScaleFactor: scale } = size;
       const offscreen = await goOffscreen(ctx, page);
-      await overridden(page, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+      await overridden(page, "Emulation.setDeviceMetricsOverride", size);
       if (!offscreen) ctx.state.leases.add("emulation");
       flag("viewport_set", true);
       return new Result({ width, height, deviceScaleFactor: scale, mobile: false });
@@ -154,10 +182,8 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
       ctx.state.leases.add("emulation");
       return new Result({ device: wanted, width, height });
     }
-    if (setting === "geo") {
-      need(args, 3, "set geo <lat> <lng>");
-      const latitude = parseFloatText(args[1] as string);
-      const longitude = parseFloatText(args[2] as string);
+    if (location !== null) {
+      const { latitude, longitude } = location;
       await overridden(page, "Emulation.setGeolocationOverride", { latitude, longitude, accuracy: 10 });
       ctx.state.leases.add("emulation");
       return new Result({ latitude, longitude });
@@ -169,14 +195,11 @@ export async function cmdSet(ctx: Ctx, argv: string[]): Promise<Result> {
       ctx.state.leases.add("emulation");
       return new Result({ offline });
     }
-    if (setting === "headers") {
-      need(args, 2, "set headers <json>");
-      const parsed = pyLoads(args.slice(1).join(" "));
-      const headers = plainParams(parsed);
+    if (headers !== null) {
       await page.enableNetwork();
       await overridden(page, "Network.setExtraHTTPHeaders", { headers });
       ctx.state.leases.add("emulation");
-      const names = parsed instanceof Map ? [...parsed.keys()] : Array.isArray(parsed) ? parsed.map(String) : [];
+      const names = Object.keys(headers);
       return new Result({ headers: names.sort() });
     }
     if (setting === "media") {

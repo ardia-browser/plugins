@@ -37,6 +37,7 @@ import { cmdTab } from "./tabs.ts";
 import { splitlines, trimSpace } from "../../util/space.ts";
 import { groupThousands } from "../../util/numbers.ts";
 import { codePointCount } from "../../util/codepoints.ts";
+import { TypedError } from "../../util/exceptions.ts";
 import { splitShellWords } from "../../util/shell-words.ts";
 
 export const BATCH_DEFAULT_CAP = OUTPUT_CAP;
@@ -639,14 +640,15 @@ function batchHeals(options: Record<string, unknown>, reloaded: HealPlan["reload
 
 function parsedLine(line: string): string[] {
   let item: unknown;
-  if (line.startsWith("[")) {
-    try {
-      item = JSON.parse(line);
-    } catch {
-      throw new Usage(`A batch command must be a JSON array of strings or a command line: ${line}`);
-    }
-  } else item = codeLine(line) ?? splitShellWords(line);
-  if (!Array.isArray(item) || !item.every((part) => typeof part === "string")) throw new Usage(`A batch command must be a JSON array of strings or a command line: ${line}`);
+  try {
+    item = line.startsWith("[") ? JSON.parse(line) : codeLine(line) ?? splitShellWords(line);
+  } catch (error) {
+    if (error instanceof TypedError && error.type === "ValueError") throw new Usage(error.message, null, "usage");
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!Array.isArray(item) || !item.every((part) => typeof part === "string")) {
+    throw new Usage("A batch command must be a JSON array of strings or a command line", null, "usage");
+  }
   return item as string[];
 }
 
