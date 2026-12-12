@@ -330,6 +330,28 @@ static bool stdio_read_file_bounded(const char *raw_path, const char *req_cwd, B
   return true;
 }
 
+static bool stdio_ci_eq(const char *s, size_t len, const char *lit) {
+  size_t n = strlen(lit);
+  if (len != n) return false;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+    if (c != (unsigned char)lit[i]) return false;
+  }
+  return true;
+}
+
+static bool stdio_is_true_word(const char *s, size_t len) {
+  return stdio_ci_eq(s, len, "true") || stdio_ci_eq(s, len, "1") || stdio_ci_eq(s, len, "yes") || stdio_ci_eq(s, len, "on");
+}
+
+static bool stdio_is_help_flag(const StdioArgv *a, size_t i) {
+  if (stdio_str_eq(a, i, "--help") || stdio_str_eq(a, i, "-h") || stdio_str_eq(a, i, "--help-all")) return true;
+  if (stdio_str_starts(a, i, "--help=")) return stdio_is_true_word(a->data[i] + 7, a->lens[i] - 7);
+  if (stdio_str_starts(a, i, "--help-all=")) return stdio_is_true_word(a->data[i] + 11, a->lens[i] - 11);
+  return false;
+}
+
 bool stdio_prepare_script_stdin(
     const StdioArgv *a,
     const char *req_cwd,
@@ -354,7 +376,7 @@ bool stdio_prepare_script_stdin(
       continue;
     }
     if (!after_dash) {
-      if (stdio_str_eq(a, i, "--help") || stdio_str_eq(a, i, "-h") || stdio_str_eq(a, i, "--help-all")) {
+      if (stdio_is_help_flag(a, i)) {
         is_help = true;
         continue;
       }

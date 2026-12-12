@@ -179,15 +179,35 @@ describe("layered CLI --help hierarchy", () => {
 
   test("hasHelpFlag, asksHelp, subcommandFlagProblem, and pluginVerdict recognize --help-all", () => {
     expect(hasHelpFlag(["open", "--help-all"])).toBe(true);
+    expect(hasHelpFlag(["fill", "--help-all"])).toBe(true);
+    expect(hasHelpFlag(["keyboard", "--help-all"])).toBe(true);
     expect(hasHelpFlag(["repl", "--help-all"])).toBe(true);
     expect(hasHelpFlag(["wait", "--regex", "foo", "--help-all"])).toBe(true);
     expect(hasHelpFlag(["wait", "--text", "--help-all", "#status"])).toBe(false);
     expect(hasHelpFlag(["wait", "--regex", "--help-all", "--", "#status"])).toBe(false);
+    expect(hasHelpFlag(["fill", "#name", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["fill", "-s", "#name", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["fill", "--selector=#name", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["fill", "--", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["open", "--", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["type", "#q", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["keyboard", "inserttext", "--help-all"])).toBe(false);
+    expect(hasHelpFlag(["keyboard", "type", "--help-all"])).toBe(false);
 
     expect(asksHelp("open", ["--help-all"])).toBe(true);
+    expect(asksHelp("keyboard", ["--help-all"])).toBe(true);
+    expect(asksHelp("keyboard", ["inserttext", "--help-all"])).toBe(false);
+    expect(asksHelp("keyboard", ["type", "--help-all"])).toBe(false);
     expect(asksHelp("network", ["requests", "--help-all"])).toBe(true);
     expect(asksHelp("script", ["--repl", "--help-all"])).toBe(true);
     expect(asksHelp("script", ["--repl", "--help"])).toBe(true);
+    expect(asksHelp("script", ["--help-all=true"])).toBe(true);
+    expect(asksHelp("script", ["--help=on"])).toBe(true);
+    expect(asksHelp("script", ["--help-all=false"])).toBe(false);
+    expect(asksHelp("script", ["--repl", "--file", "x.js", "--help-all"])).toBe(true);
+    expect(asksHelp("script", ["--repl", "--file", "--help-all"])).toBe(false);
+    expect(asksHelp("script", ["-e", "--help-all"])).toBe(false);
+    expect(asksHelp("script", ["--repl", "--", "--help-all"])).toBe(false);
     expect(asksHelp("open", ["https://example.test", "--help-all"])).toBe(false);
     expect(asksHelp("click", ["--", "--help-all"])).toBe(false);
 
@@ -279,6 +299,12 @@ describe.if(BUILT)("compiled dist/ardia-ts --help-all with global flags and stdi
     expect(mToken.seen.length).toBe(0);
     expect(mPort.seen.length).toBe(0);
     expect(mAuto.seen.length).toBe(0);
+
+    await runBin(["browse", "--data-dir", dir, "--session", "test", "fill", "#name", "--help-all"], env, { cwd: dir });
+    await runBin(["browse", "--data-dir", dir, "--session", "test", "fill", "--", "--help-all"], env, { cwd: dir });
+    expect(mToken.seen.length).toBe(2);
+    expect(mToken.seen[0]?.["argv"]).toEqual(["fill", "#name", "--help-all"]);
+    expect(mToken.seen[1]?.["argv"]).toEqual(["fill", "--", "--help-all"]);
   });
 
   test("thin client does not spawn a daemon for --session test --help-all on a clean data dir", async () => {
@@ -315,6 +341,10 @@ describe.if(BUILT)("compiled dist/ardia-ts --help-all with global flags and stdi
       JSON.stringify({ id: 3, argv: ["--help-all"] }),
       JSON.stringify({ id: 4, argv: ["help", "--all"] }),
       JSON.stringify({ id: 5, argv: ["open", "--help-all"] }),
+      JSON.stringify({ id: 6, argv: ["script", "--help-all=true"] }),
+      JSON.stringify({ id: 7, argv: ["repl", "--file", "x.js", "--help-all"] }),
+      JSON.stringify({ id: 8, argv: ["keyboard", "--help-all"] }),
+      JSON.stringify({ id: 9, argv: ["keyboard", "inserttext", "--help-all"] }),
     ];
 
     for (const extraEnv of [{} as Record<string, string>, { ARDIA_CLI_HOME: path.join(dir, "cli-home") }]) {
@@ -326,7 +356,7 @@ describe.if(BUILT)("compiled dist/ardia-ts --help-all with global flags and stdi
       expect(res.status, res.stderr).toBe(0);
       const replies = res.stdout.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
       const byId = new Map(replies.map((r) => [Number(r["id"]), r]));
-      expect(byId.size).toBe(5);
+      expect(byId.size).toBe(9);
 
       expect(byId.get(1)?.["ok"]).toBe(true);
       expect(byId.get(1)?.["out"]).toBe(`${commandHelp("script")}\n`);
@@ -338,6 +368,13 @@ describe.if(BUILT)("compiled dist/ardia-ts --help-all with global flags and stdi
       expect(byId.get(4)?.["out"]).toBe(`${OVERVIEW_ALL}\n`);
       expect(byId.get(5)?.["ok"]).toBe(true);
       expect(byId.get(5)?.["out"]).toBe(`${commandHelp("open")}\n`);
+      expect(byId.get(6)?.["ok"]).toBe(true);
+      expect(byId.get(6)?.["out"]).toBe(`${commandHelp("script")}\n`);
+      expect(byId.get(7)?.["ok"]).toBe(true);
+      expect(byId.get(7)?.["out"]).toBe(`${commandHelp("script")}\n`);
+      expect(byId.get(8)?.["ok"]).toBe(true);
+      expect(byId.get(8)?.["out"]).toBe(`${commandHelp("keyboard")}\n`);
+      expect(byId.get(9)?.["ok"]).toBe(false);
     }
   });
 });
