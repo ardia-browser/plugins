@@ -13,7 +13,9 @@
 # the same layout, after checking that its ardia (and ardia-core, when there is one) says <version> with one build
 # id. The platform defaults to
 # the host's (macos-arm64 on Apple silicon, linux-x64 on Linux x86_64) and must be the host's: the build runs the
-# program it made. Needs Bun 1.3.14 (on PATH or ~/.bun/bin/bun), a C compiler (xcrun clang on macOS, cc on Linux) and
+# program it made. linux-x64 builds on Bun's baseline runtime (bun-linux-x64-baseline), so ardia-core runs on x86-64
+# CPUs without AVX2 (Celeron, Pentium Silver, Atom, pre-2013 Intel). Needs Bun 1.3.14 (on PATH or ~/.bun/bin/bun), a
+# C compiler (xcrun clang on macOS, cc on Linux) and
 # the network for esbuild from npm, which is pinned by sha256 and npm's sha512 integrity and cached in
 # ~/Library/Caches/ardia-cli-build on macOS and ${XDG_CACHE_HOME:-~/.cache}/ardia-cli-build on Linux.
 set -eu
@@ -62,7 +64,7 @@ case $platform in
     esbuild_sha512=n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==
     ;;
   linux-x64)
-    bun_target=
+    bun_target=bun-linux-x64-baseline
     esbuild_platform=linux-x64
     esbuild_sha256=9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6
     esbuild_sha512=4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==
