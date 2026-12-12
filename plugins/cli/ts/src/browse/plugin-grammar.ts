@@ -1,7 +1,8 @@
 import { hasHelpFlag } from "./args.ts";
+import { valueLeftOut } from "./wait-flags.ts";
 import { canonical, own } from "./engine/command.ts";
 
-export type Kind = "bool" | "value" | "multi";
+export type Kind = "bool" | "value" | "multi" | "optional";
 export type Grammar = { flags: Readonly<Record<string, Kind>>; aliases: Readonly<Record<string, string>> };
 export type Parsed = { options: Map<string, string | true | string[]>; positionals: string[] } | { usage: string };
 
@@ -75,6 +76,10 @@ export function daemonParse(argv: readonly string[], grammar: Grammar): Parsed {
         options.set(key, true);
         continue;
       }
+      if (inline === undefined && kind === "optional" && valueLeftOut(argv[index])) {
+        options.set(key, true);
+        continue;
+      }
       if (inline === undefined) {
         if (index >= argv.length) return { usage: `${name} needs a value` };
         inline = argv[index] as string;
@@ -108,6 +113,13 @@ function answeredByTheClient(rest: readonly string[]): boolean {
   return hasHelpFlag(rest);
 }
 
+const DAEMON_READS: Readonly<Record<string, Readonly<Record<string, Kind>>>> = { wait: { "--load": "optional" } };
+
+function readAsTheDaemon(name: string, grammar: Grammar): Grammar {
+  const changed = own(DAEMON_READS, name);
+  return changed === undefined ? grammar : { flags: { ...grammar.flags, ...changed }, aliases: grammar.aliases };
+}
+
 const OPEN_EXTRA_FLAGS: Readonly<Record<string, Kind>> = { "--here": "bool", "--lean": "bool", "--instant-motion": "bool", "--with-snapshot": "bool" };
 
 export function pluginVerdict(rest: readonly string[]): Verdict {
@@ -125,7 +137,7 @@ export function pluginVerdict(rest: readonly string[]): Verdict {
   const allowed = own(PLUGIN_FLAGS, name);
   const grammar = own(DAEMON_GRAMMAR, name);
   if (allowed === undefined || grammar === undefined) return { allowed: false, why: `\`${command}\``, nested: false };
-  const parsed = daemonParse(argv, grammar);
+  const parsed = daemonParse(argv, readAsTheDaemon(name, grammar));
   if ("usage" in parsed) return { allowed: false, why: `\`${command}\` with arguments the plugin guard can't read (${parsed.usage})`, nested: false };
   for (const key of parsed.options.keys()) {
     const flag = Object.keys(grammar.flags).find((candidate) => keyOf(candidate) === key) as string;

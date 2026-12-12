@@ -8,6 +8,7 @@ import * as core from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { parse } from "../src/browse/commands/parse.ts";
+import { DAEMON_GRAMMAR, pluginVerdict } from "../src/browse/plugin-grammar.ts";
 import { wireParams } from "../src/browse/cdp/params.ts";
 import { BrowseError, CdpError, Usage } from "../src/browse/daemon-errors.ts";
 import { Result } from "../src/browse/daemon/render.ts";
@@ -64,6 +65,15 @@ describe("wait --load takes an optional state", () => {
     const [found, rest] = splitBatchGlobals(["wait", "--load", "--json"]);
     expect(rest).toEqual(["wait", "--load"]);
     expect(found.get("json")).toBe(true);
+  });
+
+  test("the AI plugin's guard reads a bare --load as the daemon does, so no flag hides behind it", () => {
+    expect(pluginVerdict(["wait", "--load"])).toEqual({ allowed: true });
+    expect(pluginVerdict(["wait", "-l", "--timeout", "100"])).toEqual({ allowed: true });
+    expect(pluginVerdict(["wait", "--load", "networkidle"])).toEqual({ allowed: true });
+    expect(pluginVerdict(["wait", "--load", "--download"])).toEqual({ allowed: false, why: "`wait --download`", nested: false });
+    expect(pluginVerdict(["wait", "-l", "--fn", "1"])).toEqual({ allowed: false, why: "`wait --fn`", nested: false });
+    expect(DAEMON_GRAMMAR["wait"]?.flags["--load"]).toBe("value");
   });
 
   test("the daemon waits for load when --load has no state, and still refuses an unknown one", async () => {

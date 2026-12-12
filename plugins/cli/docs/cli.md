@@ -3320,7 +3320,7 @@ these. Each is a decision, not a gap: the parity cases and the tests named below
   difference.
 - `ardia browse wait --load` with no state, or with a flag right after it (`wait --load --timeout 5000`), waits for
   `load`; Python answers `--load needs a value` (or takes the flag as the state). The native launcher, the client, `batch` and
-  the daemon all read `--load`/`-l` this way (the AI plugin's guard keeps Python's grammar); a word that isn't a flag is still the state, and an
+  the daemon all read `--load`/`-l` this way (the AI plugin's guard keeps Python's grammar table but reads `--load` the daemon's way, so `wait --load --download` is refused as `wait --download`); a word that isn't a flag is still the state, and an
   unknown one is still `--load takes load, domcontentloaded or networkidle`. Tests: `odysseys-pareto.test.ts`,
   `takeover-208-wait-args.test.ts`.
 - `ardia browse cdp <Domain.method> '<json>'`: one JSON object right after the method is the call's params, as
