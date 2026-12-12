@@ -5,6 +5,7 @@ import { Result } from "../daemon/render.ts";
 import { commandHelp } from "../help.ts";
 import type { Ctx, Handler } from "./ctx.ts";
 import { flag } from "../metrics.ts";
+import { opaqueSlot } from "../opaque.ts";
 import { closest } from "../suggest.ts";
 
 export { MUTATING, SKIPPED };
@@ -129,18 +130,55 @@ export function unknownCommand(name: string): Usage {
   return new Usage(`Unknown command: ${name}. Did you mean \`ardia browse ${guess}\`? Run \`ardia browse --help\` for the rest`, null, "unknown_command");
 }
 
-const HELP_WORDS = new Set(["--help", "-h"]);
+const HELP_WORDS = new Set(["--help", "-h", "--help-all"]);
+const TRUE_HELP_VALUES = new Set(["true", "1", "yes", "on"]);
+const SCRIPT_VALUE_FLAGS = new Set(["--timeout", "-e", "-c", "--eval", "-f", "--file"]);
 export const TAKES_SUBCOMMAND: ReadonlySet<string> = new Set([
   "network", "tab", "window", "storage", "cookies", "state", "set", "dialog", "diff", "record", "stream", "trace", "profiler", "react", "plugin",
   "session", "notes", "flow", "auth", "perf", "logpoint", "keyboard", "mouse", "get", "is", "snapshot", "clipboard", "cdp",
 ]);
 
+function isInlineBoolHelp(token: string): boolean {
+  const eq = token.indexOf("=");
+  if (eq <= 0) return false;
+  const flagName = token.slice(0, eq);
+  if (flagName !== "--help" && flagName !== "--help-all") return false;
+  return TRUE_HELP_VALUES.has(token.slice(eq + 1).toLowerCase());
+}
+
+function scriptAsksHelp(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] as string;
+    if (token === "--") return false;
+    if (SCRIPT_VALUE_FLAGS.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (HELP_WORDS.has(token) || isInlineBoolHelp(token)) return true;
+  }
+  return false;
+}
+
 export function asksHelp(name: string, argv: readonly string[]): boolean {
   if (argv.length > 0 && HELP_WORDS.has(argv[0] as string)) return true;
-  return TAKES_SUBCOMMAND.has(name) && argv.length > 1 && HELP_WORDS.has(argv[1] as string) && !(argv[0] as string).startsWith("-");
+  if (name === "script" && scriptAsksHelp(argv)) return true;
+  return (
+    TAKES_SUBCOMMAND.has(name) &&
+    argv.length > 1 &&
+    HELP_WORDS.has(argv[1] as string) &&
+    !(argv[0] as string).startsWith("-") &&
+    !opaqueSlot(name, [argv[0] as string])
+  );
 }
 
 export async function dispatch(ctx: Ctx, name: string, argv: string[]): Promise<Result> {
+  if (name === "--help-all" || name === "--help" || name === "-h" || name === "help") {
+    flag("help_in_daemon", true);
+    const all = name === "--help-all" || argv[0] === "--all" || argv[0] === "--help-all";
+    const topic = all || argv[0] === "--help" || argv[0] === "-h" ? undefined : argv[0];
+    const text = commandHelp(topic, all);
+    return new Result({ help: text }, text);
+  }
   if ((Object.hasOwn(OWNERS, name) || Object.hasOwn(SKIPPED, name)) && asksHelp(name, argv)) {
     flag("help_in_daemon", true);
     return new Result({ help: commandHelp(name) }, commandHelp(name));

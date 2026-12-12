@@ -36,7 +36,7 @@ let names: Names | undefined;
 function build(): Names {
   const commands = new Set<string>(["none", "help", "version", OTHER_NAME]);
   const subcommands = new Set<string>(["help", "version", OTHER_NAME, "unknown", "setup", "refresh", "display", ...KNOWN_COMMANDS, ...FAMILIES, ...DRIVER_COMMANDS]);
-  const flags = new Set<string>([...VALUE_FLAGS, ...BOOL_FLAGS, ...LAUNCH_ONLY, ...CALL_FLAGS, ...Object.values(COMMAND_FLAGS).flat(), "--skill", "--version", "-h", "--help"]);
+  const flags = new Set<string>([...VALUE_FLAGS, ...BOOL_FLAGS, ...LAUNCH_ONLY, ...CALL_FLAGS, ...Object.values(COMMAND_FLAGS).flat(), "--skill", "--version", "-h", "--help", "--help-all"]);
   for (const linux of [false, true]) {
     const env = environment({ linux });
     for (const parser of knownParsers(linux)) {
