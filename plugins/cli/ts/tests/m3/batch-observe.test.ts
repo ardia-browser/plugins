@@ -8,7 +8,9 @@ import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
 import { renderPlain } from "../../src/browse/daemon/render.ts";
 import { observe } from "../../src/browse/changes/observe.ts";
 import { begin } from "../../src/browse/metrics.ts";
+import { CHANGES_STILL } from "../../src/browse/js/index.ts";
 import { CLICKABLES } from "../../src/browse/snapshot/collect.ts";
+import { markSecret } from "../../src/browse/state/secrets.ts";
 import { State } from "../../src/browse/state/state.ts";
 
 const FIELDS: Record<string, { backend: number; name: string }> = {
@@ -26,6 +28,7 @@ class FormBrowser {
   readonly values = new Map<number, string>();
   readonly counts = { mousedown: 0, mouseup: 0, click: 0, mousemove: 0, keydown: 0, keyup: 0, wheel: 0, beforeinput: 0, input: 0 };
   focused: number | null = null;
+  still: string | null = "one 0";
 
   async send(method: string, params: Record<string, unknown> | null = null): Promise<Record<string, unknown>> {
     this.sent.push(method);
@@ -85,6 +88,7 @@ class FormBrowser {
       const selector = String(args[0]?.value);
       return FIELDS[selector] ? { type: "object", subtype: "node", objectId: selector } : { type: "object", subtype: "null" };
     }
+    if (source === CHANGES_STILL) return { value: this.still };
     if (source === CLICKABLES) return { value: { known: [], hints: [], fresh: 0, title: "Form" } };
     if (source === FIELD_FACTS) {
       if (target === "#boom") return { value: { tag: "div", editable: false, disabled: false, kind: null, shown: true } };
@@ -162,6 +166,38 @@ describe("a batch looks at the page once around a run of independent field lines
     expect(browser.values.get(13)).toBe("three");
     expect(changedRefs(results[1]?.result)).toHaveLength(2);
     expect(changedRefs(results[3]?.result)).toHaveLength(1);
+  });
+});
+
+describe("separate commands on a page that stood still between them", () => {
+  const click = (state: State) => begin({ argv: ["click"] }, () => dispatch(new Ctx(state, {}, "/", {}, null, "click"), "click", ["#go"]));
+  const reads = async (between: (state: State, browser: FormBrowser) => void): Promise<number> => {
+    const { state, browser } = setup();
+    await begin({ argv: ["click"] }, () => state.page("T"));
+    await click(state);
+    const first = browser.count("Accessibility.getFullAXTree");
+    expect(first).toBe(2);
+    between(state, browser);
+    await click(state);
+    return browser.count("Accessibility.getFullAXTree") - first;
+  };
+
+  test("the view after one action is the view before the next", async () => {
+    expect(await reads(() => {})).toBe(1);
+  });
+
+  test("a page that moved, or can't say whether it did, is read again", async () => {
+    expect(await reads((_, browser) => void (browser.still = "one 1"))).toBe(2);
+    expect(await reads((_, browser) => void (browser.still = null))).toBe(2);
+  });
+
+  test("a field marked secret in between never reaches a report through the kept view", async () => {
+    expect(
+      await reads((state) => {
+        const page = state.pages.get("T");
+        if (page) markSecret(state, page, page.mainFrame, page.loader(page.mainFrame), 11);
+      }),
+    ).toBe(2);
   });
 });
 
