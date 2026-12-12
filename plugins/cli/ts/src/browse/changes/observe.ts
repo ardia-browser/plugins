@@ -55,7 +55,7 @@ export const FIRST_QUIET = 0.05;
 export const UNTOUCHED_QUIET = 0.025;
 export const QUIET = 0.12;
 export const AHEAD_AFTER = 0.003;
-export const AHEAD_AFTER_SCROLL = 0.015;
+export const AHEAD_AFTER_SCROLL = UNTOUCHED_QUIET;
 export const POLL = 0.025;
 export const STOP_TIMEOUT = 2.0;
 export const STALE_REQUEST = 1.5;
@@ -990,6 +990,11 @@ async function finishGuarded(
   }
 }
 
+function seenNow(state: State, page: Page, view: View): Seen {
+  const frame = viewFrame(state, page);
+  return { page, view, frame, loader: page.loader(frame), navigations: page.navigations };
+}
+
 function lineOf(watch: NetworkWatch, from: number): WatchLike {
   return { records: watch.records, order: watch.order.slice(from) };
 }
@@ -1022,6 +1027,12 @@ async function finish(
   let after: View;
   try {
     await state.reattach(page);
+    if (ctx.command === "scroll" && before !== null && (await stillView(state, page)) === before) {
+      const report = diff(before, before, watch.writes(), true);
+      if (!settledNow) report.unsettled = true;
+      if (batch !== undefined) batch.current = seenNow(state, page, before);
+      return report;
+    }
     const read = (await ahead.take()) ?? (await readPage(state, page));
     const { marks } = read;
     nodes = read.nodes;
@@ -1035,10 +1046,7 @@ async function finish(
     report.error = error.message;
     return report;
   }
-  if (batch !== undefined) {
-    const frame = viewFrame(state, page);
-    batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
-  }
+  if (batch !== undefined) batch.current = seenNow(state, page, after);
   const report = diff(before, after, watch.writes(), true);
   report.notes = report.document === "new" ? arrivalNotes(state, before, after) : null;
   markShown(state, report, after);
