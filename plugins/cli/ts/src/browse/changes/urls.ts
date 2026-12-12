@@ -84,9 +84,40 @@ export function maskedPair(part: string): string {
 }
 
 const NETWORK_SCHEMES = new Set(["http", "https", "ws", "wss"]);
+const SECRET_PATH_MARKERS = new Set([
+  "reset",
+  "reset-password",
+  "password-reset",
+  "invite",
+  "invitations",
+  "token",
+  "tokens",
+  "magic",
+  "magic-link",
+  "verify",
+  "confirm",
+  "activate",
+  "unsubscribe",
+]);
 
-function maskedPathQueryFragment(parts: SplitResult): string {
-  const path = parts.path.split("/").map((segment) => segment.split(";").map((part, at) => (at === 0 ? part : maskedPair(part))).join(";")).join("/");
+function isSecretPathSegment(segment: string, prev: string): boolean {
+  if (!segment) return false;
+  if (secretLike(segment)) return true;
+  if (!SECRET_PATH_MARKERS.has(prev.toLowerCase())) return false;
+  return codePointCount(segment) >= 8 && hasDigit(segment) && /[A-Za-z]/.test(segment);
+}
+
+function maskedPathQueryFragment(parts: SplitResult, maskPathTokens = false): string {
+  const segments = parts.path.split("/");
+  const path = segments
+    .map((segment, idx) => {
+      const prev = idx > 0 ? (segments[idx - 1] as string).split(";")[0] ?? "" : "";
+      return segment
+        .split(";")
+        .map((part, at) => (at === 0 ? (maskPathTokens && isSecretPathSegment(part, prev) ? "…" : part) : maskedPair(part)))
+        .join(";");
+    })
+    .join("/");
   const query = parts.query.split("&").filter((part) => part).map(maskedPair).join("&");
   const fragment = fullyUnquoted(parts.fragment).includes("=") ? "…" : parts.fragment;
   return path + (query ? `?${query}` : "") + (fragment ? `#${fragment}` : "");
@@ -119,14 +150,14 @@ export function maskNetworkUrl(input: string): string {
   if (parts === null) return "(unparseable URL)";
   const scheme = parts.scheme.toLowerCase();
   if (!scheme) {
-    if (!parts.netloc) return maskedPathQueryFragment(parts);
+    if (!parts.netloc) return maskedPathQueryFragment(parts, true);
     const netloc = maskedNetloc(parts.netloc);
-    return netloc === null ? "(unparseable URL)" : `//${netloc}${maskedPathQueryFragment(parts)}`;
+    return netloc === null ? "(unparseable URL)" : `//${netloc}${maskedPathQueryFragment(parts, true)}`;
   }
   if (!NETWORK_SCHEMES.has(scheme)) return !parts.query && !parts.fragment ? url : `${parts.scheme}:…`;
   const netloc = maskedNetloc(parts.netloc);
   if (netloc === null) return "(unparseable URL)";
-  return `${parts.scheme}://${netloc}${maskedPathQueryFragment(parts)}`;
+  return `${parts.scheme}://${netloc}${maskedPathQueryFragment(parts, true)}`;
 }
 
 export function stripInlineRefs(text: string): string {

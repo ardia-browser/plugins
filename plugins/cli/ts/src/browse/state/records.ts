@@ -76,7 +76,36 @@ const NON_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
   "proxy-authenticate",
 ]);
 
-const URL_HEADERS: ReadonlySet<string> = new Set(["location", "referer"]);
+const URL_HEADERS: ReadonlySet<string> = new Set(["location", "referer", "content-location"]);
+const EMBEDDED_URL = /(?:https?|wss?):\/\/[^\s"'<>]+/giu;
+const LINK_TARGET = /<([^>]+)>/gu;
+const REFRESH_URL = /(;\s*url\s*=\s*)(?:"([^"]+)"|'([^']+)'|([^;\s]+))/giu;
+
+function maskHeaderValue(normalized: string, raw: string): string {
+  if (URL_HEADERS.has(normalized)) return maskNetworkUrl(raw);
+  if (normalized === "link") {
+    return raw.replace(LINK_TARGET, (_match, target: string) => `<${maskNetworkUrl(target.trim())}>`);
+  }
+  if (normalized === "refresh") {
+    return raw.replace(
+      REFRESH_URL,
+      (_match, prefix: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+        if (dq !== undefined) return `${prefix}"${maskNetworkUrl(dq)}"`;
+        if (sq !== undefined) return `${prefix}'${maskNetworkUrl(sq)}'`;
+        return `${prefix}${maskNetworkUrl(bare ?? "")}`;
+      },
+    );
+  }
+  if (EMBEDDED_URL.test(raw)) {
+    EMBEDDED_URL.lastIndex = 0;
+    return raw.replace(EMBEDDED_URL, (match) => {
+      const trimmed = match.replace(/[),;]+$/u, "");
+      const suffix = match.slice(trimmed.length);
+      return `${maskNetworkUrl(trimmed)}${suffix}`;
+    });
+  }
+  return raw;
+}
 
 const SENSITIVE_HEADER_NAME =
   /authorization|cookie2?|token|secret|api[-_]?key|(?:access|private|client|signing)[-_]?key|passwd|password|passphrase|credential|session|csrf|xsrf|signature|(?:^|[-_])auth(?:$|[-_])/iu;
@@ -96,7 +125,7 @@ export function clipHeaders(headers: unknown): Json {
   for (const [name, value] of Object.entries(record(headers))) {
     if (isSensitiveHeader(name, value)) continue;
     const normalized = name.trim().toLowerCase();
-    const raw = URL_HEADERS.has(normalized) ? maskNetworkUrl(String(value)) : String(value);
+    const raw = maskHeaderValue(normalized, String(value));
     const kept = clip(raw, HEADER_VALUE_LIMIT) as string;
     used += codePointCount(name) + codePointCount(kept);
     if (used > HEADERS_LIMIT) {

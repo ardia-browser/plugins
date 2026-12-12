@@ -414,6 +414,25 @@ describe("network security and response bodies", () => {
     expect(maskNetworkUrl("/n")).toBe("/n");
     expect(maskNetworkUrl("wss://live.example/ws?token=ws-secret&room=1")).toBe("wss://live.example/ws?token=…&room=1");
     expect(maskNetworkUrl("//cdn.example/a?api_key=k1&v=2")).toBe("//cdn.example/a?api_key=…&v=2");
+    expect(maskNetworkUrl("https://example.com/reset/8f3k2D9xQ1zRmN4v")).toBe("https://example.com/reset/…");
+    expect(maskNetworkUrl("https://example.com/invite/abc123def456")).toBe("https://example.com/invite/…");
+    expect(maskNetworkUrl("https://example.com/magic/eyJhbGciOiJIUzI1NiJ9abc123")).toBe("https://example.com/magic/…");
+    expect(maskNetworkUrl("https://example.com/reset/email")).toBe("https://example.com/reset/email");
+    expect(maskNetworkUrl("https://example.com/api/v1/items/12345")).toBe("https://example.com/api/v1/items/12345");
+
+    expect(
+      clipHeaders({
+        Link: '<https://api.example/items?pageToken=eyJhbGciOi123&limit=20>; rel="next", </reset/8f3k2D9xQ1zRmN4v>; rel="canonical"',
+        Refresh: '0; url=https://example.com/callback?token=ref-tok-99&ok=1',
+        "Content-Location": "https://example.com/reset/8f3k2D9xQ1zRmN4v?code=c1",
+        "X-Next-Page": "https://api.example/next?api_key=leak-99&page=3",
+      }),
+    ).toEqual({
+      Link: '<https://api.example/items?pageToken=…&limit=20>; rel="next", </reset/…>; rel="canonical"',
+      Refresh: "0; url=https://example.com/callback?token=…&ok=1",
+      "Content-Location": "https://example.com/reset/…?code=…",
+      "X-Next-Page": "https://api.example/next?api_key=…&page=3",
+    });
 
     expect(keptHeaders({ Accept: "application/json", "X-Api-Key": "k", "X-Password": "pw" })).toEqual([{ accept: "application/json" }, true]);
     expect(keptHeaders({ Accept: "application/json", "X-Trace-Id": "t1" })).toEqual([{ accept: "application/json" }, false]);
