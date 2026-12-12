@@ -216,6 +216,7 @@ function numberText(value: Value): string {
 }
 
 const LEGACY_MANIFEST = 1n;
+const MANIFEST_V3 = 3n;
 
 function manifestCeiling(schema: JsonObject): bigint {
   const found: bigint[] = [];
@@ -248,7 +249,9 @@ export function manifestProblems(args: Args, manifest: JsonObject): string[] {
   const where = files.places(args["data_dir"] as string | undefined);
   const written = files.findSchema(where, SCHEMA).document;
   const schema = written ?? pluginSchema(where);
-  const ceiling = written !== undefined ? manifestCeiling(written) : manifestCeiling(schema) > 3n ? manifestCeiling(schema) : 3n;
+  const stated = manifestCeiling(written ?? schema);
+  const declared = manifest.get("manifest");
+  const ceiling = typeof declared === "bigint" && declared >= MANIFEST_V3 && stated < MANIFEST_V3 ? MANIFEST_V3 : stated;
   const [doc, early] = currentManifest(manifest, ceiling);
   if (doc === undefined) return early;
   if (doc.get("manifest") === 3n) return [...new Set([...early, ...v3Problems(doc)])];

@@ -28,6 +28,8 @@ export const RULES: Record<string, string> = {
   "help-text": "the top-level help (fixtures/frozen/root-help.json), the browse overview, and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
   "linux-gpui": "Linux now reads nested Chromium profiles. Check their complete captured profile outcomes with the Linux control diagnostic for invalid control files.",
   "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
+  "stale-schema-ceiling":
+    "a plugin.schema.json an older Ardia wrote can't state a manifest ceiling under 3 for a manifest of 3 or more, since this CLI checks manifest 3 itself, so a manifest 9 refusal says Ardia reads up to 3 where the capture said 1 (src/plugin-rules.ts)",
 };
 
 const LINUX_OFFLINE = 'ardia: Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.';
@@ -106,9 +108,12 @@ function frozenMarker(text: string): string {
 
 const V3_LEGACY_CHECK_NOW = "  title isn't a key of a manifest v3 plugin\n  id must be 1 to 64 lowercase letters, digits and dashes\n  a plugin needs main, a dock, a slot or a contribution\n";
 const V3_LEGACY_CHECK_THEN = "  manifest 3 needs a newer Ardia (this one reads up to 2)\n";
+const STALE_SCHEMA_CEILING_NOW = "  manifest 9 needs a newer Ardia (this one reads up to 3)\n";
+const STALE_SCHEMA_CEILING_THEN = "  manifest 9 needs a newer Ardia (this one reads up to 1)\n";
 
 function swapped(text: string): string {
   let out = text.includes(V3_LEGACY_CHECK_NOW) ? text.split(V3_LEGACY_CHECK_NOW).join(V3_LEGACY_CHECK_THEN) : text;
+  out = out.split(STALE_SCHEMA_CEILING_NOW).join(STALE_SCHEMA_CEILING_THEN);
   for (const swap of frozenSwaps()) if (out.includes(swap.now)) out = out.split(swap.now).join(swap.then);
   return out;
 }
