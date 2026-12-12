@@ -69,6 +69,15 @@ export const REFUSAL_HINTS: Readonly<Record<string, string>> = {
   "on a tab that isn't off-screen": "Ardia sets a viewport only on a tab it has taken off-screen, which `ardia browse set viewport <w> <h>` does for a tab this session opened and never showed",
 };
 
+export const OLDER_ENGINE_REASONS: ReadonlySet<string> = new Set([
+  "to that target",
+  "to that URL",
+  "on a tab the ardia command didn't open",
+  "with that option",
+  "on a tab that isn't off-screen",
+]);
+export const ON_PURPOSE_REASONS: ReadonlySet<string> = new Set(["on the browser target", "with browserContextId", "on a token connection"]);
+
 export function refusalReason(text: string, method: string): string {
   const refusal = text.indexOf(POLICY_REFUSAL);
   const said = refusal < 0 ? text : text.slice(0, refusal);
@@ -138,6 +147,14 @@ export function notYetMessage(command: string | null | undefined, method: string
   );
 }
 
+function onPurposeMessage(command: string | null | undefined, method: string, why: string, refusal: string): string {
+  const what = command ? `\`${command}\` needs ${method}` : `${method} is needed`;
+  return (
+    `${what}, which this Ardia blocks on purpose ${why} (${refusal}). It would act on every profile, private ones ` +
+    `included, not only the tab this command drives, so updating Ardia won't allow it. Instead: ${insteadFor(command)}`
+  );
+}
+
 export class Gated extends BrowseError {
   readonly refusal: string;
 
@@ -153,9 +170,12 @@ export class Gated extends BrowseError {
     let message: string;
     if (NOT_YET_REASONS.has(why)) {
       message = notYetMessage(command, method, refusal);
+    } else if (ON_PURPOSE_REASONS.has(why)) {
+      message = onPurposeMessage(command, method, why, refusal);
     } else if (why) {
       const hint = Object.hasOwn(REFUSAL_HINTS, why) ? REFUSAL_HINTS[why] : undefined;
-      message = `${what}, which this Ardia allows for the ardia command, but not ${why} (${refusal})` + (hint ? `: ${hint}` : "") + `. Ardia ${FULL_CONTROL_ARDIA} or later has no such limit`;
+      const update = OLDER_ENGINE_REASONS.has(why) ? `. Ardia ${FULL_CONTROL_ARDIA} or later has no such limit` : "";
+      message = `${what}, which this Ardia allows for the ardia command, but not ${why} (${refusal})` + (hint ? `: ${hint}` : "") + update;
     } else {
       message = notYetMessage(command, method, refusal);
     }
