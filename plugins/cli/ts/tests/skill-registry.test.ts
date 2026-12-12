@@ -28,6 +28,7 @@ test("the checker catches unknown commands, flags, launch options and bad batch 
   expect(checkCommand("ardia tabs --usagee")[0]).toContain("unrecognized arguments");
   expect(checkCommand("ardia frob")[0]).toContain("unknown command");
   expect(checkCommand(`ardia browse batch "click @e1" "fil @e2 x"`)[0]).toContain("fil");
+  expect(checkCommand("ardia browse stream enable --url-file stream.url")).toEqual([]);
   for (const good of ["ardia browse goto example.com", "ardia --port 9222 browse snapshot -i", "ardia call run -p command=newTab", "ardia skills status", "ardia browse perf insight --reload --crux", "ardia browse <command> --help"]) {
     expect(checkCommand(good), good).toEqual([]);
   }
