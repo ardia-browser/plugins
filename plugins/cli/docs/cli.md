@@ -921,7 +921,8 @@ POST http://127.0.0.1:8792/api/events → 200
   already captures it (`network requests`, HAR, `set offline`), and leaves it on until the session lets the tab go, so
   later actions don't turn it on and off again; each action listens only while it runs. Afterwards it waits for the
   requests the action started to be answered (headers in; a response body the page never reads doesn't hold it up), for
-  a quiet 50 ms with none (120 ms after the last network event when there were some), and for `DOMContentLoaded` if
+  a quiet 50 ms with none (25 ms when nothing on the page changed either, 120 ms after the last network event when
+  there were some), and for `DOMContentLoaded` if
   the action navigated, at most 1.5 s; past that it says the page was still busy. Background requests neither hold it
   up nor restart the quiet window: pings and beacons, CSP reports, images, media, fonts, prefetches,
   manifests, event streams and WebSockets, requests to known analytics, tag-manager, ad and video-QoS hosts

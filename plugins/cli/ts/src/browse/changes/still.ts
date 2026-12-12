@@ -101,6 +101,7 @@ export class ReadAhead {
   constructor(
     private readonly state: State,
     private readonly page: Page,
+    readonly after: number,
   ) {
     this.allowed = !WASTED.delete(page);
   }

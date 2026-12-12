@@ -54,7 +54,8 @@ export const REACTION_CALL_TIMEOUT = 1.0;
 export const FIRST_QUIET = 0.05;
 export const UNTOUCHED_QUIET = 0.025;
 export const QUIET = 0.12;
-export const AHEAD_AFTER = 0.015;
+export const AHEAD_AFTER = 0.003;
+export const AHEAD_AFTER_SCROLL = 0.015;
 export const POLL = 0.025;
 export const STOP_TIMEOUT = 2.0;
 export const STALE_REQUEST = 1.5;
@@ -364,8 +365,8 @@ export class NetworkWatch {
       const left = deadline - now;
       let waitFor = busy ? Math.min(step, left) : since < quiet ? Math.min(Math.max(quiet - since, 0.002), left) : Math.min(step, left);
       if (ahead !== null && !busy) {
-        if (since >= AHEAD_AFTER) ahead.begin();
-        else waitFor = Math.min(waitFor, Math.max(AHEAD_AFTER - since, 0.002));
+        if (since >= ahead.after) ahead.begin();
+        else waitFor = Math.min(waitFor, Math.max(ahead.after - since, 0.002));
       }
       if (!asked && this.silent()) waitFor = Math.min(waitFor, Math.max(UNTOUCHED_QUIET - since, 0.002));
       await this.waitOrWake(waitFor);
@@ -1005,7 +1006,7 @@ async function finish(
 ): Promise<Report> {
   const state = ctx.state;
   let settledNow: boolean;
-  const ahead = new ReadAhead(state, page);
+  const ahead = new ReadAhead(state, page, ctx.command === "scroll" ? AHEAD_AFTER_SCROLL : AHEAD_AFTER);
   try {
     const settling = clock();
     settledNow = await watch.settle(() => navigationBusy(page, navigations), false, ahead);
