@@ -669,7 +669,11 @@ on. `tab active` picks the page shown in Ardia's last focused window: on the tok
 on `--port`/`--ws` test servers, or when that route fails, the page that's visible and focused, else one that's
 visible (each tab is probed through a flat session and an isolated world, then detached). It errors (`no_tab`) only
 when there's no such page, as on New Tab. Once a session's tab closes it doesn't move on to whatever the user is
-looking at: commands fail with `tab_gone` until `tab active`, `tab <id>` or `open`. A tab taken with `tab active` is
+looking at: commands fail with `tab_gone` until `tab active`, `tab <id>` or `open`. The one exception is a tab the
+session opened whose whole window Ardia closed, as it does with the hidden window its ad blocker starts in (a tab
+`Target.createTarget` makes in Ardia's first seconds can land there): when an extension page is open, the session notes
+the window of each tab it opens, and when the tab and that window are both gone, the next command reopens the tab's last address in a new tab of the
+session's own and says so in a `→` notice. A tab closed on its own, or one picked with `tab active`, is never reopened. A tab taken with `tab active` is
 the user's: the session reads it, clicks and types in it, but `open` never navigates it: it opens its own background
 tab, as with no tab, and its answer's first line says so (`→ Opened in a new background tab [t2];
 the tab you picked with \`tab active\` [t1] is unchanged (\`open --here <url>\` navigates it, \`tab t1\` goes back)`,
@@ -1300,7 +1304,9 @@ still cleaned up when it lands, as for any command.
 `pdf` write the files it names and `read --http` fetches through the daemon, as they do from a shell. Actions made through `page` (`click`, `fill`, `type`, `press`, `select`,
 `check`, `uncheck`, `hover`, `focus`, `dblclick`, `keyboard`, `scroll`) wait for the page to settle (network and the
 DOM's reaction) but skip the change report's snapshots and text; pass `{receipt: true}` as their last argument for the
-report. `browse('click', …)` is the command as typed, with its report. `page.evaluate(fn, ...args)` (also `page.eval`)
+report. They also take Playwright's `{timeout: ms}` (on `page.*` and on locators; above 0 and up to 600000): the action
+waits that long for its element to appear (3 s without it), and it is the step's deadline for what the command waits
+on; any other value throws a TypeError before anything runs. `browse('click', …)` is the command as typed, with its report. `page.evaluate(fn, ...args)` (also `page.eval`)
 is `eval` of `(fn)(...args)` in the page's main world, the arguments JSON. `page.$eval(sel, fn, ...args)` calls `fn`
 with the first match (failing when none matches) and `page.$$eval(sel, fn, ...args)` with an array of every match;
 their selector is written into the expression as a literal, so `eval`'s quoting repair fixes an unquoted attribute
@@ -3312,6 +3318,14 @@ these. Each is a decision, not a gap: the parity cases and the tests named below
   `wait --state` can't run on Python (plugins#18). Before the command, `--state` is still refused as a launch option on
   both. The AI plugin sends `wait --state=`. Tests: `json-intent.test.ts` and the grammar test's one recorded split
   difference.
+- `ardia browse wait --load` with no state, or with a flag right after it (`wait --load --timeout 5000`), waits for
+  `load`; Python answers `--load needs a value` (or takes the flag as the state). The native launcher, the client, `batch` and
+  the daemon all read `--load`/`-l` this way (the AI plugin's guard keeps Python's grammar); a word that isn't a flag is still the state, and an
+  unknown one is still `--load takes load, domcontentloaded or networkidle`. Tests: `odysseys-pareto.test.ts`,
+  `takeover-208-wait-args.test.ts`.
+- `ardia browse cdp <Domain.method> '<json>'`: one JSON object right after the method is the call's params, as
+  `--params <json>` is; Python answers the usage line. Giving it and `--params` both is a usage error, and so is any
+  other word after the method. Tests: `odysseys-pareto.test.ts`.
 - `ardia browse`: stdin over the daemon's 16 MiB request limit, or a request line the envelope pushes over it, fails
   before the client connects; Python's client connects, sends, and reports the daemon dropping it. Both answer "closed
   the connection before taking the command" with exit 2, but only Python's left the daemon a dropped connection

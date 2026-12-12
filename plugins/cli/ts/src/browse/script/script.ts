@@ -261,10 +261,28 @@ export function refusedCall(given: unknown): Answer | null {
 }
 
 
-async function answerCall(ctx: Ctx, argv: string[], index: number, light: boolean, full = false, target: string | null = null, runHeals?: string[]): Promise<Answer> {
+function stepTimeoutOf(request: Request): number | null {
+  const given = request["timeout_ms"];
+  return typeof given === "number" && Number.isFinite(given) && given > 0 ? Math.min(given, MAX_TIMEOUT * 1000) : null;
+}
+
+async function answerCall(
+  ctx: Ctx,
+  argv: string[],
+  index: number,
+  light: boolean,
+  full = false,
+  target: string | null = null,
+  runHeals?: string[],
+  stepTimeoutMs: number | null = null,
+): Promise<Answer> {
   const name = canonical(argv[0] as string);
   const options: Record<string, unknown> = light ? { settle_only: true } : {};
   if (full) options["full"] = true;
+  if (stepTimeoutMs !== null) {
+    options["timeout_ms"] = stepTimeoutMs;
+    options["step_timeout_ms"] = stepTimeoutMs;
+  }
   const onHeal = (note: string): void => {
     runHeals?.push(note);
     flag("followed_redrawn_ref", true);
@@ -839,6 +857,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
   if (light) run.receiptsSkipped += 1;
   const extra = request["options"];
   const full = extra !== null && typeof extra === "object" && !Array.isArray(extra) && (extra as Record<string, unknown>)["full"] === true;
+  const stepTimeoutMs = stepTimeoutOf(request);
   let ok = false;
   try {
     const answer = await run.runGated(target, exclusive, (resolved, final) =>
@@ -849,12 +868,12 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
           if (run.moved(target, resolved)) return run.regate(final, index);
           return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
-            let out = await answerCall(run.ctx, words, index, light, full, target, run.heals);
+            let out = await answerCall(run.ctx, words, index, light, full, target, run.heals, stepTimeoutMs);
             if (!out.ok && out.code === "tab_moved" && run.moved(target, resolved)) return run.regate(final, index);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
                 if (await run.adoptedElsewhere(target, resolved)) return run.regate(final, index);
-                if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null, run.heals);
+                if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null, run.heals, stepTimeoutMs);
               } catch (error) {
                 out = pageFailure(error, index);
               }

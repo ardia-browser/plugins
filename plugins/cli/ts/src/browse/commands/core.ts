@@ -311,6 +311,11 @@ async function createProfileTarget(state: State, profile: string): Promise<{ tar
   }
 }
 
+async function reopenLostTab(state: State, url: string | null): Promise<string> {
+  const page = await newTab(new Ctx(state, {}, process.cwd(), {}, null, "open"), url);
+  return page.targetId;
+}
+
 export async function newTab(
   ctx: Ctx,
   url: string | null,
@@ -366,6 +371,10 @@ export async function newTab(
   state.created.add(targetId);
   state.registry.noteOpened(state.instance, targetId);
   if (!state.targetInfos.has(targetId)) state.targetInfos.set(targetId, { targetId, url: "about:blank", title: "", type: "page" });
+  if (profile === null) {
+    if (state.extensionPageBeside(targetId)) await state.noteTabWindow(targetId);
+    state.reopenLost ??= (lostUrl) => reopenLostTab(state, lostUrl);
+  }
   state.pairOpenedLater(targetId);
   state.tabId(targetId);
   if (label) {

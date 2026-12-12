@@ -81,7 +81,7 @@ function validatedRegex(source: string, rawFlags: unknown): [string, string] {
 export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(
     argv,
-    { "--text": "value", "--exact": "bool", "--regex": "value", "--flags": "value", "--url": "value", "--load": "value", "--fn": "value", "--state": "value", "--timeout": "value", "--download": "bool", "--isolated": "bool", "--main-world": "bool" },
+    { "--text": "value", "--exact": "bool", "--regex": "value", "--flags": "value", "--url": "value", "--load": "optional", "--fn": "value", "--state": "value", "--timeout": "value", "--download": "bool", "--isolated": "bool", "--main-world": "bool" },
     { "-t": "--text", "-u": "--url", "-l": "--load", "-f": "--fn" },
   );
   if (options["text"] !== undefined && options["regex"] !== undefined) throw new Usage("give --text or --regex, not both");
@@ -194,7 +194,7 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
     return new Result({ url: page.url, waited: "url" }, page.url);
   }
   if (options["load"] !== undefined) {
-    const until = options["load"] as string;
+    const until = options["load"] === true ? "load" : String(options["load"]);
     if (!["load", "domcontentloaded", "networkidle"].includes(until)) throw new Usage("--load takes load, domcontentloaded or networkidle");
     await page.refreshFrames();
     await waitForLoad(page, page.loader(page.mainFrame), timeout, until);

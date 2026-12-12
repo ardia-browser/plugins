@@ -94,7 +94,16 @@ export type StateConfig = {
   dataRoot?: string | null;
 };
 
-export type LostTab = { target: string; app: string | undefined; tab: string | undefined; generation: unknown; opened: boolean; borrowed: boolean };
+export type LostTab = {
+  target: string;
+  app: string | undefined;
+  tab: string | undefined;
+  generation: unknown;
+  opened: boolean;
+  borrowed: boolean;
+  window?: number | null;
+  url?: string;
+};
 export type Listener = (page: Page | null, method: string, params: Json, session?: string | null) => void;
 export type Probe = [boolean, boolean];
 export type TabRow = Record<string, unknown> & { tabId: string };
@@ -316,6 +325,8 @@ export class State extends Refs implements temptabs.TempTabState {
   private committedTab = false;
   attached: string | null = null;
   lostTab: LostTab | null = null;
+  readonly tabWindows = new Map<string, number>();
+  reopenLost: ((url: string | null) => Promise<string>) | null = null;
   notice: string | null = null;
   pinnedTarget: string | null = null;
   mustClose = new Set<string>();
@@ -493,6 +504,9 @@ export class State extends Refs implements temptabs.TempTabState {
   forgetTarget(targetId: string): void {
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
+    const lastUrl = page?.url || String(this.targetInfos.get(targetId)?.["url"] ?? "");
+    const window = this.tabWindows.get(targetId) ?? null;
+    this.tabWindows.delete(targetId);
     this.pages.delete(targetId);
     if (![...this.pages.values()].some((other) => other.overrides?.has("Ardia.setLeanMode"))) {
       this.leases.delete("lean");
@@ -524,6 +538,8 @@ export class State extends Refs implements temptabs.TempTabState {
         generation: this.appGenerations.get(targetId) ?? null,
         opened: wasOpened,
         borrowed: this.attached === targetId,
+        window,
+        url: lastUrl,
       };
       this.current = null;
     }
@@ -1056,6 +1072,48 @@ export class State extends Refs implements temptabs.TempTabState {
 
   tabBusy: (targetId: string) => boolean = () => false;
 
+  extensionPageBeside(targetId: string): boolean {
+    for (const [other, info] of this.targetInfos) if (other !== targetId && String(info["url"] ?? "").startsWith("chrome-extension://")) return true;
+    return false;
+  }
+
+  async noteTabWindow(targetId: string): Promise<void> {
+    let found: Record<string, unknown>;
+    try {
+      found = await (this.browser as Browser).send("Browser.getWindowForTarget", { targetId });
+    } catch (error) {
+      if (quiet(error)) return;
+      throw error;
+    }
+    const windowId = found["windowId"];
+    if (typeof windowId === "number" && this.targetInfos.has(targetId)) this.tabWindows.set(targetId, windowId);
+  }
+
+  private async windowGone(windowId: number): Promise<boolean> {
+    try {
+      await (this.browser as Browser).send("Browser.getWindowBounds", { windowId });
+      return false;
+    } catch (error) {
+      if (error instanceof CdpError && /window not found|no window/iu.test(error.cdpMessage)) return true;
+      if (quiet(error)) return false;
+      throw error;
+    }
+  }
+
+  private async reopenAfterWindowClosed(lost: LostTab | null): Promise<string | null> {
+    const reopen = this.reopenLost;
+    if (lost === null || reopen === null || !lost.opened || lost.borrowed || lost.app !== undefined) return null;
+    if (lost.window === undefined || lost.window === null || !(await this.windowGone(lost.window))) return null;
+    const gone = lost.tab ? ` [${lost.tab}]` : "";
+    const url = lost.url && !lost.url.startsWith("about:") ? lost.url : null;
+    this.lostTab = null;
+    const targetId = await reopen(url);
+    this.notice =
+      `→ Ardia closed the window that held this session's tab${gone} (a window it keeps for itself, like the one its ad blocker ` +
+      `starts in), so the session reopened ${url ?? "a blank page"} in a tab of its own: [${this.tabId(targetId)}]`;
+    return targetId;
+  }
+
   async followLostTab(): Promise<string> {
     const lost = this.lostTab;
     const gone = lost?.tab ? ` [${lost.tab}]` : "";
@@ -1096,6 +1154,8 @@ export class State extends Refs implements temptabs.TempTabState {
         );
       }
     }
+    const reopened = await this.reopenAfterWindowClosed(lost);
+    if (reopened !== null) return reopened;
     throw new BrowseError(`This session's tab${gone} is gone (closed, or Ardia replaced its page and didn't say which page took over). ${fix}`, null, "tab_gone");
   }
 

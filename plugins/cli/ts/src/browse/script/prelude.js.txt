@@ -224,11 +224,21 @@
     }
     return out;
   };
+  const MAX_STEP_TIMEOUT_MS = 600000;
+  const stepTimeout = (options, label) => {
+    if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
+    const ms = options.timeout;
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_STEP_TIMEOUT_MS) {
+      throw new TypeError(`${label} takes timeout as milliseconds above 0 and up to ${MAX_STEP_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
+    }
+    return ms;
+  };
   const actFlags = (options, table, label, extra = []) => {
     if (!plainObject(options)) return [];
-    const allowed = [...Object.keys(table), ...extra, "receipt"];
+    const allowed = [...Object.keys(table), ...extra, "timeout", "receipt"];
     const unknown = Object.keys(options).filter((key) => options[key] !== undefined && !allowed.includes(key));
     if (unknown.length > 0) throw new TypeError(`${label} doesn't take ${unknown.join(", ")}; it takes ${allowed.join(", ")}`);
+    stepTimeout(options, label);
     return flags(options, table);
   };
   const trailing = (args) => (args.length > 0 && plainObject(args[args.length - 1]) ? [args.slice(0, -1), args[args.length - 1]] : [args, undefined]);
@@ -707,7 +717,8 @@
       }
       return answer;
     };
-    const pCall = (argv, options) => request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt) })).then(track);
+    const pCall = (argv, options, timeoutMs = null) =>
+      request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt), ...(timeoutMs === null ? {} : { timeout_ms: timeoutMs }) })).then(track);
     const pCallWith = (argv, extra) => request("call", bind({ argv: argv.flat().map(String), ...(extra ? { options: extra } : {}) })).then(track);
     const pBrowse = (...argv) => request("call", bind({ argv: argv.flat().map(String) })).then(track);
     const pAbsolute = (url) => absoluteOn(url, pBrowse);
@@ -734,7 +745,7 @@
       return pBrowse("wait", ...words(what), ...flags(options, { text: "--text", url: "--url", load: "--load", fn: "--fn", state: "--state", timeout: "--timeout" })).then(text);
     };
     const runAct = (argv, options) => {
-      const pending = pCall(argv, options);
+      const pending = pCall(argv, options, stepTimeout(options, `page.${argv[0]}()`));
       const epoch = slot.epoch;
       return pending.then((answer) => {
         if (options && options.receipt === true) {
