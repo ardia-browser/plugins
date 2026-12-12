@@ -194,6 +194,7 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
     return new Result({ url: page.url, waited: "url" }, page.url);
   }
   if (options["load"] !== undefined) {
+    if (options["load"] === true && args.length > 0) throw new Usage("--load takes load, domcontentloaded or networkidle");
     const until = options["load"] === true ? "load" : String(options["load"]);
     if (!["load", "domcontentloaded", "networkidle"].includes(until)) throw new Usage("--load takes load, domcontentloaded or networkidle");
     await page.refreshFrames();

@@ -1101,13 +1101,13 @@ export class State extends Refs implements temptabs.TempTabState {
     return typeof windowId === "number" ? windowId : null;
   }
 
-  private async windowGone(windowId: number): Promise<boolean> {
+  private async windowState(windowId: number): Promise<"gone" | "open" | "unknown"> {
     try {
       await (this.browser as Browser).send("Browser.getWindowBounds", { windowId });
-      return false;
+      return "open";
     } catch (error) {
-      if (error instanceof CdpError && /window not found|no window/iu.test(error.cdpMessage)) return true;
-      if (quiet(error)) return false;
+      if (error instanceof CdpError && /window not found|no window/iu.test(error.cdpMessage)) return "gone";
+      if (quiet(error)) return "unknown";
       throw error;
     }
   }
@@ -1124,7 +1124,12 @@ export class State extends Refs implements temptabs.TempTabState {
   private async reopenOnce(lost: LostTab | null): Promise<string | null> {
     const reopen = this.reopenLost;
     if (lost === null || reopen === null || !lost.opened || lost.borrowed || lost.app !== undefined) return null;
-    if (lost.window === undefined || lost.window === null || !(await this.windowGone(lost.window))) return null;
+    if (lost.window === undefined || lost.window === null) return null;
+    const win = await this.windowState(lost.window);
+    if (win !== "gone") {
+      if (win === "open" && this.lostTab === lost) lost.window = null;
+      return null;
+    }
     const gone = lost.tab ? ` [${lost.tab}]` : "";
     const url = lost.url && !lost.url.startsWith("about:") ? lost.url : null;
     this.lostTab = null;

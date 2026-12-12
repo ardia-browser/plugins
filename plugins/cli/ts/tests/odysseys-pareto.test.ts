@@ -9,7 +9,7 @@ import { Ctx } from "../src/browse/commands/ctx.ts";
 import * as commandsIndex from "../src/browse/commands/index.ts";
 import { parse } from "../src/browse/commands/parse.ts";
 import { DAEMON_GRAMMAR, pluginVerdict } from "../src/browse/plugin-grammar.ts";
-import { sleep } from "../src/browse/cdp/cancel.ts";
+import { Cancelled, sleep } from "../src/browse/cdp/cancel.ts";
 import { wireParams } from "../src/browse/cdp/params.ts";
 import { BrowseError, CdpError, Usage } from "../src/browse/daemon-errors.ts";
 import { Result } from "../src/browse/daemon/render.ts";
@@ -98,6 +98,11 @@ describe("wait --load takes an optional state", () => {
       const wrong = await failureOf(() => dispatch(ctx, "wait", ["--load", "bogus"]));
       expect(wrong).toBeInstanceOf(Usage);
       expect(wrong.text).toBe("--load takes load, domcontentloaded or networkidle");
+      for (const bad of [["--load", "-5"], ["--load", "--timeout", "5000", "extra"]]) {
+        const rejected = await failureOf(() => dispatch(ctx, "wait", bad));
+        expect(rejected).toBeInstanceOf(Usage);
+        expect(rejected.text).toBe("--load takes load, domcontentloaded or networkidle");
+      }
       expect(seen).toHaveLength(5);
     } finally {
       spy.mockRestore();
@@ -495,13 +500,48 @@ describe("a session's tab that Ardia closes with its window", () => {
   });
 
   test("a tab closed on its own while its window stays open is still tab_gone, and nothing is reopened", async () => {
-    const { world } = startup();
+    const { world, hidden } = startup();
     const state = world.session("s1");
     await command(state, "open", ["https://www.google.com/"]);
     world.closeTab("T-CLI-1");
     const failure = await failureOf(() => command(state, "get", ["url"]));
     expect(failure.code).toBe("tab_gone");
     expect(createCount(state)).toBe(1);
+    world.closeWindow(hidden);
+    const later = await failureOf(() => command(state, "get", ["url"]));
+    expect(later.code).toBe("tab_gone");
+    expect(createCount(state)).toBe(1);
+  });
+
+  test("cancelling recovery while attaching cleans up the blank replacement tab and retries recovery next time", async () => {
+    const { world, hidden } = startup();
+    const state = world.session("s1");
+    await command(state, "open", ["https://www.google.com/"]);
+    world.closeWindow(hidden);
+    const originalPage = state.page.bind(state);
+    let abortedOnce = false;
+    const spy = spyOn(state, "page").mockImplementation(async (targetId?: string | null) => {
+      if (!abortedOnce && targetId === "T-CLI-2") {
+        abortedOnce = true;
+        throw new Cancelled();
+      }
+      return originalPage(targetId);
+    });
+    try {
+      const caught = await command(state, "get", ["url"]).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(caught).toBeInstanceOf(Cancelled);
+      expect(state.current).toBeNull();
+      expect(state.mustClose.has("T-CLI-2")).toBe(true);
+      expect(state.lostTab?.url).toBe("https://www.google.com/");
+    } finally {
+      spy.mockRestore();
+    }
+    const recovered = await command(state, "get", ["url"]);
+    expect(recovered.text).toBe("https://www.google.com/");
+    expect(state.current).toBe("T-CLI-3");
   });
 
   test("when Ardia won't say which window a tab is in, a loss stays tab_gone", async () => {
