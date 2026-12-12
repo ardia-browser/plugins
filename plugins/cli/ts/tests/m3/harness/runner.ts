@@ -133,11 +133,11 @@ export function expectedOf(name: string, scenario: Scenario, source: Source = so
   const raw = readExpectation(name, source.result);
   const subs = raw["subs"] as JsonRecord;
   const result: RunResult = { root: String(subs["root"]), transcript: source.transcript, steps: raw["steps"] as Step[], files: raw["files"] as JsonRecord, subs };
-  return normalized(result, null, racyOf(scenario), rewriter(namesFor(scenario)));
+  return normalized(result, null, racyOf(scenario), rewriter(namesFor(scenario)), true);
 }
 
-export function shapedOf(result: RunResult, scenario: Scenario, unstable: number[] | null = null): Shaped {
-  return normalized(result, unstable, racyOf(scenario), rewriter(namesFor(scenario)));
+export function shapedOf(result: RunResult, scenario: Scenario, unstable: number[] | null = null, replay = false): Shaped {
+  return normalized(result, unstable, racyOf(scenario), rewriter(namesFor(scenario)), replay);
 }
 
 export function checkedProtocol(result: RunResult, label: string): string[] {
@@ -206,7 +206,7 @@ export class Harness {
     const mode = `replay ${impl}`;
     const result = await this.side(scenario, label, impl, source.transcript);
     const differences = tapDifferences(result.tap);
-    differences.push(...compared(expectedOf(scenario.name, scenario, source) as unknown as Record<string, unknown>, shapedOf(result, scenario) as unknown as Record<string, unknown>, LIVE));
+    differences.push(...compared(expectedOf(scenario.name, scenario, source) as unknown as Record<string, unknown>, shapedOf(result, scenario, null, true) as unknown as Record<string, unknown>, LIVE));
     differences.push(...checkedProtocol(result, impl));
     differences.push(...checkedRows(result, impl, impl, scenario));
     return { name: scenario.name, mode, ok: differences.length === 0, differences };

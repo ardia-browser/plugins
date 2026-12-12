@@ -217,7 +217,7 @@ export function scriptSource(args: string[], cwd: string, expand: (path: string)
     try {
       source = readFilePath(fileArg);
     } catch (error) {
-      throw new Usage(`Can't read ${fileArg}: ${strerror(error)}`);
+      throw new Usage(`Can't read ${fileArg}: ${strerror(error)}`, null, "file_error");
     }
   } else if (first !== undefined && first !== "-") {
     const repl = Boolean(options["repl"]);
@@ -226,7 +226,7 @@ export function scriptSource(args: string[], cwd: string, expand: (path: string)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if ((code !== undefined && !INLINE_READ_ERRORS.has(code)) || !inlineCode(first, repl)) {
-        throw new Usage(`Can't read ${first}: ${strerror(error)}`);
+        throw new Usage(`Can't read ${first}: ${strerror(error)}`, null, "file_error");
       }
       source = first;
     }

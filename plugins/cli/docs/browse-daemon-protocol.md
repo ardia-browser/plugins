@@ -73,6 +73,8 @@ the child's exit status or the signal that killed it (status 0 is the daemon fin
 One line of JSON (UTF-8, ending in `\n`) per connection, at most 16 MiB (16,777,216 bytes) including the newline. The daemon first checks
 the peer's uid (`LOCAL_PEERCRED`) and closes the connection if it isn't its own. A line over the limit, a line that
 isn't a JSON object, or a client that sends nothing for 30 s gets the connection closed with no answer.
+A JSON request with a malformed argument list, option values or environment receives a `usage` error before dispatch.
+A persistent client can send its next request on the same connection.
 
 | Field | Type | Meaning |
 |---|---|---|

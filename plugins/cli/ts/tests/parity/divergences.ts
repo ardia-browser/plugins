@@ -5,7 +5,8 @@ import { renderAt as renderRootHelp } from "../../src/help.ts";
 import { TAGGED_CODES } from "../../src/browse/remedies.ts";
 import { SKILL_FILES } from "../../src/skill-files.ts";
 import type { Body, Comparable } from "./compare.ts";
-import type { Py } from "./pyjson.ts";
+import type { Case } from "./cases.ts";
+import { isObject, type Py, type PyObject } from "./pyjson.ts";
 import { stripEnvelopeRemedies } from "../remedy-strip.ts";
 import { codePointCount } from "../../src/util/codepoints.ts";
 
@@ -25,8 +26,27 @@ export const RULES: Record<string, string> = {
   "skill-docs":
     "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the raw CDP part of references/automation.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
   "help-text": "the top-level help (fixtures/frozen/root-help.json), the browse overview, and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
+  "linux-gpui": "Linux now reads nested Chromium profiles. Check their complete captured profile outcomes with the Linux control diagnostic for invalid control files.",
   "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
 };
+
+const LINUX_OFFLINE = 'ardia: Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.';
+const MAC_OFFLINE = "ardia: Ardia isn't running, or Command Line isn't installed (Settings › Plugins).";
+
+export function linuxProfileExpectation(kase: Case, linux: PyObject): PyObject {
+  const profile = kase.expected;
+  if (!profile || !["pinned", "history", "scripts uninstall"].includes(kase.command)) return linux;
+  const files = new Map(kase.files);
+  if (!files.has("data/Chromium/ArdiaControl.json") || files.has("data/ArdiaControl.json")) return linux;
+  const offline = linux.get("stderr");
+  if (linux.get("status") !== 2n || !isObject(offline) || offline.get("text") !== `${LINUX_OFFLINE}\n`) return linux;
+  const stderr = profile.get("stderr");
+  const message = isObject(stderr) ? stderr.get("text") : null;
+  if (typeof message !== "string" || !message.startsWith(MAC_OFFLINE)) return profile;
+  const expected = new Map(profile);
+  expected.set("stderr", new Map([["text", LINUX_OFFLINE + message.slice(MAC_OFFLINE.length)]]));
+  return expected;
+}
 
 type Swap = { now: string; then: string };
 

@@ -124,9 +124,9 @@ export function handlerOf(name: string): Handler | undefined {
 
 export function unknownCommand(name: string): Usage {
   const guess = closest(name, [...Object.keys(OWNERS), ...Object.keys(ALIASES)].filter((known) => !Object.hasOwn(SKIPPED, known)));
-  if (guess === undefined) return new Usage(`Unknown command: ${name}. Run \`ardia browse --help\``);
+  if (guess === undefined) return new Usage(`Unknown command: ${name}. Run \`ardia browse --help\``, null, "unknown_command");
   flag("did_you_mean", true);
-  return new Usage(`Unknown command: ${name}. Did you mean \`ardia browse ${guess}\`? Run \`ardia browse --help\` for the rest`);
+  return new Usage(`Unknown command: ${name}. Did you mean \`ardia browse ${guess}\`? Run \`ardia browse --help\` for the rest`, null, "unknown_command");
 }
 
 const HELP_WORDS = new Set(["--help", "-h"]);

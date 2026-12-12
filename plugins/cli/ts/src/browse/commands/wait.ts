@@ -73,7 +73,7 @@ function validatedRegex(source: string, rawFlags: unknown): [string, string] {
   try {
     new RegExp(source, flags);
   } catch (error) {
-    throw new Usage(`Invalid --regex pattern: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Usage(`Invalid --regex pattern: ${error instanceof Error ? error.message : String(error)}`, null, "usage");
   }
   return [source, flags];
 }
@@ -89,6 +89,9 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
   if (options["exact"] && options["text"] === undefined) throw new Usage("--exact only goes with --text");
   if (options["state"] !== undefined && (options["text"] !== undefined || options["regex"] !== undefined)) throw new Usage("--state doesn't go with --text or --regex");
   if ((options["text"] !== undefined || options["regex"] !== undefined) && args.length > 1) throw new Usage("wait --text/--regex takes at most one selector");
+  const wanted = options["state"] === undefined ? "visible" : String(options["state"]);
+  if (!VALID_STATES.has(wanted)) throw new Usage(`--state takes visible, hidden, attached or detached, not ${wanted}`, null, "usage");
+  const regex = options["regex"] === undefined ? null : validatedRegex(options["regex"] as string, options["flags"]);
   const rawTimeout = options["timeout"];
   const timeout = rawTimeout !== undefined ? Number(rawTimeout) / 1000 : ctx.timeout;
   if (rawTimeout !== undefined && (String(rawTimeout).trim() === "" || !Number.isFinite(timeout) || timeout < 0)) {
@@ -113,8 +116,8 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
     if (!parseRef(selector) && NTH_SUFFIX.test(selector)) flag("selector_nth", true);
     let query: TextQuery;
     let label: string;
-    if (options["regex"] !== undefined) {
-      const [source, flags] = validatedRegex(options["regex"] as string, options["flags"]);
+    if (regex !== null) {
+      const [source, flags] = regex;
       query = { kind: "regex", source, flags };
       label = `${selector} text matching /${source}/${flags}`;
     } else {
@@ -126,8 +129,8 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
     const found = (await waitProgressive((tries, deadline) => selectorText(ctx, page, selector, query, tries, deadline), timeout, label)) as { text: string };
     return new Result({ selector, text: found.text, waited: "text" }, found.text, true);
   }
-  if (options["regex"] !== undefined) {
-    const [source, flags] = validatedRegex(options["regex"] as string, options["flags"]);
+  if (regex !== null) {
+    const [source, flags] = regex;
     const found = (await waitUntil(
       async () => {
         try {
@@ -212,8 +215,6 @@ export async function cmdWait(ctx: Ctx, argv: string[]): Promise<Result> {
   }
   need(args, 1, "wait <selector|ms> | --text | --url | --load | --fn");
   const selector = args[0] as string;
-  const wanted = options["state"] === undefined ? "visible" : String(options["state"]);
-  if (!VALID_STATES.has(wanted)) throw new Usage(`--state takes visible, hidden, attached or detached, not ${wanted}`);
   if (!parseRef(selector) && NTH_SUFFIX.test(selector)) flag("selector_nth", true);
   await waitProgressive((tries, deadline) => selectorState(ctx, page, selector, wanted, tries, deadline), timeout, `${selector} to be ${wanted}`);
   return new Result({ selector, waited: "selector" });

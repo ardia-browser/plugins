@@ -105,10 +105,16 @@ describe("the extra child pipe check", () => {
   }
 });
 
-test("no node:child_process spawn asks for a pipe past stdio 2, whose descriptor Bun 1.3 closes twice", () => {
-  const offenders: string[] = [];
-  for (const file of [...sources(path.join(TS_DIR, "src")), ...sources(path.join(TS_DIR, "tests"))]) {
-    offenders.push(...extraPipeUses(path.relative(TS_DIR, file), fs.readFileSync(file, "utf8")));
+describe("no node:child_process spawn asks for a pipe past stdio 2, whose descriptor Bun 1.3 closes twice", () => {
+  for (const folder of ["src", "tests"]) {
+    const files = sources(path.join(TS_DIR, folder)).sort();
+    const batchSize = 50;
+    for (let i = 0; i < files.length; i += batchSize) {
+      const batch = files.slice(i, i + batchSize);
+      test(`${folder} files ${i + 1} to ${i + batch.length}`, () => {
+        const offenders = batch.flatMap((file) => extraPipeUses(path.relative(TS_DIR, file), fs.readFileSync(file, "utf8")));
+        expect(offenders).toEqual([]);
+      });
+    }
   }
-  expect(offenders).toEqual([]);
 });

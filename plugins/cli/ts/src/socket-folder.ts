@@ -15,6 +15,23 @@ export function gpuiDataDir(): string {
   return join(xdg !== undefined ? purePath(xdg) : join(home(), ".local", "share"), "ardia-gpui");
 }
 
+export const CONTROL_FILE = "ArdiaControl.json";
+
+export function controlFilePath(root: string, linux = LINUX, named = false): string {
+  const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
+  const nested = join(current, "Chromium", CONTROL_FILE);
+  if (!linux) return nested;
+  try {
+    lstatSync(nested);
+    return nested;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return nested;
+  }
+  const flat = join(root, CONTROL_FILE);
+  return present(flat) || present(join(root, "Local State")) ? flat : nested;
+}
+
 export function appSocket(root: string, linux: boolean = LINUX): string | undefined {
   return linux && root === webuiDataDir() ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
 }

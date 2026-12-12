@@ -346,3 +346,10 @@ describe("a11y", () => {
     expect(auditLines(data)).toEqual(["violations: 1  incomplete: 0  passes: 3", "Violations:", "  [n/a] x: Help (1 node)", "    http://h", "    - #a > ['#host', 'b']"]);
   });
 });
+
+test("network reports missing capture data for unknown requests, diagnostics and an inactive HAR", async () => {
+  const { ctx } = rig();
+  for (const args of [["request", "R1"], ["request", "diag-7"], ["har", "stop"]]) {
+    await expect(cmdNetwork(ctx, args)).rejects.toMatchObject({ code: "no_data" });
+  }
+});

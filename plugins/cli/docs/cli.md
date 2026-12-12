@@ -2169,6 +2169,10 @@ the daemon gives none:
 | `daemon_timeout` | the daemon didn't answer a read in time (a mutating step answers `outcome_unknown`) |
 | `answer_too_large` | the daemon's answer was over 256 MB |
 | `unknown_command` | the daemon's `Unknown command: …` |
+| `unreachable` | the daemon could not reach the browser (exit 2) |
+| `file_error` | a file needed by the command is missing or inaccessible |
+| `bad_value` | a command argument could not be parsed or fell outside the accepted range |
+| `no_data` | a network request has no captured details or a HAR recording has not started |
 | `command_failed` | any other daemon error line without a code |
 | `plugin_refused` | a plugin-mode refusal (status 77) |
 | `interrupted` | Ctrl-C while the client waited: on stdin, the credential, the connection or the answer (status 130) |
@@ -2180,7 +2184,7 @@ the daemon gives none:
 The daemon's `vocab_superseded` is a stale ref whose page navigated or changed beyond the snapshot that gave it
 (see Refs), and `stale_ref` one whose element alone is gone.
 
-Telemetry's `error_code` is the daemon's code; the codes above are for `--json` output only.
+Telemetry records the daemon’s error code when available. The additional codes the client supplies for `--json` do not change the daemon’s reply.
 
 ### Error tags, remedies and did-you-mean
 
@@ -2235,7 +2239,7 @@ on (exit 2 otherwise). Neither reads cookies, passwords, Login Data or Web Data.
 `--json` prints the rows.
 
 - `ardia pinned` reads `<data dir>/session.json` (the app's persisted state, `apps/browser/src/state/session/persist.ts`;
-  version 2 or later) and, on Linux, `<data dir>/<app profile>/Ardia/linux-session.json` (see Linux) and lists one
+  version 2 or later) or, with the older flat Linux layout, `<data dir>/<app profile>/Ardia/linux-session.json` (see Linux) and lists one
   row per pin: `title` (custom title first), `url` (else the pinned URL), `pinned_url`, `kind` (`favorite` for a
   Top Apps tile, `pinned` for a pinned row or a tab in a pinned folder), `folder` (the pinned folder, the innermost
   one when they nest, or the tile's folder), `profile` (its name) and `parked` (pins of a profile no window shows,
@@ -2245,7 +2249,7 @@ on (exit 2 otherwise). Neither reads cookies, passwords, Login Data or Web Data.
   and small windows are skipped. A missing file gives no rows; a symlink, a file that isn't regular, one past the
   size cap (256 MB for `session.json`, the host's 8 MB for `linux-session.json`) or invalid JSON is an error.
 - `ardia history [--days N] [--limit N] [--profile P] [--domains]` (default 1 day, 200 rows, `--limit 0` for all) reads Chromium's `History` for each `Default` and
-  `Profile <id>` folder under `<data dir>/Chromium/` (on Linux, the data dir itself) (never incognito, guest or system profiles; `--profile` must be a
+  `Profile <id>` folder under `<data dir>/Chromium/` (the data dir itself with the older flat Linux layout) (never incognito, guest or system profiles; `--profile` must be a
   profile name or one of those folder names, never a path). Rows per URL, newest first: `url`, `title`, `visits` in
   the window, `total_visits`, `last_visit` (ISO 8601, local time), `profile`. Only http(s) pages; subframe
   navigations and hidden URLs are left out. `--domains` rolls rows up per domain (`domain`, `visits`, `pages`,
@@ -2370,14 +2374,13 @@ Ardia).
 4. `$ARDIA_CDP_URL`, like `--ws`.
 5. `<data dir>/Chromium/ArdiaControl.json`, with `--data-dir` or `$ARDIA_DATA_DIR`, else the installed app's
    `~/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json`.
-   On Linux the browser is Chromium itself and its user data dir is the data dir, so it's `<data dir>/ArdiaControl.json`
-   and the installed app's is `${XDG_CONFIG_HOME:-~/.config}/ardia/ArdiaControl.json` (`$ARDIA_CONFIG_HOME/ardia` when
-   that's set, as the engine does). The control socket is `<data dir>/ArdiaControl.sock`, checked with
-   `LOCAL_PEERCRED` on macOS and `SO_PEERCRED` on Linux; its path may be 103 bytes on macOS and 107 on Linux.
-   Except that on Linux, with no `--data-dir` and no `$ARDIA_DATA_DIR`, the installed app keeps its data folder, and so the socket,
-   in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` (an empty `XDG_DATA_HOME` counts as unset), while its Chromium
-   profile and `ArdiaControl.json` stay in the folder above when it took over the old app's profile there (a fresh
-   install keeps them in `ardia-gpui/Chromium`, which `ardia browse` doesn't read yet). The CLI tries the socket in `ardia-gpui` and then the one
+   On Linux a fresh install keeps the control file and Chromium profiles under
+   `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui/Chromium`. If the control file is absent there, the CLI also checks
+   the older flat profile at `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/ArdiaControl.json`.
+   With an explicit data directory, only its `Chromium` subdirectory and the directory itself are considered.
+   The control socket is `<data dir>/ArdiaControl.sock`, checked with `LOCAL_PEERCRED` on macOS and `SO_PEERCRED`
+   on Linux. Its path may be 103 bytes on macOS and 107 on Linux.
+   For an installed Linux app using the old profile, the CLI tries the socket in `ardia-gpui` and then the one
    beside the control file, for an Ardia that still binds it there, always both, starting with the first that holds
    anything, and passes over one nothing accepts on (a crashed app's leftover), a regular file or a symlink (without
    connecting through it) to the next. A refusal from an Ardia it reached ends the search. When none answers, the line
@@ -2411,7 +2414,7 @@ The app writes `ArdiaControl.json` when the setting is on:
 `{"port":P,"browser":"/devtools/browser/<guid>","token":"…","pid":…,"generation":N}` (`token` may be absent). The CLI opens it without
 following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. A `pid`
 that `kill(pid, 0)` answers with EPERM counts as alive, since an agent sandbox (Codex, Seatbelt) can forbid signals to
-Ardia: the CLI then checks `ArdiaControl.sock` (one folder up on macOS; beside the control file on Linux, except that
+Ardia: the CLI then checks `ArdiaControl.sock` (one folder up for a Chromium subdirectory, beside the control file for a flat Linux profile, except that
 for the installed `~/.config/ardia` it tries `ardia-gpui` first, as How it finds Ardia says; the same place the app
 announces callers on) without following links, and goes ahead only when it is a socket the user owns
 and the process answering it runs as the user (peer credentials); otherwise it stops there, so a stale file with a
@@ -2436,11 +2439,12 @@ CLI read the file again once, then refuse.
   `ArdiaControl.json` no longer holds a secret.
 
 It connects to `ws://127.0.0.1:P<browser>?token=<token>`; every CDP call goes over that one browser socket
-(flattened sessions), so it always carries the token. A missing, stale or unsafe file, or a refused connection, prints one line and exits 2:
-`Ardia isn't running, or Command Line isn't installed (Settings › Plugins).` (on Linux, where the switch stays:
-`Ardia isn't running, or "Let the ardia command control Ardia" is off in Settings.`), followed in parentheses by
-what the CLI found when there is something to say: the missing socket and its folder, or the checks the app makes
-before it opens its socket there, on both platforms: the folder is a real folder (not a link), the user's own, and not
+(flattened sessions), so it always carries the token. A missing, stale or unsafe file or a refused connection exits 2.
+If the socket or control file is missing, the CLI checks for a running Ardia process. When it finds one, it names the
+missing endpoint in the selected data directory. Enable Settings › Plugins › Command Line. On 0.2.50 also check
+Settings › Advanced › Let programs control Ardia. If the process check is unavailable, the CLI reports that Ardia may
+be closed or control disabled. Socket commands also report problems with the control file or directory permissions.
+The socket folder must be a real directory owned by the current user and must not be
 writable by others (`others can write to <folder>
 (mode 0775), so Ardia won't open ArdiaControl.sock there; run chmod go-w on it`). That was the Linux 0.2.47 release
 smoke failure (ardia#3241): the release VM's login umask 0002 made the smoke's profile folder 0775, and every
@@ -3143,6 +3147,12 @@ tag, the `remedy:` lines, a `--json` failure's `remedy` key and the `remedy_show
 `skill-docs` reads the shipped skill's current `SKILL.md` and `references/troubleshooting.md` as their captured
 text (`ts/tests/parity/fixtures/frozen`), drops `references/commands.md` and the marker's `hash`, and moves
 `output_chars` by the difference; `help-text` does the same for the browse overview and changed help entries.
+The `linux-gpui` rule covers `pinned`, `history` and `scripts uninstall` cases with a nested
+`Chromium/ArdiaControl.json` and no flat control file. When the captured Linux CLI missed that file and
+reported Ardia offline, the runner checks the complete outcome recorded for the nested profile on macOS,
+retaining the Linux wording for control errors. Status, streams, file changes, usage and telemetry still
+have to match. Flat profiles keep their original Linux expectations.
+
 Each rule is scoped to what it names: a `remedy` key only on a parsed top-level failure envelope or a failed `batch`
 row (`success: false` or `ok: false`), never inside `data` or a successful object (`ts/tests/remedy-strip.ts`, shared
 with the m3 corpus normalizer), and the skill paths only inside an `ardia` skill folder an install target
@@ -3910,10 +3920,9 @@ the `js/*` recordings:
 
 The same CLI, with these differences:
 
-- Paths: data dir `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia` (the engine's Chromium user data dir,
-  holding `ArdiaControl.json` and the `Default`/`Profile N` folders, and `ArdiaControl.sock` for an Ardia that still
-  binds it there; the current app binds it in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`, which the CLI tries first,
-  see How it finds Ardia), config folder
+- A fresh installation uses `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui` for the socket and its `Chromium`
+  subdirectory for the control file and profiles. An adopted profile can still use the flat data directory
+  `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia`. See How it finds Ardia. The legacy config folder is
   `<data dir>/config` (`${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config` by default, which the app
   reads too; on macOS the default is `~/.config/ardia`), so `hooks.json` lives there as well for an Ardia that binds its
   socket beside it; the current app, whose socket is in `ardia-gpui`, reads `$HOME/.config/ardia/hooks.json` as on
@@ -3959,9 +3968,9 @@ The same CLI, with these differences:
 - The caller name (`ts/src/caller.ts`) walks the parent processes through `/proc/<pid>/stat`, `exe` and `cmdline`
   instead of libproc and `sysctl`; app bundles don't exist here, so a process with no known agent above it is
   `ardia`. Telemetry's `startup_ms` reads the process start from `/proc/self/stat` against `CLOCK_BOOTTIME`.
-- `ardia pinned` reads the host's session, `<data dir>/<app profile>/Ardia/linux-session.json`
+- `ardia pinned` reads `ardia-gpui/session.json` with a fresh GPUI profile. With a flat profile it reads `<data dir>/<app profile>/Ardia/linux-session.json`
   (`engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc`, `MergeAndWriteSession`; the shape is
-  `snapshotHostSession` in `apps/linux/src/hostSession.ts`), never `session.json`. The app profile is the folder
+  `snapshotHostSession` in `apps/linux/src/hostSession.ts`). The app profile is the folder
   `profile.last_used` names in `<data dir>/Local State`, which the host pins to its app profile, when it's `Default`
   or a regular `Profile …` folder; else `Default`. The shape differs from macOS's only in packaging: `windows`,
   `tabs`, `groups` and `splits` are objects keyed by id rather than lists, there's no `version`, and windows carry

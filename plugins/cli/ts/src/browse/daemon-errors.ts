@@ -1,5 +1,7 @@
 import { trimSpace } from "../util/space.ts";
 import { formatG } from "../util/numbers.ts";
+import { OsError } from "../util/os-errors.ts";
+import { TooDeep } from "../json.ts";
 import { TypedError } from "../util/exceptions.ts";
 
 export const POLICY_REFUSAL = "isn't allowed for the ardia command";
@@ -235,3 +237,21 @@ export class PageBusy extends CdpTimeout {
 }
 
 export class Usage extends BrowseError {}
+
+const FILE_ERRORS = new Set(["FileNotFoundError", "PermissionError", "IsADirectoryError", "NotADirectoryError", "FileExistsError", "OSError"]);
+const INPUT_ERRORS = new Set(["ValueError", "JSONDecodeError", "UnicodeDecodeError", "RecursionError", "OverflowError"]);
+
+export function commandFailure(error: unknown): BrowseError | null {
+  if (error instanceof BrowseError) return error;
+  if (error instanceof OsError) return new BrowseError(error.text(), null, "file_error");
+  if (error instanceof TooDeep) return new BrowseError("The JSON input is nested too deeply", null, "bad_value");
+  if (!(error instanceof Error)) return null;
+  const kind = error instanceof TypedError ? error.type : error.name;
+  const system = error as NodeJS.ErrnoException;
+  if (FILE_ERRORS.has(kind) || (typeof system.code === "string" && (system.path !== undefined || system.code === "ENOENT"))) {
+    return new BrowseError(error.message, null, "file_error");
+  }
+  if (INPUT_ERRORS.has(kind)) return new BrowseError(error.message, null, "bad_value");
+  if (error instanceof SyntaxError) return new BrowseError("Invalid command syntax. Check the input, quotes and JSON", null, "bad_value");
+  return null;
+}

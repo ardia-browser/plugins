@@ -3,7 +3,7 @@ import { type JsonObject, type Value } from "../json.ts";
 import { expandUser } from "../paths.ts";
 import { redact } from "../redact.ts";
 import { parse } from "./commands/parse.ts";
-import { BrowseError, Usage } from "./daemon-errors.ts";
+import { type BrowseError, commandFailure, Usage } from "./daemon-errors.ts";
 import { renderPlain, type Result } from "./daemon/render.ts";
 import { readStdin } from "./local.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags, readsStdin, relative } from "./read/args.ts";
@@ -37,7 +37,8 @@ export async function localAnswer(run: () => Promise<Result | null>, options: Re
     const result = await run();
     return result === null ? undefined : answerOf(options, result, null);
   } catch (error) {
-    if (error instanceof BrowseError) return answerOf(options, null, error);
+    const failure = commandFailure(error);
+    if (failure) return answerOf(options, null, failure);
     throw error;
   }
 }
@@ -46,7 +47,8 @@ export async function daemonErrors<T>(run: () => T | Promise<T>, options: Record
   try {
     return await run();
   } catch (error) {
-    if (error instanceof BrowseError) return answerOf(options, null, error);
+    const failure = commandFailure(error);
+    if (failure) return answerOf(options, null, failure);
     throw error;
   }
 }

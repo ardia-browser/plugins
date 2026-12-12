@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { type Case, EXPECTED_BLOBS, LOCAL_COPY } from "./cases.ts";
+import { linuxProfileExpectation } from "./divergences.ts";
 import { backslashReplace } from "./fakes.ts";
 import type { Change, Observed } from "./observe.ts";
 import { canonical, codePointOrder, dumps, isObject, loads, mapStrings, type Py, type PyObject } from "./pyjson.ts";
@@ -61,7 +62,7 @@ function digestOf(bytes: Buffer): string {
 }
 
 export function expectedFor(kase: Case, platform: string = process.platform): PyObject | undefined {
-  return platform === "linux" && kase.expectedLinux !== undefined ? kase.expectedLinux : kase.expected;
+  return platform === "linux" && kase.expectedLinux !== undefined ? linuxProfileExpectation(kase, kase.expectedLinux) : kase.expected;
 }
 
 export function decodeExpected(row: PyObject): Expected {

@@ -56,6 +56,16 @@ describe("normalize", () => {
     expect(requestsOf(a)["0"]?.["0:browser"]?.[1]?.[0]).toContain('"targetId":"<id#1>"');
   });
 
+  test("replay keeps object identity when independent describeNode and getProperties requests race", () => {
+    const describe = message({ id: 1, method: "DOM.describeNode", params: { objectId: "node" }, sessionId: "main" });
+    const properties = message({ id: 2, method: "Runtime.getProperties", params: { objectId: "array", ownProperties: true }, sessionId: "main" });
+    const sets = (...requests: string[]) =>
+      transcript(entries(["mark", 0], ...requests.map((request): Item => ["out", request])), new Subs({}), null, true).shaped.request_sets;
+    expect(sets(describe, properties)).toEqual(sets(properties, describe));
+    expect(sets(describe, properties)).not.toEqual(sets(describe.replace("node", "array"), properties.replace("array", "node")));
+    expect(sets(describe, properties)).not.toEqual(sets(describe, properties.replace("array", "node")));
+  });
+
   test("only id fields are masked", () => {
     const a = shaped([["mark", 0], ["out", message({ id: 1, method: "Runtime.evaluate", params: { expression: "1", contextId: 5 } })]]);
     const b = shaped([["mark", 0], ["out", message({ id: 1, method: "Runtime.evaluate", params: { expression: "2", contextId: 9 } })]]);
