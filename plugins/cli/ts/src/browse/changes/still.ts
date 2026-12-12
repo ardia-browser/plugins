@@ -83,15 +83,6 @@ export async function readPage(state: State, page: Page): Promise<Read> {
   return { nodes: await collect(state, page), marks };
 }
 
-export async function contentWatch(page: Page): Promise<() => Promise<boolean>> {
-  const before = await markPage(page);
-  return async () => {
-    if (before === null || before.size !== page.frames.size) return false;
-    const now = await markPage(page);
-    return now !== null && now.size === before.size && [...before].every(([frame, mark]) => now.get(frame)?.content === mark.content);
-  };
-}
-
 const WASTED = new WeakSet<Page>();
 
 export class ReadAhead {

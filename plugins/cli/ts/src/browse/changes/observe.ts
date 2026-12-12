@@ -26,7 +26,7 @@ import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
 import { pageSite } from "../../notes.ts";
 import { background, knownCollector, playerMedia } from "./background.ts";
-import { contentWatch, keepStill, markPage, ReadAhead, readPage, stillView } from "./still.ts";
+import { keepStill, markPage, ReadAhead, readPage, stillView } from "./still.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
@@ -52,10 +52,9 @@ export const REACTION_QUIET = 0.15;
 export const REACTION_LIMIT = 1.5;
 export const REACTION_CALL_TIMEOUT = 1.0;
 export const FIRST_QUIET = 0.05;
-export const UNTOUCHED_QUIET = 0.025;
 export const QUIET = 0.12;
 export const AHEAD_AFTER = 0.003;
-export const AHEAD_AFTER_SCROLL = UNTOUCHED_QUIET;
+export const AHEAD_AFTER_SCROLL = 0.025;
 export const POLL = 0.025;
 export const STOP_TIMEOUT = 2.0;
 export const STALE_REQUEST = 1.5;
@@ -139,7 +138,6 @@ export class NetworkWatch {
   ignored = 0;
   readonly earlier = new Set<string>();
   navigationError: string | null = null;
-  untouched: (() => Promise<boolean>) | null = null;
   readonly limit: number;
   readonly stale: number;
   private readonly wakeWaiters = new Set<() => void>();
@@ -305,10 +303,6 @@ export class NetworkWatch {
     return busy;
   }
 
-  private silent(): boolean {
-    return this.watching && this.records.size === 0;
-  }
-
   foreground(): boolean {
     return [...this.records.values()].some((entry) => !entry.background);
   }
@@ -335,7 +329,6 @@ export class NetworkWatch {
   }
 
   async settle(pageBusy: (() => Promise<boolean>) | null = null, fast = false, ahead: ReadAhead | null = null): Promise<boolean> {
-    let asked = this.untouched === null;
     const started = monotonic();
     const deadline = started + this.limit;
     const firstQuiet = fast ? 0.025 : FIRST_QUIET;
@@ -347,11 +340,6 @@ export class NetworkWatch {
       const busy = this.watching && this.busy();
       const since = now - Math.max(this.lastEvent, started);
       let waiting = this.watching && (busy || since < quiet);
-      if (waiting && !asked && since >= UNTOUCHED_QUIET && this.silent()) {
-        asked = true;
-        if (!(await this.untouched?.()) || !this.silent()) continue;
-        waiting = false;
-      }
       if (!waiting && pageBusy !== null) {
         const beforeBusy = this.lastEvent;
         waiting = await pageBusy();
@@ -368,7 +356,6 @@ export class NetworkWatch {
         if (since >= ahead.after) ahead.begin();
         else waitFor = Math.min(waitFor, Math.max(ahead.after - since, 0.002));
       }
-      if (!asked && this.silent()) waitFor = Math.min(waitFor, Math.max(UNTOUCHED_QUIET - since, 0.002));
       await this.waitOrWake(waitFor);
     }
   }
@@ -1101,7 +1088,7 @@ export async function observe<T>(
     await raceDialog(
       page,
       async () => {
-        if (group === null) [watch.untouched] = await Promise.all([contentWatch(page), watch.start()]);
+        if (group === null) await watch.start();
         lineStart = watch.order.length;
         if (react !== null) await watchReaction(state, page, react);
       },

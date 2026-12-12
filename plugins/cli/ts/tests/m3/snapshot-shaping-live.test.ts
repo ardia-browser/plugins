@@ -47,6 +47,7 @@ const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</
 <iframe srcdoc="<button>Framed</button>"></iframe><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<button>Shadowed</button>";</script>`;
 const ANCHORS = `<!doctype html><meta charset="utf-8"><title>Anchors</title><h1>Anchors</h1><p id="view">Start</p><div style="height:3000px"></div><h2 id="section">Section</h2>
 <script>addEventListener("hashchange", () => { if (location.hash.startsWith("#/")) setTimeout(() => { document.getElementById("view").textContent = "Route " + location.hash; }, 700); });</script>`;
+const FEED = `<!doctype html><meta charset="utf-8"><title>Feed</title><h1>Feed</h1><button id="more" onclick="addEventListener('scroll', () => setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<button>Loaded on scroll</button>'), 20), { once: true })">Load more on scroll</button><button id="slow" onclick="setTimeout(() => { this.textContent = 'Answered late'; }, 35)">Slow</button><div style="height:9000px"></div>`;
 const TICKER = `<!doctype html><meta charset="utf-8"><title>Ticker</title><h1>Ticker</h1><p id="tick">0</p>
 <script>let ticks = 0; setInterval(() => { document.getElementById("tick").textContent = String(++ticks); }, 5);</script>`;
 const ALERT = `<!doctype html><meta charset="utf-8"><title>Alert</title><h1>Account</h1>${Array.from({ length: 40 }, (_, index) => `<button>Action ${index}</button>`).join("")}<button id="open" onclick="document.body.insertAdjacentHTML('beforeend', '<div role=alertdialog aria-label=Session style=&quot;position:fixed;left:10px;top:10px;width:200px;height:60px&quot;>Your session expired</div>'); document.querySelectorAll('button').forEach((el, index) => { if (index < 40) el.textContent = 'Renamed ' + index; })">Expire</button>`;
@@ -78,7 +79,7 @@ const start = (routes) => new Promise((resolve) => {
 function serve(): Promise<number> {
   const file = path.join(root, "server.cjs");
   fs.writeFileSync(file, SERVER);
-  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, adopted: ADOPTED, idle: IDLE, anchors: ANCHORS, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, adopted: ADOPTED, idle: IDLE, anchors: ANCHORS, feed: FEED, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
   server = child;
   return new Promise((resolve, reject) => {
     let out = "";
@@ -402,6 +403,22 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
     expect(browse("eval", "scrollY > 1000").out).toContain("true");
     expect(browse("open", `${page}#/inbox`).status).toBe(0);
     expect(browse("get", "text", "#view").out).toContain("Route #/inbox");
+  });
+
+  test("a scroll reports what it loaded, and nothing when it only moved the page", () => {
+    expect(browse("open", `http://127.0.0.1:${pagePort}/feed`).status).toBe(0);
+    const moved = browse("scroll", "down", "300");
+    expect(moved.status).toBe(0);
+    expect(moved.out).toContain("changes: none");
+    expect(browse("eval", "scrollY > 0").out).toContain("true");
+    expect(browse("click", "#slow").out).toContain("Answered late");
+    expect(browse("click", "#more").status).toBe(0);
+    expect(browse("scroll", "down", "300").out).toContain("Loaded on scroll");
+    expect(browse("eval", "document.querySelector('h1').textContent = 'Renamed by itself'").status).toBe(0);
+    const later = browse("scroll", "down", "300");
+    expect(later.status).toBe(0);
+    expect(later.out).not.toContain("Renamed by itself");
+    expect(browse("snapshot").out).toContain("Renamed by itself");
   });
 
   test("tiny caps: --diff-new and the paired line fit whole or are left out", () => {
