@@ -45,6 +45,8 @@ const ADOPTED = `<!doctype html><meta charset="utf-8"><title>Adopted</title><h1>
 <script>document.getElementById("host").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Adopted ghost</span><p>Adopted shown</p><div style="cursor:pointer" onclick="1">Adopted clicker</div>';</script>`;
 const IDLE = `<!doctype html><meta charset="utf-8"><title>Idle</title><h1>Idle</h1><button id="noop">Noop</button><button id="late" onclick="this.textContent='Late pressed'">Late</button><button id="plain">Plain</button><input aria-label="Field"><div id="host"></div>
 <iframe srcdoc="<button>Framed</button>"></iframe><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<button>Shadowed</button>";</script>`;
+const ANCHORS = `<!doctype html><meta charset="utf-8"><title>Anchors</title><h1>Anchors</h1><p id="view">Start</p><div style="height:3000px"></div><h2 id="section">Section</h2>
+<script>addEventListener("hashchange", () => { if (location.hash.startsWith("#/")) setTimeout(() => { document.getElementById("view").textContent = "Route " + location.hash; }, 700); });</script>`;
 const TICKER = `<!doctype html><meta charset="utf-8"><title>Ticker</title><h1>Ticker</h1><p id="tick">0</p>
 <script>let ticks = 0; setInterval(() => { document.getElementById("tick").textContent = String(++ticks); }, 5);</script>`;
 const ALERT = `<!doctype html><meta charset="utf-8"><title>Alert</title><h1>Account</h1>${Array.from({ length: 40 }, (_, index) => `<button>Action ${index}</button>`).join("")}<button id="open" onclick="document.body.insertAdjacentHTML('beforeend', '<div role=alertdialog aria-label=Session style=&quot;position:fixed;left:10px;top:10px;width:200px;height:60px&quot;>Your session expired</div>'); document.querySelectorAll('button').forEach((el, index) => { if (index < 40) el.textContent = 'Renamed ' + index; })">Expire</button>`;
@@ -76,7 +78,7 @@ const start = (routes) => new Promise((resolve) => {
 function serve(): Promise<number> {
   const file = path.join(root, "server.cjs");
   fs.writeFileSync(file, SERVER);
-  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, adopted: ADOPTED, idle: IDLE, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [file, JSON.stringify({ shop: SHOP, widgets: widgets("FRAME_PORT"), frame: FRAME, stacked: STACKED, divhost: DIVHOST, nested: NESTED, ticker: TICKER, adopted: ADOPTED, idle: IDLE, anchors: ANCHORS, later: MODAL_LATER, alert: ALERT })], { stdio: ["ignore", "pipe", "inherit"] });
   server = child;
   return new Promise((resolve, reject) => {
     let out = "";
@@ -388,6 +390,17 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
       expect(report.out).not.toContain("Itself");
     }
     expect(browse("click", "#late").out).toContain("Late pressed");
+  });
+
+  test("opening a section of the page it is on doesn't wait for a route, and a hash route is still waited for", () => {
+    const page = `http://127.0.0.1:${pagePort}/anchors`;
+    expect(browse("open", page).status).toBe(0);
+    const started = performance.now();
+    expect(browse("open", `${page}#section`).status).toBe(0);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(browse("eval", "scrollY > 1000").out).toContain("true");
+    expect(browse("open", `${page}#/inbox`).status).toBe(0);
+    expect(browse("get", "text", "#view").out).toContain("Route #/inbox");
   });
 
   test("tiny caps: --diff-new and the paired line fit whole or are left out", () => {
