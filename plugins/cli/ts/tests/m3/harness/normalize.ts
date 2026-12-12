@@ -51,6 +51,7 @@ export const RULES: Record<string, string> = {
   "live-sets": "live mode compares each step's requests as a set of distinct forms; order, counts and concurrency are replay's job, because Chromium's load timing decides how often the daemon polls",
   "ready-probe": "live mode ignores the `() => document.readyState` probe, which the daemon sends only when the load event hasn't arrived yet",
   "cached-probes": "live mode ignores `Page.getFrameTree` and the `document.visibilityState` probe (its request and its source hash), which the TS daemon skips when it read them in the last 0.75 s and 0.25 s (plugins#92), so two runs differ only by timing",
+  "replay-objects": "replay returns the recording’s object IDs, so request sets compare their hashes independent of which concurrent request uses an object first",
   "replay-order": "replay checks order in the tap: a request matches the recording within `lookahead` concurrency groups (elastic.json), so tasks that interleave by timing don't fail",
   "replay-repeats": "replay lets the read-only probes listed in elastic.json repeat or be skipped, since their count follows the daemon's sleeps",
   "unstable-steps": "live mode compares only exit and stderr of the steps a scenario lists in `unstable_steps`, and none of their requests, with the reason in the scenario",
@@ -107,6 +108,8 @@ export function replaceText(text: string, from: string, to: string): string {
 }
 
 export class Ids {
+  constructor(private readonly replayObjects = false) {}
+
   readonly strings = new Map<string, string>();
   private readonly ints = new Map<string, string>();
   private readonly families = new Map<string, number>();
@@ -135,6 +138,7 @@ export class Ids {
   walk(value: unknown, key?: string): unknown {
     if (Array.isArray(value)) return value.map((item) => this.walk(item, key));
     if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, this.walk(item, name)]));
+    if (this.replayObjects && key === "objectId" && typeof value === "string" && value) return `<object#${sha16(value)}>`;
     if (key !== undefined && STRING_IDS.has(key) && typeof value === "string" && value) return this.string(value);
     if (key !== undefined && key in INT_IDS && isPyInt(value)) return this.integer(INT_IDS[key] as string, value);
     return value;
@@ -193,10 +197,10 @@ function parsed(text: string | undefined): Message | null {
   }
 }
 
-export function transcript(entries: Entry[], subs: Subs, rewrite: Rewrite | null = null): { shaped: Pick<Shaped, "requests" | "request_sets" | "sources">; ids: Ids } {
+export function transcript(entries: Entry[], subs: Subs, rewrite: Rewrite | null = null, replay = false): { shaped: Pick<Shaped, "requests" | "request_sets" | "sources">; ids: Ids } {
   const ids = new Ids();
   let local = new Ids();
-  let setLocal = new Ids();
+  let setLocal = new Ids(replay);
   let step = "setup";
   const steps = new Map<string, Map<string, string[][]>>();
   const setSteps = new Map<string, Map<string, Set<string>>>();
@@ -209,7 +213,7 @@ export function transcript(entries: Entry[], subs: Subs, rewrite: Rewrite | null
     if (kind === "mark") {
       step = String(entry.step === undefined ? "None" : entry.step);
       local = new Ids();
-      setLocal = new Ids();
+      setLocal = new Ids(replay);
       continue;
     }
     if (kind === "fault") {
@@ -398,9 +402,9 @@ export function files(found: JsonRecord, subs: Subs, ids: Ids, keys: Map<string,
 const UNSTABLE = "<unstable>";
 const RACY = "<racy>";
 
-export function run(result: RunResult, unstable: number[] | null = null, racy: number[] | null = null, rewrite: Rewrite | null = null): Shaped {
+export function run(result: RunResult, unstable: number[] | null = null, racy: number[] | null = null, rewrite: Rewrite | null = null, replay = false): Shaped {
   const subs = new Subs(result.subs);
-  const { shaped: requests, ids } = transcript(load(result.transcript), subs, rewrite);
+  const { shaped: requests, ids } = transcript(load(result.transcript), subs, rewrite, replay);
   const keys = sessionKeys(result.files);
   const answers: JsonRecord[] = result.steps.map((step) => answer(step, subs, ids, keys));
   for (const index of unstable ?? []) {
