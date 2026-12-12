@@ -79,8 +79,14 @@ function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+const INVALID_ARGV = "argv must be a non-empty array of strings";
+
+function commandWords(value: unknown): value is [string, ...string[]] {
+  return stringList(value) && Boolean(value[0]);
+}
+
 function invalidRequest(request: Request): string | null {
-  if (!stringList(request["argv"]) || !request["argv"][0]) return "argv must be a non-empty array of strings";
+  if (!commandWords(request["argv"])) return INVALID_ARGV;
   if (request["thin_argv"] !== undefined && !stringList(request["thin_argv"])) return "thin_argv must be an array of strings";
   const options = record(request["options"]);
   if (request["options"] !== undefined && options !== request["options"]) return "options must be an object";
@@ -642,9 +648,9 @@ export class Daemon {
 
   private producerLane(request: Request): ProducerLane {
     const argv = request["argv"];
-    if (!stringList(argv)) return "other";
-    const name = canonical(argv[0] ?? "");
-    if (name === "" || name === "close") return "other";
+    if (!commandWords(argv)) return "other";
+    const name = canonical(argv[0]);
+    if (name === "close") return "other";
     const words = argv.slice(1);
     if (laneOf(name, words, this.state).kind !== "read") return "other";
     return name === "cdp" && cdpSubcommand(words) === "wait" ? "wait" : "read";
@@ -1109,9 +1115,10 @@ export class Daemon {
   }
 
   async execute(request: Request): Promise<Answer> {
-    const argv = request["argv"] as string[];
+    const argv = request["argv"];
     const options = record(request["options"]);
-    const name = canonical(argv[0] as string);
+    if (!commandWords(argv)) return render(options, null, new BrowseError(INVALID_ARGV, null, "usage"));
+    const name = canonical(argv[0]);
     const cwd = typeof request["cwd"] === "string" && request["cwd"] ? request["cwd"] : (process.env["HOME"] ?? "/");
     const ctx = new Ctx(this.state, options, cwd, record(request["env"]), typeof request["stdin"] === "string" ? request["stdin"] : null, name);
     if (options["no_auto_dialog"]) this.state.autoDialog = false;

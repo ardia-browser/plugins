@@ -673,3 +673,13 @@ describe("uncovered control replies never drop a connection holding an admitted 
     expect(budget.total).toBe(110);
   });
 });
+
+test("direct daemon execution rejects malformed command words before changing session state", async () => {
+  const daemon = daemonIn(scratch());
+  for (const argv of [undefined, [], [""], ["close", 42], [{ toString: 1 }]]) {
+    const [exit, out] = await daemon.execute({ argv, options: { json: true } });
+    expect(exit).toBe(1);
+    expect(JSON.parse(out)).toMatchObject({ success: false, code: "usage" });
+  }
+  expect((await daemon.execute({ argv: ["session"] }))[1]).toBe("adm\n");
+});
