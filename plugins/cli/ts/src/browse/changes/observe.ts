@@ -998,7 +998,8 @@ async function finish(
 ): Promise<Report> {
   const state = ctx.state;
   let settledNow: boolean;
-  const ahead = new ReadAhead(state, page, ctx.command === "scroll" ? AHEAD_AFTER_SCROLL : AHEAD_AFTER);
+  const scrolled = ctx.command === "scroll";
+  const ahead = new ReadAhead(state, page, scrolled ? AHEAD_AFTER_SCROLL : AHEAD_AFTER, scrolled);
   try {
     const settling = clock();
     settledNow = await watch.settle(() => navigationBusy(page, navigations), false, ahead);
@@ -1014,7 +1015,7 @@ async function finish(
   let after: View;
   try {
     await state.reattach(page);
-    if (ctx.command === "scroll" && before !== null && (await stillView(state, page)) === before) {
+    if (scrolled && before !== null && (await stillView(state, page)) === before) {
       const report = diff(before, before, watch.writes(), true);
       if (!settledNow) report.unsettled = true;
       if (batch !== undefined) batch.current = seenNow(state, page, before);

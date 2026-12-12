@@ -3655,7 +3655,7 @@ by `ts/tests/m3/read*.test.ts` or the `d4/*` recordings:
   action is always read fresh. A change the page makes by itself where the frame can't see it (a closed shadow root, a
   rule added through `CSSStyleSheet`) is listed with the next action's, as it is between two lines of a `batch`.
 - The view after an action is read while the settle still waits for its quiet window, from 3 ms after the input lands or
-  the last request event (25 ms for a scroll), and used if the same check says nothing moved by the time the settle ends and the page's queued tasks have run.
+  the last request event (25 ms for a scroll, and only if it changed something), and used if the same check says nothing moved by the time the settle ends and the page's queued tasks have run.
   Otherwise it is read again, and the next action on that tab doesn't read early. A scroll after which the same check finds
   the view before it still holds isn't read again at all: the report says nothing changed.
 - `open <url>#<fragment>` on the page already at `<url>` waits up to 3 s for a client-side route to show, unless the

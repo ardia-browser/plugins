@@ -88,11 +88,13 @@ const WASTED = new WeakSet<Page>();
 export class ReadAhead {
   private early: Promise<Read | null> | null = null;
   private readonly allowed: boolean;
+  private skipped = false;
 
   constructor(
     private readonly state: State,
     private readonly page: Page,
     readonly after: number,
+    private readonly unlessStill = false,
   ) {
     this.allowed = !WASTED.delete(page);
   }
@@ -102,6 +104,10 @@ export class ReadAhead {
   }
 
   private async read(): Promise<Read | null> {
+    if (this.unlessStill && (await stillView(this.state, this.page)) !== null) {
+      this.skipped = true;
+      return null;
+    }
     const marks = await markPage(this.page);
     if (marks === null || marks.size !== this.page.frames.size) return null;
     return { nodes: await collect(this.state, this.page), marks };
@@ -110,7 +116,7 @@ export class ReadAhead {
   async take(): Promise<Read | null> {
     if (this.early === null) return null;
     const read = await this.current(await this.early);
-    if (read === null) WASTED.add(this.page);
+    if (read === null && !this.skipped) WASTED.add(this.page);
     return read;
   }
 
