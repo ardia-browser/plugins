@@ -327,6 +327,7 @@ export class State extends Refs implements temptabs.TempTabState {
   lostTab: LostTab | null = null;
   readonly tabWindows = new Map<string, number>();
   reopenLost: ((url: string | null) => Promise<string>) | null = null;
+  private reopening: Promise<string | null> | null = null;
   notice: string | null = null;
   pinnedTarget: string | null = null;
   mustClose = new Set<string>();
@@ -1100,14 +1101,29 @@ export class State extends Refs implements temptabs.TempTabState {
     }
   }
 
-  private async reopenAfterWindowClosed(lost: LostTab | null): Promise<string | null> {
+  private reopenAfterWindowClosed(lost: LostTab | null): Promise<string | null> {
+    if (this.reopening !== null) return this.reopening;
+    const running = this.reopenOnce(lost).finally(() => {
+      if (this.reopening === running) this.reopening = null;
+    });
+    this.reopening = running;
+    return running;
+  }
+
+  private async reopenOnce(lost: LostTab | null): Promise<string | null> {
     const reopen = this.reopenLost;
     if (lost === null || reopen === null || !lost.opened || lost.borrowed || lost.app !== undefined) return null;
     if (lost.window === undefined || lost.window === null || !(await this.windowGone(lost.window))) return null;
     const gone = lost.tab ? ` [${lost.tab}]` : "";
     const url = lost.url && !lost.url.startsWith("about:") ? lost.url : null;
     this.lostTab = null;
-    const targetId = await reopen(url);
+    let targetId: string;
+    try {
+      targetId = await reopen(url);
+    } catch (error) {
+      if (this.current === null) this.lostTab ??= lost;
+      throw error;
+    }
     this.notice =
       `→ Ardia closed the window that held this session's tab${gone} (a window it keeps for itself, like the one its ad blocker ` +
       `starts in), so the session reopened ${url ?? "a blank page"} in a tab of its own: [${this.tabId(targetId)}]`;

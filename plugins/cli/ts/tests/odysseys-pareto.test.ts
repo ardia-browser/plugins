@@ -112,11 +112,17 @@ describe("cdp takes its params as one JSON object after the method", () => {
     expect(wireParams(cdpParams(parsed.options["params"] as string, parsed.options["param"] as string[], null))).toEqual({ expression: "1+1", returnByValue: true });
   });
 
-  test("params given twice, a second word, or a word that isn't a JSON object are usage errors", () => {
+  test("params given twice is a usage error; any other extra word stays a word for the daemon's usage error", async () => {
     expect(() => checkCdpArgs(["Page.navigate", "{}", "--params", "{}"])).toThrow("give the params once: as a JSON object after the method or with --params, not both");
-    expect(() => checkCdpArgs(["Page.navigate", "{}", "{}"])).toThrow("Usage: ardia browse cdp <Domain.method>");
-    expect(() => checkCdpArgs(["Page.navigate", "url=https://example.com"])).toThrow("Usage: ardia browse cdp <Domain.method>");
+    expect(checkCdpArgs(["Page.navigate", "{}", "{}"]).args).toEqual(["Page.navigate", "{}", "{}"]);
+    expect(checkCdpArgs(["Page.navigate", "url=https://example.com"]).args).toEqual(["Page.navigate", "url=https://example.com"]);
+    expect(checkCdpArgs(["Page.navigate", "url=https://example.com"]).options["params"]).toBeUndefined();
     expect(() => cdpParams("{not json", [], null)).toThrow(Usage);
+    const { ctx } = rig();
+    const stray = await failureOf(() => dispatch(ctx, "cdp", ["Runtime.evaluate", "Page.reload"]));
+    expect(stray.text).toBe(
+      "Usage: ardia browse cdp <Domain.method> [--params <json>|-] [--param k=v | k:=json] [--target browser|<tab>] [--cdp-session <sessionId>] [--timeout 30s] (params go in --params or --param)",
+    );
   });
 
   test("--params, --params - and --param pairs work as before", () => {
@@ -363,6 +369,32 @@ describe("a session's tab that Ardia closes with its window", () => {
     const again = await command(state, "get", ["url"]);
     expect(again.text).toBe("https://www.google.com/");
     expect(createCount(state)).toBe(2);
+  });
+
+  test("commands that find the tab lost at the same time reopen it once and all answer from the new tab", async () => {
+    const { world, hidden } = startup();
+    const state = world.session("s1");
+    await command(state, "open", ["https://www.google.com/"]);
+    world.closeWindow(hidden);
+    const answers = await Promise.all([command(state, "get", ["url"]), command(state, "get", ["url"]), command(state, "get", ["url"])]);
+    expect(answers.map((answer) => answer.text)).toEqual(["https://www.google.com/", "https://www.google.com/", "https://www.google.com/"]);
+    expect(createCount(state)).toBe(2);
+    expect(state.current).toBe("T-CLI-2");
+  });
+
+  test("a reopen that fails leaves the lost tab for the next command to try again", async () => {
+    const { world, hidden } = startup();
+    const state = world.session("s1");
+    await command(state, "open", ["https://www.google.com/"]);
+    world.closeWindow(hidden);
+    const reopen = state.reopenLost;
+    state.reopenLost = () => Promise.reject(new BrowseError("Ardia's policy refused to open a tab", null, "policy_refused"));
+    const failure = await failureOf(() => command(state, "get", ["url"]));
+    expect(failure.code).toBe("policy_refused");
+    expect(state.lostTab?.url).toBe("https://www.google.com/");
+    state.reopenLost = reopen;
+    expect((await command(state, "get", ["url"])).text).toBe("https://www.google.com/");
+    expect(state.current).toBe("T-CLI-2");
   });
 
   test("a blank lost tab comes back blank", async () => {

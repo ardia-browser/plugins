@@ -34,18 +34,10 @@ export function parseCdp(argv: readonly string[]): CdpParsed {
       throw new Usage(`${label} doesn't take ${name}${owner === undefined ? "" : `; it goes with cdp ${owner}`}`);
     }
   }
-  if (sub === "call") return { sub, options: inlineParams(options, positionals), args: positionals.slice(0, 1) };
-  return { sub, options, args: positionals.slice(1) };
-}
-
-function inlineParams(options: Record<string, unknown>, positionals: readonly string[]): Record<string, unknown> {
-  if (positionals.length < 2) return options;
-  const given = positionals[1] as string;
-  if (positionals.length > 2 || !trimSpace(given).startsWith("{")) {
-    throw new Usage(`Usage: ardia browse ${CDP_USAGE} (params go in --params or --param)`);
-  }
+  if (sub !== "call") return { sub, options, args: positionals.slice(1) };
+  if (positionals.length !== 2 || !trimSpace(positionals[1] as string).startsWith("{")) return { sub, options, args: positionals };
   if (options["params"] !== undefined) throw new Usage("give the params once: as a JSON object after the method or with --params, not both");
-  return { ...options, params: given };
+  return { sub, options: { ...options, params: positionals[1] }, args: positionals.slice(0, 1) };
 }
 
 export function cdpTarget(options: Record<string, unknown>): string | null {
@@ -202,6 +194,7 @@ function callResult(method: string, where: string, session: string, sessionId: s
 
 async function callMethod(ctx: Ctx, options: Record<string, unknown>, args: string[]): Promise<Result> {
   need(args, 1, CDP_USAGE);
+  if (args.length > 1) throw new Usage(`Usage: ardia browse ${CDP_USAGE} (params go in --params or --param)`);
   const method = args[0] as string;
   if (!CDP_METHOD.test(method)) throw new Usage(`${method} isn't a DevTools method name; give Domain.method, like Page.getLayoutMetrics`);
   const params = wireParams(cdpParams(options["params"] as string | undefined, (options["param"] as string[] | undefined) ?? [], ctx.stdin));
