@@ -3,7 +3,7 @@
   const MODAL_LIMIT = 50;
   const scope = root || document;
   const hidden = [];
-  let closedHosts = 0;
+  const closedHosts = [];
   const textual = (el) => (el.textContent || "").trim().length > 0;
   const clippedEmpty = (el, style) => {
     if (style.display === "contents" || style.display === "inline") return false;
@@ -22,7 +22,7 @@
     return rect.width >= 1 && rect.height >= 1;
   };
   const rejected = (el) => {
-    if (maybeClosedHost(el)) closedHosts += 1;
+    if (maybeClosedHost(el)) closedHosts.push(el);
     const style = getComputedStyle(el);
     if (style.display === "none") return true;
     if (hidden.length < HIDDEN_LIMIT && (Number(style.opacity) === 0 || clippedEmpty(el, style)) && textual(el)) {
@@ -122,5 +122,6 @@
   }
   const elements = modal ? [modal.el, ...hidden] : hidden;
   globalThis.ardiaBrowseScopeElements = elements;
-  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts };
+  globalThis.ardiaBrowseClosedHosts = closedHosts;
+  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts: closedHosts.length };
 }
