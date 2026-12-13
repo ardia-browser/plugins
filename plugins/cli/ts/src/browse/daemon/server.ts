@@ -295,6 +295,12 @@ export class Daemon {
     } catch {}
   }
 
+  private dropMeta(): void {
+    try {
+      unlinkQuietly(`${this.key}.json`, this.dirFd);
+    } catch {}
+  }
+
   private drainAccepted(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -376,6 +382,7 @@ export class Daemon {
       return SHUTDOWN_EXIT;
     }
     this.dropSocket();
+    this.dropMeta();
     await this.drainAccepted();
     this.server.close();
     await this.settle();
@@ -444,9 +451,7 @@ export class Daemon {
       clearTimeout(timer);
     }
     this.dropSocket();
-    try {
-      unlinkQuietly(`${this.key}.json`, this.dirFd);
-    } catch {}
+    this.dropMeta();
     try {
       releaseClaims(this.dirFd, this.key);
     } catch {}
@@ -1363,7 +1368,11 @@ export class Daemon {
       }
     } finally {
       this.lock.release();
-      if (this.stopping) this.stopNow();
+      if (this.stopping) {
+        this.dropSocket();
+        this.dropMeta();
+        this.stopNow();
+      }
     }
     let text = `✓ Session ${state.session} closed (${tally.closed} tab${tally.closed !== 1 ? "s" : ""} it opened)`;
     if (tally.kept.length > 0) text += `; left open: ${tally.kept.join("; ")}`;

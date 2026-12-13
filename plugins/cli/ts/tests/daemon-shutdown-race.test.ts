@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon, EXIT_GRACE } from "../src/browse/daemon/server.ts";
 import { exchange, linkOnFd } from "../src/browse/exchange.ts";
@@ -181,5 +182,24 @@ describe("daemon shutdown connection draining", () => {
     daemon.state.instance = null;
     await daemon.idleTick(daemon.last + EXIT_GRACE + 1.0);
     expect(await Promise.race([internals.stopped.then(() => true), Bun.sleep(1_000).then(() => false)])).toBe(true);
+  });
+
+  test("close unlinks the session socket and metadata file before replying", async () => {
+    const found = fresh();
+    const daemon = inProcess(found, "closemeta");
+    const running = daemon.run();
+    const sockPath = socketFile(found.data, daemon.key);
+    const metaPath = path.join(found.browse, `${daemon.key}.json`);
+    expect(await until(() => fs.existsSync(sockPath) && fs.existsSync(metaPath), 5_000)).toBe(true);
+    const dirFd = fs.openSync(found.browse, fs.constants.O_RDONLY);
+    cleanups.push(() => closeFd(dirFd));
+    const fd = connectAt(dirFd, `${daemon.key}.sock`, 5_000);
+    const link = await linkOnFd(fd);
+    const line = Buffer.from(`${JSON.stringify({ argv: ["close"], options: {}, cwd: found.root, env: {}, stdin: null })}\n`, "utf8");
+    const raw = await exchange(link, line, "close", 5);
+    expect(JSON.parse(raw.toString("utf8"))).toMatchObject({ exit: 0 });
+    expect(fs.existsSync(sockPath)).toBe(false);
+    expect(fs.existsSync(metaPath)).toBe(false);
+    expect(await running).toBe(0);
   });
 });
