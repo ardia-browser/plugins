@@ -163,8 +163,19 @@ export async function beforeNavigating(page: Page, url: string): Promise<unknown
   return sameDocument(page, url) ? (await probe(page))[1] : null;
 }
 
+const JUMPED = "() => document.querySelector(':target') !== null || location.hash.toLowerCase() === '#top'";
+
+async function jumpedToAnchor(page: Page): Promise<boolean> {
+  try {
+    return (await page.call(JUMPED, [], { frame: page.mainFrame, read: true })) === true;
+  } catch (error) {
+    if (quiet(error)) return false;
+    throw error;
+  }
+}
+
 export async function afterSameDocument(page: Page, before: unknown, deadline: number, earlier: ReadonlySet<string> = new Set()): Promise<void> {
-  await routeChanged(page, before, Math.min(deadline, monotonic() + SAME_DOCUMENT_WAIT));
+  if (!(await jumpedToAnchor(page))) await routeChanged(page, before, Math.min(deadline, monotonic() + SAME_DOCUMENT_WAIT));
   await settle(page, Math.min(deadline, monotonic() + SETTLE_LIMIT), earlier);
 }
 

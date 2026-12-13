@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { CdpError } from "../src/browse/daemon-errors.ts";
 import { type BudgetRow, droppedRefs, fit, fitHeaders, fitWithNotice, isBare, parentsOf, roomAfter, tierOf } from "../src/browse/snapshot/budget.ts";
 import { collect, collectedIdentity, sameIdentity, verifyIdentity } from "../src/browse/snapshot/collect.ts";
 import { fitReport, openedDialogs, reportText } from "../src/browse/commands/snapshot.ts";
@@ -8,14 +7,13 @@ import type { Report, Row } from "../src/browse/changes/report.ts";
 import { foundWithin } from "../src/browse/snapshot/search.ts";
 import { pairedChoice, pairedLine } from "../src/browse/media/paired.ts";
 import type { State } from "../src/browse/state/state.ts";
-import type { Page } from "../src/browse/state/page.ts";
+import { Element, type Page } from "../src/browse/state/page.ts";
 import { ambiguousControls, compactTree, noteOf } from "../src/browse/snapshot/compact.ts";
 import { keysOf, nextEpoch } from "../src/browse/snapshot/epoch.ts";
 import { newIndexes, type Seen } from "../src/browse/snapshot/fresh.ts";
-import { pruneHidden } from "../src/browse/snapshot/probe.ts";
+import { Prober, pruneHidden } from "../src/browse/snapshot/probe.ts";
 import { render, renderListed, renderRows } from "../src/browse/snapshot/render.ts";
 import { ancestorPath, fitFound, foundText, matcher, search, searchable, shownLines } from "../src/browse/snapshot/search.ts";
-import { closedRoots, documentTree, missingBranches, overflowed } from "../src/browse/snapshot/shadow.ts";
 import type { Line } from "../src/browse/snapshot/take.ts";
 import { type AxNode, buildTree, Node, walk } from "../src/browse/snapshot/tree.ts";
 import { boxOfQuad, clipToImage, pngSize } from "../src/browse/media/paired.ts";
@@ -224,40 +222,36 @@ test("refs read as eN or, inside a cross-process frame, fNeM, in every written f
   expect(refNumber("x")).toBe(null);
 });
 
-test("DOM.getDocument retries shallower when the tree overflows and fills the branches it cut", async () => {
-  const calls: [string, Record<string, unknown>][] = [];
-  const full = { nodeId: 3, backendNodeId: 30, childNodeCount: 1, children: [{ nodeId: 4, backendNodeId: 40, shadowRoots: [{ nodeId: 5, backendNodeId: 50, shadowRootType: "closed", childNodeCount: 0 }] }] };
-  const send = async (method: string, params: Record<string, unknown>) => {
-    calls.push([method, params]);
-    if (method === "DOM.getDocument" && params["depth"] === -1) throw new CdpError(method, "Object reference chain is too long");
-    if (method === "DOM.getDocument") return { root: { nodeId: 1, backendNodeId: 10, childNodeCount: 1, children: [{ nodeId: 2, backendNodeId: 20, childNodeCount: 1 }] } };
-    if (method === "DOM.describeNode") return { node: { nodeId: 2, backendNodeId: 20, children: [full] } };
-    throw new Error(`unexpected ${method}`);
+test("only the elements that may hold a closed shadow root are looked up, and nested ones are followed", async () => {
+  const hostsOf = new Map<string, string[]>([["document", ["card", "empty"]], ["shadow-50", ["inner"]], ["shadow-60", []]]);
+  const roots = new Map([["card", [{ shadowRootType: "closed", backendNodeId: 50 }]], ["empty", []], ["inner", [{ shadowRootType: "closed", backendNodeId: 60 }]]]);
+  const sent: string[] = [];
+  let scope = "document";
+  const page = {
+    sessionFor: () => null,
+    resolveBackend: async (backend: number, frame: string) => new Element(frame, `shadow-${backend}`, backend, "shadow root"),
+    elementsFrom: async () => [],
+    call: async (fn: string, args: unknown[]) => {
+      if (fn.includes("ardiaBrowseScopeElements")) {
+        scope = args[0] instanceof Element ? args[0].objectId : "document";
+        return { modal: false, hits: 0, hidden: 0, closedHosts: hostsOf.get(scope)?.length ?? 0 };
+      }
+      return fn.includes("ardiaBrowseClosedHosts") ? { objectId: scope } : [];
+    },
+    send: async (method: string, params: Record<string, unknown>) => {
+      sent.push(method);
+      const id = String(params["objectId"]);
+      if (method === "Runtime.getProperties") return { result: (hostsOf.get(id) ?? []).map((objectId, index) => ({ name: String(index), value: { objectId } })) };
+      if (method === "DOM.describeNode") return { node: { shadowRoots: roots.get(id) } };
+      return {};
+    },
   };
-  const { root, depth, fills } = await documentTree(send);
-  expect(depth).toBe(64);
-  expect(fills).toBe(1);
-  expect(calls.map(([method, params]) => `${method}:${String(params["depth"])}`)).toEqual(["DOM.getDocument:-1", "DOM.getDocument:64", "DOM.describeNode:24"]);
-  expect(calls[2]?.[1]["nodeId"]).toBe(2);
-  expect(missingBranches(root).length).toBe(0);
-  expect(closedRoots(root, "main")).toEqual([{ backend: 50, frame: "main" }]);
-  await expect(documentTree(async () => {
-    throw new CdpError("DOM.getDocument", "No target with given id");
-  })).rejects.toThrow("No target");
-  expect(overflowed(new RangeError("Maximum call stack size exceeded"))).toBe(true);
-  expect(overflowed(new CdpError("DOM.getDocument", "Message is too large"))).toBe(true);
-  expect(overflowed(new CdpError("DOM.getDocument", "Node not found"))).toBe(false);
-});
-
-test("closed shadow roots inside a same-process frame belong to that frame", () => {
-  const root = {
-    nodeId: 1,
-    children: [
-      { nodeId: 2, frameId: "child", contentDocument: { nodeId: 3, children: [{ nodeId: 4, shadowRoots: [{ nodeId: 5, backendNodeId: 55, shadowRootType: "closed" }] }] } },
-      { nodeId: 6, shadowRoots: [{ nodeId: 7, backendNodeId: 77, shadowRootType: "open" }] },
-    ],
-  };
-  expect(closedRoots(root, "main")).toEqual([{ backend: 55, frame: "child" }]);
+  const prober = new Prober(page as unknown as Page, async () => []);
+  expect((await prober.frame("main")).closedRoots).toBe(2);
+  expect(prober.closedRootsSeen).toBe(2);
+  expect(sent.filter((method) => method === "DOM.describeNode").length).toBe(3);
+  expect(sent).not.toContain("DOM.getDocument");
+  expect(sent.filter((method) => method === "Runtime.releaseObjectGroup").length).toBe(2);
 });
 
 test("paired boxes are in image pixels and clipped to the image", () => {

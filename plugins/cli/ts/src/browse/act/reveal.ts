@@ -5,7 +5,7 @@ import { Result } from "../daemon/render.ts";
 import { count, flag } from "../metrics.ts";
 import type { Element, Page } from "../state/page.ts";
 
-export const REVEAL_POLLS_MS: readonly number[] = [100, 100, 100];
+export const REVEAL_POLLS_MS: readonly number[] = [15, 25, 40, 70, 150];
 export const MAX_REVEALED = 12;
 export const OVERLAY_SELECTOR =
   '[role=tooltip],[role=menu],[role=listbox],[role=dialog],[role=alertdialog],[data-state="open"],[popover],.dropdown-menu,.popover,.tooltip';
