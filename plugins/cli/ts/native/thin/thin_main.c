@@ -84,7 +84,6 @@ int main(int argc, char **argv) {
       || env_nonempty("ARDIA_CDP_URL")
       || env_nonempty("AGENT_BROWSER_CDP")
       || env_nonempty("AGENT_BROWSER_IDLE_TIMEOUT_MS")
-      || strncmp(argv[1], "--ardia-routed=", 15) == 0
       || !check_env_utf8()
       || !check_bool_envs_ascii()
       || access(addon_path, R_OK) != 0) {
@@ -805,7 +804,6 @@ int main(int argc, char **argv) {
   }
   if (ans.star_prompt) (void)write_all(2, STAR_PROMPT, strlen(STAR_PROMPT));
   int status = ans.exit_status;
-  if (status == 253) status = 1;
   buf_free(&ans.out);
   buf_free(&ans.err);
   return status;

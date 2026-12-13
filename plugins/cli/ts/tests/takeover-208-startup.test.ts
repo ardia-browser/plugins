@@ -71,7 +71,7 @@ describe("a daemon start that stalls keeps its starter's ownership until it succ
     fs.writeFileSync(program, `#!/bin/sh\nexec ${PYTHON} -I '${path.join(found.root, "holder.py")}' '${lockFile}' '${pidFile}'\n`, { mode: 0o755 });
     const dir = browseDir(found.data);
     cleanups.push(() => closeFd(dir));
-    const spawned = spawnDaemon(dir, key, config(found.data, "locked-stall"), { kind: "ts", program });
+    const spawned = spawnDaemon(dir, key, config(found.data, "locked-stall"), program);
     const locked = await until(() => pidIn(pidFile) > 0, 15_000);
     if (!locked) {
       if (spawned.child.pid !== undefined && alive(spawned.child.pid)) process.kill(spawned.child.pid, "SIGKILL");

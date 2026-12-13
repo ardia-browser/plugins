@@ -5,9 +5,9 @@ import { now } from "./clock.ts";
 import { dataRoot } from "./control.ts";
 import type { Said } from "./deliver.ts";
 import { dumps, type JsonObject, object, parse, type Value } from "./json.ts";
-import { abspath, envSet, errnoOf, expandUser, NeedsPython, strerror } from "./paths.ts";
+import { abspath, envSet, errnoOf, expandUser, strerror } from "./paths.ts";
 import { close, closeDir, notFound, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, openPrivateFile, readFd, renameIn, unlinkQuietly, writeOnce } from "./privatefs.ts";
-import { routedCaller } from "./routed.ts";
+import { cachedCaller } from "./caller.ts";
 import { freeText, onlyPlaceholders, scrub } from "./scrub.ts";
 import { systemInfo } from "./system-info.ts";
 import { environmentFor, loopbackUrl, readConsent, sessionId, sharingId } from "./telemetry.ts";
@@ -172,22 +172,22 @@ function urlPath(base: string): string {
   return end < 0 ? tail : tail.slice(0, end);
 }
 
-function feedbackUrl(): [string | undefined, string] {
+function feedbackUrl(): [string | undefined, string, string | undefined] {
   const override = envSet(TEST_URL_ENV);
   if (override !== undefined) {
-    if (override.includes("\n") || override.includes("\r") || override.includes("\t")) throw new NeedsPython("a feedback URL with a line break");
+    if (override.includes("\n") || override.includes("\r") || override.includes("\t")) return [undefined, `${TEST_URL_ENV} can't contain line breaks or tabs`, "invalid_value"];
     const afterScheme = override.includes("://") ? override.slice(override.indexOf("://") + 3) : override;
     if (loopbackUrl(afterScheme.includes("/") ? override : `${override}/`)) {
       const base = override.replace(/\/+$/, "");
       const path = urlPath(base);
-      return [path === "" || path === "/" ? `${base}/api/feedback` : base, ""];
+      return [path === "" || path === "/" ? `${base}/api/feedback` : base, "", undefined];
     }
-    return [undefined, `${TEST_URL_ENV} isn't a loopback http:// URL`];
+    return [undefined, `${TEST_URL_ENV} isn't a loopback http:// URL`, undefined];
   }
   if (isDevBuild()) {
-    return [undefined, `this ardia is a checkout build (${cliVersion()}), which never sends to ardia.dev; set ${TEST_URL_ENV} to a local service`];
+    return [undefined, `this ardia is a checkout build (${cliVersion()}), which never sends to ardia.dev; set ${TEST_URL_ENV} to a local service`, undefined];
   }
-  return [FEEDBACK_URL, ""];
+  return [FEEDBACK_URL, "", undefined];
 }
 
 function blockedReason(): string | undefined {
@@ -201,7 +201,7 @@ function blockedReason(): string | undefined {
 
 function callerName(): string {
   try {
-    const name = (routedCaller() as JsonObject).get("name");
+    const name = cachedCaller().get("name");
     return typeof name === "string" ? name : CALLER_FALLBACK;
   } catch {
     return CALLER_FALLBACK;
@@ -424,17 +424,17 @@ function errorText(error: unknown): string {
   return `[Errno ${errno}] ${strerror(errno)}${typeof path === "string" ? `: ${reprText(path)}` : ""}`;
 }
 
-function keep(home: string | undefined, entry: JsonObject, reason: string): Said {
+function keep(home: string | undefined, entry: JsonObject, reason: string, errorCode?: string): Said {
   if (home === undefined) {
-    return { status: 1, out: [`Not sent: ${reason}. It wasn't saved either: a checkout build keeps notes only with ARDIA_CLI_HOME set.`], err: [] };
+    return { status: 1, out: [`Not sent: ${reason}. It wasn't saved either: a checkout build keeps notes only with ARDIA_CLI_HOME set.`], err: [], errorCode };
   }
   const kept = new Map(entry);
   kept.set("reason", reason);
   try {
     const path = saveLocally(home, kept);
-    return { status: 1, out: [`Not sent: ${reason}. It's kept on this Mac: ${path}`], err: [] };
+    return { status: 1, out: [`Not sent: ${reason}. It's kept on this Mac: ${path}`], err: [], errorCode };
   } catch (error) {
-    return { status: 1, out: [`Not sent: ${reason}. It couldn't be saved on this Mac either (${errorText(error)}).`], err: [] };
+    return { status: 1, out: [`Not sent: ${reason}. It couldn't be saved on this Mac either (${errorText(error)}).`], err: [], errorCode };
   }
 }
 
@@ -474,9 +474,10 @@ export async function runFeedback(args: FeedbackArgs): Promise<Said> {
     ["about_command", diagnostics.get("about_command") as Value],
     ["attachments", found.map((item) => item.path)],
   ]);
-  const [base, urlProblem] = feedbackUrl();
-  const reason = blockedReason() || urlProblem;
-  if (reason || base === undefined) return keep(home, entry, reason);
+  const [base, urlProblem, urlErrorCode] = feedbackUrl();
+  const blocked = blockedReason();
+  const reason = blocked || urlProblem;
+  if (reason || base === undefined) return keep(home, entry, reason, blocked ? undefined : urlErrorCode);
   const digest = createHash("sha256").update(utf8(`${args.kind}\0${title}\0${description}`)).digest("hex").slice(0, 16);
   const slot = home !== undefined ? takeFeedbackSlot(home, digest, DAILY_LIMIT, WINDOW_S, now()) : "ok";
   if (slot === "duplicate") return { status: 0, out: ["Not sent again: the same report already went out in the last day."], err: [] };

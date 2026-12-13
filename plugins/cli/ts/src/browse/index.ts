@@ -1,4 +1,3 @@
-import { NeedsPython } from "../paths.ts";
 import { abandonWork, toStderr } from "../printable.ts";
 import { Call, finish } from "../telemetry.ts";
 import { knownBatchStep } from "../telemetry-names.ts";
@@ -17,27 +16,20 @@ import { PathError } from "./paths.ts";
 import { dumps, object, type Value } from "../json.ts";
 import { Secrets } from "../redact.ts";
 import { renderError } from "./render.ts";
-import { environmentIsText, Refused, Unported } from "./request.ts";
-import { HandBack, roundTrip } from "./serve.ts";
+import { environmentIsText, Refused } from "./request.ts";
+import { roundTrip } from "./serve.ts";
 import { saveAnswer } from "./save-answer.ts";
 import { AS_TEXT, takeOut } from "./outfile.ts";
 import { Usage as DaemonUsage } from "./daemon-errors.ts";
-import { NoDaemon } from "./session.ts";
 import { pythonStdioErrors } from "./stdio.ts";
 import { canonical } from "./engine/command.ts";
 
 const HELP_WORDS = ["help", "--help", "-h", "--help-all"];
 const CLOSED = 141;
 const INTERRUPTED = 130;
-const RESERVED_STATUS = 253;
 const INTERNAL_ERROR = "internal_error";
 
 type Outcome = { status: number | bigint; crash?: PythonCrash | undefined };
-
-function handBackReason(error: unknown): string | undefined {
-  if (error instanceof HandBack || error instanceof NoDaemon || error instanceof NeedsPython || error instanceof Unported) return error.message;
-  return undefined;
-}
 
 function printError(error: BrowseError, asJson: boolean, secrets: Secrets, printer: Printer, call: Call): number {
   call.noteErrorCode(error.code);
@@ -109,7 +101,7 @@ function closedNotice(answer: Map<string, Value>, secrets: Secrets): string {
   return typeof text === "string" && text !== "" ? secrets.redact(text) : "";
 }
 
-async function run(browse: string[], printer: Printer, call: Call, plugin: boolean, python: string | null): Promise<Outcome | undefined> {
+async function run(browse: string[], printer: Printer, call: Call, plugin: boolean): Promise<Outcome> {
   let parsed;
   try {
     parsed = splitGlobals(browse);
@@ -152,9 +144,8 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
     if (rest.length > 1) return { status: printError(new BrowseError("Usage: ardia browse [options] stdio", 1, undefined, "usage_error"), asJson, secrets, printer, call) };
     try {
       const { runStdio } = await import("./stdio-client.ts");
-      return { status: await runStdio(found, secrets, call, python) };
+      return { status: await runStdio(found, secrets, call) };
     } catch (error) {
-      if (handBackReason(error) !== undefined) throw error;
       if (error instanceof BrowseError) return { status: printError(error, asJson, secrets, printer, call) };
       if (error instanceof Usage) return { status: printError(new BrowseError(error.message, 1, undefined, "usage_error"), asJson, secrets, printer, call) };
       if (error instanceof Refused) return { status: printError(new BrowseError(error.message, 1, undefined, "invalid_name"), asJson, secrets, printer, call) };
@@ -169,13 +160,12 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
       const again = splitGlobals(AS_TEXT.includes(command) ? [...stripped, "--max-output", "0"] : ["--json", ...stripped]);
       again.found.flags.set("out_only", true);
       if (command === "read") again.found.flags.set("out_body", true);
-      const answer = await roundTrip(again.found, again.rest, secrets, call, python);
+      const answer = await roundTrip(again.found, again.rest, secrets, call);
       return saveAnswer(answer, secrets, printer, call, command, outPath);
     }
-    const answer = await roundTrip(found, rest, secrets, call, python);
+    const answer = await roundTrip(found, rest, secrets, call);
     return printAnswer(answer, secrets, printer, call, asJson, outputChars(answer), rest[0] as string);
   } catch (error) {
-    if (handBackReason(error) !== undefined) throw error;
     if (error instanceof PythonCrash) return { status: 1, crash: error };
     if (error instanceof Interrupted) {
       abandonWork();
@@ -190,15 +180,22 @@ async function run(browse: string[], printer: Printer, call: Call, plugin: boole
   }
 }
 
-function refuse(asJson: boolean, why: string, call: Call, python: string | null, code = CODE, withUsage = true): number {
+function refuse(asJson: boolean, why: string, call: Call, code = CODE, withUsage = true): number {
   const printer = new Printer("strict");
   call.noteErrorCode(code);
   if (asJson) {
     const payload = object([["success", false], ["data", null], ["error", message(why)], ["code", code]]);
     printer.out(`${dumps(payload, "compact")}\n`);
   } else printer.err(`✗ ${message(why)}\n`);
-  finish(call, REFUSED, python, undefined, withUsage);
+  finish(call, REFUSED, undefined, withUsage);
   return REFUSED;
+}
+
+function failEnvironment(asJson: boolean, why: string, call: Call): number {
+  const printer = new Printer("strict");
+  const status = printError(new BrowseError(why, 1, "invalid_value"), asJson, new Secrets(), printer, call);
+  finish(call, status);
+  return status;
 }
 
 function browseCall(argv: string[], browse: readonly string[] | undefined): Call {
@@ -211,20 +208,23 @@ function browseCall(argv: string[], browse: readonly string[] | undefined): Call
   return call;
 }
 
-export function refuseOrHandBack(argv: string[], python: string | null): number | undefined {
-  if (!pluginMode()) return undefined;
-  dropCredential();
-  return refuse(jsonIntentOfArgv(argv), "needs text paths it can read without looking up another account", browseCall(argv, undefined), python);
+export function refuseInvalidPaths(argv: string[]): number {
+  const call = browseCall(argv, undefined);
+  if (pluginMode()) {
+    dropCredential();
+    return refuse(jsonIntentOfArgv(argv), "needs text paths it can read without looking up another account", call);
+  }
+  return failEnvironment(jsonIntentOfArgv(argv), "environment paths and the working directory must be valid UTF-8 text", call);
 }
 
-function unreadableBeforeBrowse(argv: string[], python: string | null): number {
+function unreadableBeforeBrowse(argv: string[]): number {
   const browseAt = argv.indexOf("browse");
   const leading = browseAt < 0 ? undefined : argv.slice(0, browseAt).find((token) => token.startsWith("-") && token !== "--json");
   const why = browseAt < 0 ? "runs only `ardia browse`" : leading !== undefined ? `can't read its options (ardia browse doesn't take ${leading.split("=")[0]} before browse)` : `can't read its options (${hoistFailure(argv).text.replace(/^✗ |^ardia: /, "").trim()})`;
-  return refuse(plainJsonIntent(argv), why, browseCall(argv, undefined), python, CODE, false);
+  return refuse(plainJsonIntent(argv), why, browseCall(argv, undefined), CODE, false);
 }
 
-async function pluginAccess(browse: string[], call: Call, python: string | null): Promise<number | undefined> {
+async function pluginAccess(browse: string[], call: Call): Promise<number | undefined> {
   try {
     await takeAccess();
     let parsed;
@@ -237,18 +237,18 @@ async function pluginAccess(browse: string[], call: Call, python: string | null)
     checkRequest(browse, parsed.found, parsed.rest);
     return undefined;
   } catch (error) {
-    if (error instanceof PluginRefusal) return refuse(refusalJsonIntent(browse), error.message, call, python, error.code);
+    if (error instanceof PluginRefusal) return refuse(refusalJsonIntent(browse), error.message, call, error.code);
     if (error instanceof Interrupted) {
       abandonWork();
       sayInterrupted(new Printer("strict"), jsonIntent(browse));
-      finish(call, INTERRUPTED, python);
+      finish(call, INTERRUPTED);
       return INTERRUPTED;
     }
     throw error;
   }
 }
 
-export async function serveBrowse(argv: string[], python: string | null): Promise<number | undefined> {
+export async function serveBrowse(argv: string[]): Promise<number> {
   const plugin = pluginMode();
   const browse = hoist(argv);
   if (browse === undefined) {
@@ -257,29 +257,29 @@ export async function serveBrowse(argv: string[], python: string | null): Promis
       const call = new Call(argv);
       call.command = "none";
       toStderr(failure.text);
-      finish(call, failure.status, python);
+      finish(call, failure.status);
       return failure.status;
     }
     dropCredential();
-    return unreadableBeforeBrowse(argv, python);
+    return unreadableBeforeBrowse(argv);
   }
   const call = browseCall(argv, browse);
   if (plugin) {
-    const refused = await pluginAccess(browse, call, python);
+    const refused = await pluginAccess(browse, call);
     if (refused !== undefined) return refused;
   }
-  return serveHoisted(browse, call, plugin, python);
+  return serveHoisted(browse, call, plugin);
 }
 
-export async function serveNotes(argv: string[], notes: NotesArgv, python: string | null): Promise<number | undefined> {
+export async function serveNotes(argv: string[], notes: NotesArgv): Promise<number> {
   const call = new Call(argv);
   call.command = "notes";
   call.usageWord = commandName([...notes.hoisted, ...notes.rest]);
   call.allowedFlags = allowedFlags(call.usageWord);
-  return serveHoisted(["notes", ...notes.hoisted, ...notes.rest], call, false, python);
+  return serveHoisted(["notes", ...notes.hoisted, ...notes.rest], call, false);
 }
 
-export async function serveRepl(argv: string[], repl: ReplArgv, python: string | null): Promise<number | undefined> {
+export async function serveRepl(argv: string[], repl: ReplArgv): Promise<number> {
   const call = new Call(argv);
   call.command = "browse";
   call.subcommand = "script";
@@ -293,30 +293,26 @@ export async function serveRepl(argv: string[], repl: ReplArgv, python: string |
       else if (process.env.ARDIA_PORT) endpointPrefix = ["--port", process.env.ARDIA_PORT];
     }
   } catch {}
-  return serveHoisted([...endpointPrefix, ...joined], call, false, python);
+  return serveHoisted([...endpointPrefix, ...joined], call, false);
 }
 
-async function serveHoisted(browse: string[], call: Call, plugin: boolean, python: string | null): Promise<number | undefined> {
-  if (!environmentIsText()) return plugin ? refuse(jsonIntent(browse), "needs text environment variables", call, python) : undefined;
-  const errors = pythonStdioErrors();
-  if (errors === undefined) return plugin ? refuse(jsonIntent(browse), "needs a UTF-8 locale", call, python) : undefined;
-  const printer = new Printer(errors);
-  let outcome: Outcome | undefined;
-  try {
-    outcome = await run(browse, printer, call, plugin, python);
-  } catch (error) {
-    const reason = handBackReason(error);
-    if (reason === undefined) throw error;
-    return plugin ? refuse(jsonIntent(browse), `can't run this here (${reason})`, call, python) : undefined;
+async function serveHoisted(browse: string[], call: Call, plugin: boolean): Promise<number> {
+  if (!environmentIsText()) {
+    return plugin ? refuse(jsonIntent(browse), "needs text environment variables", call) : failEnvironment(jsonIntent(browse), "environment variables for ardia browse must be valid UTF-8 text", call);
   }
-  if (outcome === undefined) return plugin ? refuse(jsonIntent(browse), "can't run this here", call, python) : undefined;
+  const errors = pythonStdioErrors();
+  if (errors === undefined) {
+    return plugin ? refuse(jsonIntent(browse), "needs a UTF-8 locale", call) : failEnvironment(jsonIntent(browse), "ardia browse needs a UTF-8 locale (set LC_ALL=C.UTF-8 or LANG=en_US.UTF-8)", call);
+  }
+  const printer = new Printer(errors);
+  const outcome = await run(browse, printer, call, plugin);
   if (printer.closed && outcome.crash === undefined) {
     call.noteErrorCode("stdout_closed");
-    finish(call, CLOSED, python);
+    finish(call, CLOSED);
     return CLOSED;
   }
   let exit = typeof outcome.status === "bigint" ? processStatus(outcome.status) : outcome.status;
   if (outcome.crash !== undefined) exit = sayCrash(printer, outcome.crash, jsonIntent(browse));
-  finish(call, outcome.status, python, outcome.crash?.crash);
-  return exit === RESERVED_STATUS ? 1 : exit;
+  finish(call, outcome.status, outcome.crash?.crash);
+  return exit;
 }

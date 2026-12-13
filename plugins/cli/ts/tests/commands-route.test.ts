@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { parseCommand } from "../src/commands.ts";
 import { route } from "../src/route.ts";
-import { servedTable } from "../src/served.ts";
 import { lstrip, trimSpace, trimSpaceEnd } from "../src/util/space.ts";
 
 function label(argv: string[]): string | undefined {
@@ -20,7 +19,7 @@ test("each ported command is parsed and labelled for the served table", () => {
   assert.equal(label(["groups", "move", "g-1", "--parent", "P", "--unpin"]), "groups move");
 });
 
-test("anything argparse might read differently goes to Python", () => {
+test("anything argparse reads differently falls through to argparse", () => {
   for (const argv of [
     ["call"],
     ["call", "x", "--jso"],
@@ -60,13 +59,13 @@ test("values, lists, last-wins and hoisted flags land where argparse puts them",
   assert.equal(parseCommand(["tabs", "move", "--group", "Work", "tab-1", "tab-2"])?.label, "tabs move");
 });
 
-test("the route serves a command only when served.txt lists it", () => {
-  const table = servedTable("--version rust\ntabs rust\ncall * ts\ntabs open ts\n");
-  assert.equal(route(["call", "windows"], table, parseCommand).kind, "command");
-  assert.equal(route(["tabs", "open", "x"], table, parseCommand).kind, "command");
-  assert.equal(route(["tabs", "close", "x"], table, parseCommand).kind, "python");
-  assert.equal(route(["methods"], table, parseCommand).kind, "python");
-  assert.equal(route(["tabs"], table, parseCommand).kind, "listing");
+test("the route serves every command natively and marks non-fast-path argv as unmatched", () => {
+  assert.equal(route(["call", "windows"], parseCommand).kind, "command");
+  assert.equal(route(["tabs", "open", "x"], parseCommand).kind, "command");
+  assert.equal(route(["tabs", "close", "x"], parseCommand).kind, "command");
+  assert.equal(route(["methods"], parseCommand).kind, "command");
+  assert.equal(route(["tabs"], parseCommand).kind, "listing");
+  assert.equal(route(["call"], parseCommand).kind, "unmatched");
 });
 
 test("strip helpers keep Python's whitespace and slice without rebuilding long text", () => {

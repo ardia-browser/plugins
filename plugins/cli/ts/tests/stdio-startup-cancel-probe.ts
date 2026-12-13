@@ -31,4 +31,4 @@ const { runStdio } = await import("../src/browse/stdio-client.ts");
 const { Secrets } = await import("../src/redact.ts");
 const { Call } = await import("../src/telemetry.ts");
 const { found } = splitGlobals(["--session", "t208-probe", "stdio"]);
-process.exit(await runStdio(found, new Secrets(), new Call(["stdio"]), null));
+process.exit(await runStdio(found, new Secrets(), new Call(["stdio"])));

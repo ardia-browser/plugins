@@ -212,7 +212,7 @@ describe("cancelling the last request waiting on a daemon start ends that start"
     const dir = browseDir(found.data);
     cleanups.push(() => closeFd(dir));
     const controller = new AbortController();
-    const spawned = spawnDaemon(dir, key, config(found.data, "aborted-start"), { kind: "ts", program });
+    const spawned = spawnDaemon(dir, key, config(found.data, "aborted-start"), program);
     const waiting = awaitDaemon(dir, key, spawned, async () => null, 15_000, controller.signal).catch((error: unknown) => error);
     expect(await until(() => pidIn(pidFile) > 0, 5_000)).toBe(true);
     const pid = pidIn(pidFile);

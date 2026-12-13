@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 export function installRoot(): string | null {
   try {
@@ -7,8 +7,4 @@ export function installRoot(): string | null {
   } catch {
     return null;
   }
-}
-
-export function bundledPython(root: string | null = installRoot()): string | null {
-  return root === null ? null : join(root, "python", "bin", "python3");
 }

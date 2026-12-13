@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { browseDir, closeFd } from "../../src/browse/paths.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../../src/browse/daemon/spawn.ts";
-import { servedTable } from "../../src/served.ts";
 import {
   alive,
   ask,
@@ -352,7 +351,7 @@ describe("lifetime", () => {
     fs.copyFileSync(path.join(path.dirname(PROGRAM), "ardia-libc.so"), path.join(install, "libexec", "ardia-libc.so"));
     const link = path.join(found.root, "current");
     fs.symlinkSync(path.join(install, "libexec", "ardia-ts"), link);
-    const { key, pid } = await start(found.data, "lease", { kind: "ts", program: link });
+    const { key, pid } = await start(found.data, "lease", link);
     pids.push(pid);
     expect(fs.readdirSync(path.join(install, ".leases"))).toEqual([String(pid)]);
     await ask(found.data, key, ["close"]);

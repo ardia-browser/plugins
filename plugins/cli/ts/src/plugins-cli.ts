@@ -7,12 +7,12 @@ import { ConfigError } from "./config-files.ts";
 import { call as callControl, ControlFailure, errorCode, type Failure, Unsendable } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { listAt, openAt, renamePaths } from "./libc.ts";
-import { expandUser, join, NeedsPython, purePath } from "./paths.ts";
+import { expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
 import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
 import { strOf } from "./util/repr.ts";
 import { isDict, isList, isStr, truthy } from "./util/values.ts";
-import { Unsupported } from "./util/exceptions.ts";
+import { CliError } from "./util/exceptions.ts";
 import { JsonDecodeError, JsonValueError } from "./util/json-decode.ts";
 import { EEXIST, effects, ENOENT, exists, fromErrno, isDir, isFile, isSymlink, mkdirs, osError, OsError } from "./util/os-errors.ts";
 
@@ -36,18 +36,13 @@ async function ask(args: Args, method: string, params: Value | undefined, timeou
     if (error instanceof Unsendable) throw error;
     if (!(error instanceof ControlFailure)) throw error;
     const failure = error.failure;
-    if (failure.kind === "interrupted" || failure.kind === "unported") throw new NeedsPython(`a control call that ended ${failure.kind}`);
+    if (failure.kind === "interrupted") throw new CliError("interrupted", 130, "interrupted");
     return { ok: false, failure };
   }
 }
 
 function text(value: Value): string {
-  try {
-    return strOf(value);
-  } catch (error) {
-    if (error instanceof Unsupported) throw new NeedsPython("formatting a value as Python would");
-    throw error;
-  }
+  return strOf(value);
 }
 
 function errorText(error: unknown): string {
@@ -73,8 +68,9 @@ function readManifest(given: string): JsonObject {
 function entries(folder: string): string[] {
   try {
     return files.sortPy(fs.readdirSync(folder));
-  } catch {
-    throw new NeedsPython("a plugins folder that can't be listed");
+  } catch (error) {
+    const wrapped = osError(error, folder);
+    throw new CliError(`couldn't read plugins folder ${folder}: ${wrapped instanceof OsError ? wrapped.text() : String(error)}`, 1, "file_error");
   }
 }
 
@@ -123,21 +119,21 @@ function stateOf(plugin: JsonObject): string {
 }
 
 function pluginLine(plugin: Value): [string, Value[]] {
-  if (!isDict(plugin) || !plugin.has("name")) throw new NeedsPython("a plugin row this port can't show");
+  if (!isDict(plugin) || !plugin.has("name")) throw new CliError("Ardia returned a plugin entry without a name", 1, "invalid_value");
   const process = plugin.get("process");
   const contributes = plugin.get("contributes");
   const version = plugin.get("version");
   const running = truthy(process) ? `, program ${text(process as Value)}` : "";
   let adds = "";
   if (truthy(contributes)) {
-    if (!isList(contributes) || !contributes.every(isStr)) throw new NeedsPython("contributions that aren't a list of strings");
+    if (!isList(contributes) || !contributes.every(isStr)) throw new CliError("Ardia returned a plugin entry whose contributions aren't a list of strings", 1, "invalid_value");
     adds = `  adds ${contributes.join(", ")}`;
   }
   const versionText = truthy(version) ? ` ${text(version as Value)}` : "";
   const problems = plugin.get("problems");
   let listed: Value[] = [];
   if (truthy(problems)) {
-    if (!isList(problems)) throw new NeedsPython("problems that aren't a list");
+    if (!isList(problems)) throw new CliError("Ardia returned a plugin entry whose problems aren't a list", 1, "invalid_value");
     listed = problems;
   }
   return [`${text(plugin.get("name") as Value)}${versionText}  ${stateOf(plugin)}${running}${adds}`, listed];
@@ -151,7 +147,7 @@ async function cmdList(args: Args, io: Io): Promise<number> {
     return 0;
   }
   const rows = truthy(plugins) ? plugins : [];
-  if (!isList(rows)) throw new NeedsPython("a plugins reply that isn't a list");
+  if (!isList(rows)) throw new CliError("Ardia returned a plugins reply that isn't a list", 1, "invalid_value");
   const lines = rows.map(pluginLine);
   const problemLines = lines.map(([, problems]) => problems.map((problem) => text(problem)));
   if (!truthy(plugins)) io.say(`No plugins in ${pluginsFolder(args)}`);
@@ -415,6 +411,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
       io.complain(`ardia plugins install: ${errorText(wrapped)}`);
       return 1;
     }
+    if (error instanceof CliError) removeQuietly(staging);
     throw error;
   }
   removeQuietly(staging);
@@ -502,7 +499,11 @@ async function cmdRemove(args: Args, io: Io): Promise<number> {
   }
   if (isSymlink(target)) fs.unlinkSync(target);
   else {
-    if (!isDir(target)) throw new NeedsPython("removing a plugin that isn't a folder");
+    if (!isDir(target)) {
+      io.noteError("file_error");
+      io.complain(`ardia plugins remove: ${target} isn't a folder; remove it manually`);
+      return 1;
+    }
     effects.done = true;
     fs.rmSync(target, { recursive: true });
   }

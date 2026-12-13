@@ -1,7 +1,13 @@
-import { NeedsPython } from "../paths.ts";
 import { codePoints } from "./codepoints.ts";
+import { CliError } from "./exceptions.ts";
 import { SPACE_CLASS } from "./space.ts";
 import { decimalValue } from "./unicode.ts";
+
+export class PatternError extends CliError {
+  constructor(message: string) {
+    super(message, 1, "invalid_value");
+  }
+}
 
 const UNICODE_SPACES = [
   0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
@@ -42,7 +48,7 @@ function classEscape(letter: string, ascii: boolean): Item | undefined {
 }
 
 function unsupported(what: string): never {
-  throw new NeedsPython(`a pattern with ${what}`);
+  throw new PatternError(`schema pattern uses unsupported syntax (${what})`);
 }
 
 function hexEscape(points: string[], at: number, digits: number): [number, number] {
@@ -226,8 +232,8 @@ function compilePattern(pattern: string, ascii: boolean): RegExp {
   try {
     compiled = new RegExp(translatePattern(pattern, ascii), "u");
   } catch (error) {
-    if (error instanceof NeedsPython) throw error;
-    throw new NeedsPython("a pattern this port can't translate");
+    if (error instanceof PatternError) throw error;
+    throw new PatternError("schema pattern isn't a valid regular expression");
   }
   COMPILED.set(key, compiled);
   return compiled;

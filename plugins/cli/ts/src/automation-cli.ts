@@ -3,7 +3,7 @@ import { withSession } from "./control.ts";
 import { dumps, type JsonObject, object, type Value } from "./json.ts";
 import { shown } from "./printable.ts";
 import { HookValueError, parseDurationExact } from "./hooks/model.ts";
-import { type Context, failureOf, HandBack, noteUnreachable } from "./runner.ts";
+import { type Context, failureOf, noteUnreachable } from "./runner.ts";
 import { didYouMean } from "./util/diff.ts";
 import { isNumber, iterateOrEmpty, number, truthy } from "./util/values.ts";
 import { PythonError, TypedError, Unsupported } from "./util/exceptions.ts";

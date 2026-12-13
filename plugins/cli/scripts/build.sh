@@ -201,6 +201,4 @@ rm -rf "$work/cli-home" "$work/no-ardia" "$work/smoke"
 mkdir "$root/.leases"
 check_pair "$root" "the build"
 [ ! -e "$root/python" ] || { echo "build.sh: the CLI has a python folder, and it ships no Python" >&2; exit 1; }
-elsewhere=$(awk 'NF >= 2 && $NF != "ts" { print $0 }' "$cli_dir/ts/assets/served.txt" | head -n 3)
-[ -z "$elsewhere" ] || { echo "build.sh: served.txt routes rows somewhere other than TypeScript: $elsewhere" >&2; exit 1; }
 pack

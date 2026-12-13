@@ -9,7 +9,6 @@ import { test } from "bun:test";
 
 const TS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROGRAM = process.env.ARDIA_TS_CLI ?? path.join(TS, "dist", "ardia-ts");
-const CALLER = Buffer.from(JSON.stringify({ name: "test" })).toString("hex");
 
 type Behaviour = (socket: import("node:net").Socket, request: string) => void;
 
@@ -27,8 +26,7 @@ async function serve(behaviour: Behaviour): Promise<[Server, number]> {
 }
 
 async function feedback(port: number, home: string): Promise<{ status: number | null; out: string }> {
-  const script = `exec "$0" --ardia-routed=2:0:3:${CALLER} feedback --title "click did nothing" "the button stayed the same" 3< <(sleep 30)`;
-  const child = spawn("/bin/bash", ["-c", script, PROGRAM], {
+  const child = spawn(PROGRAM, ["feedback", "--title", "click did nothing", "the button stayed the same"], {
     stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: "/usr/bin:/bin", HOME: home, ARDIA_CLI_HOME: path.join(home, "cli"), ARDIA_DATA_DIR: path.join(home, "data"), ARDIA_FEEDBACK_URL: `http://127.0.0.1:${port}` },
   });

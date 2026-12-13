@@ -55,6 +55,6 @@ const { runStdio } = await import("../src/browse/stdio-client.ts");
 const { Secrets } = await import("../src/redact.ts");
 const { Call } = await import("../src/telemetry.ts");
 const { found } = splitGlobals(["--session", "t208-restart", "stdio"]);
-const code = await runStdio(found, new Secrets(), new Call(["stdio"]), null);
+const code = await runStdio(found, new Secrets(), new Call(["stdio"]));
 server.close();
 process.exit(code);

@@ -167,17 +167,6 @@ function validId(value: Value | undefined): string | undefined {
   return INSTALL_ID.test(text) ? text : undefined;
 }
 
-function unreadableExpiry(doc: JsonObject): boolean {
-  const until = doc.get("sharingUntil");
-  return doc.get("sharing") === true && typeof until === "string" && parseIso(until) === "unported";
-}
-
-export function consentUnreadable(argv: string[]): boolean {
-  const target = cliTarget(argv);
-  const doc = target === undefined ? undefined : readConsent(target.root);
-  return doc !== undefined && unreadableExpiry(doc);
-}
-
 export function sharingId(doc: JsonObject | undefined): string | undefined {
   if (doc === undefined || doc.get("sharing") !== true) return undefined;
   const until = doc.get("sharingUntil");
@@ -283,11 +272,11 @@ export function telemetrySubcommand(command: string | undefined, name: string | 
   return UNKNOWN;
 }
 
-export function finish(call: Call, status: number | bigint, python: string | null, crash?: Crash, withUsage = true): void {
+export function finish(call: Call, status: number | bigint, crash?: Crash, withUsage = true): void {
   if (pluginMode()) return;
   if (withUsage) recordUsage(call, status);
   try {
-    record(call, status, python, crash);
+    record(call, status, crash);
   } catch (error) {
     if (!(error instanceof TooDeep)) throw error;
   }
@@ -343,8 +332,7 @@ export function finishThin(call: Call, status: number | bigint, opts: ThinFinish
   return starPrompt;
 }
 
-function record(call: Call, status: number | bigint, python: string | null, crash: Crash | undefined): void {
-  void python;
+function record(call: Call, status: number | bigint, crash: Crash | undefined): void {
   const target = cliTarget(call.argv);
   if (target === undefined) return;
   recordForTarget(call, status, target, crash, optedOut(), false);

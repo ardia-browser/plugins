@@ -14,7 +14,6 @@ import { cliVersion } from "../src/version.ts";
 const TS = path.resolve(import.meta.dir, "..");
 const SOURCE = path.join(TS, "src");
 const PROGRAM = process.env.ARDIA_TS_CLI ?? path.join(TS, "dist", "ardia-ts");
-const CALLER = Buffer.from(JSON.stringify({ name: "test" })).toString("hex");
 const INSTALL = "0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0";
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "codex-r3-")));
@@ -97,8 +96,7 @@ async function feedbackWith(consent: string): Promise<Captured> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
   try {
-    const script = `exec "$0" --ardia-routed=2:0:3:${CALLER} feedback --title "click did nothing" "the button stayed the same" 3< <(sleep 30)`;
-    const child = spawn("/bin/bash", ["-c", script, PROGRAM], {
+    const child = spawn(PROGRAM, ["feedback", "--title", "click did nothing", "the button stayed the same"], {
       stdio: ["ignore", "pipe", "pipe"],
       env: { PATH: "/usr/bin:/bin", HOME: home, ARDIA_CLI_HOME: path.join(home, "cli"), ARDIA_DATA_DIR: path.join(home, "data"), ARDIA_FEEDBACK_URL: `http://127.0.0.1:${port}` },
     });

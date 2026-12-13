@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installedDataDir } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
-import { envSet, expandUser, home, join, LINUX, NeedsPython, purePath, realpath } from "./paths.ts";
+import { envSet, expandUser, home, join, LINUX, purePath, realpath } from "./paths.ts";
 import { PythonError } from "./util/exceptions.ts";
 import { codePoints, hasLoneSurrogate } from "./util/codepoints.ts";
 import { JsonDecodeError, JsonValueError, loadJson, noConstants } from "./util/json-decode.ts";

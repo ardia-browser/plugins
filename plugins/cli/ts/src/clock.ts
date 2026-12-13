@@ -76,7 +76,7 @@ export function naiveToUtc(t: number, local: (utc: number) => number = localSeco
   return Math.max(u1, u2);
 }
 
-export type Iso = { at: number } | "invalid" | "unported";
+export type Iso = { at: number } | "invalid";
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;

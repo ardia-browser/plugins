@@ -56,9 +56,8 @@ describe("Wave 4 cold daemon readiness pipe", () => {
       directCfg.set("ready_fd", 3n);
       const logFd = openPrivateFile(`${directKey}.log`, dir, O_WRONLY | O_CREAT | O_TRUNC);
       const choice = tsChoice();
-      if (choice.kind !== "ts") throw new Error("expected ts daemon choice");
       try {
-        child = Bun.spawn(["/bin/sh", "-c", 'exec "$0" daemon 3>&1 1>&2', choice.program], {
+        child = Bun.spawn(["/bin/sh", "-c", 'exec "$0" daemon 3>&1 1>&2', choice], {
           stdin: Buffer.from(dumps(directCfg, "spaced"), "utf8"),
           stdout: "pipe",
           stderr: logFd,

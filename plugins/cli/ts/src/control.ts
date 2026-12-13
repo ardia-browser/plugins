@@ -7,11 +7,10 @@ import { dumps, field, object, same, type Value } from "./json.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
-import { routedCaller } from "./routed.ts";
+import { cachedCaller } from "./caller.ts";
 import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
-import { Unsupported } from "./util/exceptions.ts";
 
 export const NOT_REACHABLE = LINUX
   ? 'Ardia isn\'t running, or "Let the ardia command control Ardia" is off in Settings.'
@@ -38,8 +37,7 @@ export type Failure =
   | { kind: "incompatible"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "method"; code: string; message: string }
-  | { kind: "interrupted" }
-  | { kind: "unported"; code?: string; message?: string };
+  | { kind: "interrupted" };
 
 export class Unsendable extends Error {}
 
@@ -256,13 +254,7 @@ export function turnedAwayText(code: string, message: string): string {
 function methodFailure(error: Value): Failure {
   const code = field(error, "code");
   const message = field(error, "message");
-  try {
-    return { kind: "method", code: truthy(code) ? strOf(code) : "failed", message: truthy(message) ? strOf(message) : "failed" };
-  } catch (failure) {
-    if (!(failure instanceof Unsupported)) throw failure;
-    const lossy = (value: Value | undefined) => (truthy(value) && value !== undefined ? (typeof value === "string" ? value : dumps(value, "spaced")) : "failed");
-    return { kind: "unported", code: lossy(code), message: lossy(message) };
-  }
+  return { kind: "method", code: truthy(code) ? strOf(code) : "failed", message: truthy(message) ? strOf(message) : "failed" };
 }
 
 function spokenProtocol(info: Value): string {
@@ -288,12 +280,7 @@ async function hello(connection: Connection, name: string, callerWire: Value, wa
   const spoken = spokenProtocol(info);
   if (BigInt(spoken) < BigInt(MIN_APP_PROTOCOL)) {
     const version = field(info, "version");
-    let shown = "";
-    try {
-      shown = version === undefined ? "" : strOf(version);
-    } catch {
-      throw new ControlFailure({ kind: "unported" });
-    }
+    const shown = version === undefined ? "" : strOf(version);
     throw new ControlFailure({
       kind: "incompatible",
       message: `Ardia ${shown} speaks control protocol ${spoken}, and this ardia needs ${MIN_APP_PROTOCOL} or later: update Ardia`,
@@ -351,7 +338,7 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     if (peer === undefined || typeof fd !== "number") throw unreachable(`${name} couldn't check who serves it`);
     if (peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
-    await hello(connection, name, routedCaller(), wait);
+    await hello(connection, name, cachedCaller(), wait);
     connection.greeted();
     return await work(new Session(connection));
   } finally {

@@ -796,7 +796,7 @@ describe("PR P3 review hardening regressions", () => {
         ["key", key],
         ["data_root", tmp],
       ]);
-      expect(() => spawnDaemon(dirFd, key, cfg as never, { kind: "ts", program: CORE })).toThrow(PathError);
+      expect(() => spawnDaemon(dirFd, key, cfg as never, CORE)).toThrow(PathError);
       expect(fs.readFileSync(target, "utf8")).toBe("keep-my-data");
       expect(fs.statSync(target).mode & 0o777).toBe(0o644);
     } finally {
@@ -1058,7 +1058,7 @@ describe("PR P3 review hardening regressions", () => {
         });
       });
 
-      const persistent = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), "/nonexistent/no-daemon");
+      const persistent = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
       const firstLink = await persistent.connect();
       firstLink.destroy();
       server.close();
@@ -1117,7 +1117,7 @@ describe("PR P3 review hardening regressions", () => {
       `import { Secrets } from ${JSON.stringify(path.join(TS_DIR, "src/redact.ts"))};`,
       `import { Call } from ${JSON.stringify(path.join(TS_DIR, "src/telemetry.ts"))};`,
       `const { found } = splitGlobals(["--data-dir", ${JSON.stringify(tmp)}, "--session", "cr3-test", "stdio"]);`,
-      `const run = runStdio(found, new Secrets(), new Call(["stdio"]), null);`,
+      `const run = runStdio(found, new Secrets(), new Call(["stdio"]));`,
       `process.stdin.emit("data", Buffer.from(JSON.stringify({ id: "tail", argv: ["help"] }), "utf8"));`,
       `process.stdin.emit("error", new Error("stdin broke"));`,
       `const code = await run;`,

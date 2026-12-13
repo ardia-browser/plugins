@@ -3,7 +3,6 @@ import { type Command, parseCommand as parseConfigCommand } from "./cli-command.
 import type { Served } from "./argparse-cli.ts";
 import { emptyListing, type Kind, type Listing } from "./listing.ts";
 import { type CommandRoute as ToolsRoute, commandRoute } from "./commands-e.ts";
-import { servedTable, type ServingSide } from "./served.ts";
 import type { CommandRoute as FamilyRoute } from "./serve-commands.ts";
 import { label as computerLabel } from "./computer/label.ts";
 import { arrange } from "./hooks/route.ts";
@@ -18,7 +17,7 @@ export type Route =
   | { kind: "scripts"; args: ScriptsArgs }
   | { kind: "tools"; command: ToolsRoute }
   | { kind: "argparse"; served: Served }
-  | { kind: "python" }
+  | { kind: "unmatched" }
   | FamilyRoute;
 
 export const ARGPARSE_LABEL = "argparse";
@@ -59,24 +58,17 @@ export function labelOf(route: Route): string | undefined {
   return route.kind === "listing" ? route.what : undefined;
 }
 
-export function route(argv: string[], table: Map<string, ServingSide> = servedTable(), commands?: (argv: string[]) => CommandRoute | undefined): Route {
-  let parsed = parseRoute(argv);
-  if (parsed.kind === "python" && commands !== undefined) {
+export function route(argv: string[], commands?: (argv: string[]) => CommandRoute | undefined): Route {
+  const parsed = parseRoute(argv);
+  if (parsed.kind === "unmatched" && commands !== undefined) {
     const found = commands(argv);
-    if (found !== undefined) parsed = { kind: "command", route: found };
+    if (found !== undefined) return { kind: "command", route: found };
   }
-  const label = labelOf(parsed);
-  return label !== undefined && !servedRow(label, table) ? { kind: "python" } : parsed;
+  return parsed;
 }
 
-export function servedRow(label: string, table: Map<string, ServingSide>): boolean {
-  if (table.has(label)) return true;
-  const space = label.indexOf(" ");
-  return space > 0 && table.get(`${label.slice(0, space)} *`) === "ts";
-}
-
-export async function withArgparse(chosen: Route, argv: string[], table: Map<string, ServingSide> = servedTable()): Promise<Route> {
-  if (chosen.kind !== "python" || !table.has(ARGPARSE_LABEL)) return chosen;
+export async function withArgparse(chosen: Route, argv: string[]): Promise<Route> {
+  if (chosen.kind !== "unmatched") return chosen;
   const outcome = (await import("./argparse-cli.ts")).frontEndOutcome(argv);
   return outcome.kind === "served" ? { kind: "argparse", served: outcome.served } : chosen;
 }
@@ -103,7 +95,7 @@ export function parseRoute(argv: string[]): Route {
   let kind: Kind | undefined;
   while (kind === undefined) {
     const token = argv[cursor.index];
-    if (token === undefined) return { kind: "python" };
+    if (token === undefined) return { kind: "unmatched" };
     if (token === "--json") {
       listing.json = true;
       cursor.index += 1;
@@ -114,7 +106,7 @@ export function parseRoute(argv: string[]): Route {
       listing.dataDir = dataDir;
       continue;
     }
-    if (!KINDS.includes(token)) return { kind: "python" };
+    if (!KINDS.includes(token)) return { kind: "unmatched" };
     kind = token as Kind;
   }
   cursor.index += 1;
@@ -146,12 +138,12 @@ export function parseRoute(argv: string[]): Route {
       if (tabs) {
         const pid = cursor.valueOf("--pid");
         if (pid !== undefined) {
-          if (!/^[0-9]+$/.test(pid) || pid.length > PY_INT_MAX_STR_DIGITS || BigInt(pid) > U64_MAX) return { kind: "python" };
+          if (!/^[0-9]+$/.test(pid) || pid.length > PY_INT_MAX_STR_DIGITS || BigInt(pid) > U64_MAX) return { kind: "unmatched" };
           listing.pid = BigInt(pid);
           continue;
         }
       }
-      return { kind: "python" };
+      return { kind: "unmatched" };
     }
     cursor.index += 1;
   }

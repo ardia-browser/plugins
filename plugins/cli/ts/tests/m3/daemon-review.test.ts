@@ -213,7 +213,7 @@ describe("tokens and the spawn", () => {
       const blank = config(found.data, "envs");
       blank.set("ws", null);
       blank.set("port", null);
-      const spawned = spawnDaemon(dir, keyOf("envs"), blank, { kind: "ts", program: probe });
+      const spawned = spawnDaemon(dir, keyOf("envs"), blank, probe);
       await exitOf(spawned.child);
       const seen = JSON.parse(fs.readFileSync(path.join(found.browse, `${keyOf("envs")}.log`), "utf8"));
       expect(seen.env).toEqual([]);

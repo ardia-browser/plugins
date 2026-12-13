@@ -157,7 +157,7 @@ export function checkArdia(words: readonly string[]): string[] {
   const said = (served.stderr || served.stdout).trim().split("\n").filter(Boolean);
   const last = said[said.length - 1] ?? `exit ${served.status}`;
   if (MENTION.test(last)) return [];
-  const routed = route([...words], undefined, parseCommand);
+  const routed = route([...words], parseCommand);
   return routed.kind === "command" || routed.kind === "tools" ? [] : [last];
 }
 

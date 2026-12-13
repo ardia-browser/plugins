@@ -4,7 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { type JsonObject, type Value } from "../../src/json.ts";
 import { browseDir, closeFd, sessionKey, socketIsOurs } from "../../src/browse/paths.ts";
-import { awaitDaemon, type DaemonChoice, spawnDaemon } from "../../src/browse/daemon/spawn.ts";
+import { awaitDaemon, spawnDaemon } from "../../src/browse/daemon/spawn.ts";
 import "../libc-loaded.ts";
 export { lockHolder, staleSocket } from "../peers.ts";
 
@@ -48,8 +48,8 @@ export function config(data: string, session: string, extra: Record<string, Valu
   ]);
 }
 
-export function tsChoice(): DaemonChoice {
-  return { kind: "ts", program: PROGRAM };
+export function tsChoice(): string {
+  return PROGRAM;
 }
 
 export function connectTo(file: string): Promise<net.Socket | null> {

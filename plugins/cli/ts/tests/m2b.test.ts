@@ -7,7 +7,7 @@ import type { Value } from "../src/json.ts";
 import { validate } from "../src/schema-check.ts";
 import { getCloseMatches } from "../src/util/diff.ts";
 import { JsonDecodeError, loadJson } from "../src/util/json-decode.ts";
-import { searchPattern, translatePattern } from "../src/util/regex.ts";
+import { PatternError, searchPattern, translatePattern } from "../src/util/regex.ts";
 import { splitShellWords as split } from "../src/util/shell-words.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -46,8 +46,8 @@ test("pyregex: ASCII classes stay ASCII and dot skips only newline", () => {
     assert.equal(searchPattern("^[\\s\\S]$", true, "x"), true);
 });
 
-test("pyregex: Python-only syntax hands back", () => {
-    assert.throws(() => translatePattern("(?P<x>a)", true));
+test("pyregex: unsupported syntax throws PatternError", () => {
+    assert.throws(() => translatePattern("(?P<x>a)", true), PatternError);
 });
 
 test("uniqueItems: every manifest the app refuses for a repeated field is refused", () => {

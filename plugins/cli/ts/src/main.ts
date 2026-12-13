@@ -1,25 +1,14 @@
-import { read, write, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { catchInterrupts } from "./control.ts";
 import type { NotesArgv, ReplArgv } from "./browse/route.ts";
-import { interruptsIgnored, LIBC_UNAVAILABLE, LibcUnavailable, loadLibc, watchLifeline, writeWhole } from "./libc.ts";
+import { interruptsIgnored, LIBC_UNAVAILABLE, LibcUnavailable, loadLibc, writeWhole } from "./libc.ts";
 import { FLUSH_ARGUMENT, HISTORY_ARGUMENT, SCRIPT_RUNNER_ARGUMENT, THIN_RECORD_ARGUMENT } from "./flush-argument.ts";
-import { bundledPython, installRoot } from "./install.ts";
-import { abandonedOutput, settleStderr } from "./printable.ts";
-import { HAND_BACK, takeMarker } from "./routed.ts";
-import { servesNatively } from "./served.ts";
+import { abandonedOutput, settleStderr, toStderr } from "./printable.ts";
 import { cliVersion } from "./version.ts";
 import { checkThinRecorded, readBoundedStdin, THIN_RECORD_PAYLOAD_LIMIT } from "./thin-record.ts";
 
 const LOSSY = "\ufffd";
 const ABANDONED_WRITE_GRACE_MS = 200;
-const NOT_IN_THIS_BUILD = "ardia: this command still runs on Python, which this build of ardia doesn't include\n";
-
-function notInThisBuild(): number {
-  try {
-    writeSync(2, NOT_IN_THIS_BUILD);
-  } catch {}
-  return 1;
-}
 
 function asksForVersion(argv: string[]): boolean {
   return argv.length === 1 && argv[0] === "--version";
@@ -27,91 +16,81 @@ function asksForVersion(argv: string[]): boolean {
 
 let browseServed = false;
 
-async function serveBrowse(argv: string[], python: string | null, notes?: NotesArgv, repl?: ReplArgv): Promise<number | undefined> {
-  const [browse, paths, { consentUnreadable }, { pluginMode }] = await Promise.all([
-    import("./browse/index.ts"),
-    import("./paths.ts"),
-    import("./telemetry.ts"),
-    import("./browse/route.ts"),
-  ]);
-  if (!paths.pathsAreText() || (!pluginMode() && consentUnreadable(argv))) return browse.refuseOrHandBack(argv, python);
-  try {
-    if (repl !== undefined) return await browse.serveRepl(argv, repl, python);
-    return await (notes === undefined ? browse.serveBrowse(argv, python) : browse.serveNotes(argv, notes, python));
-  } catch (error) {
-    if (error instanceof paths.NeedsPython) return browse.refuseOrHandBack(argv, python);
-    throw error;
-  }
+async function failCli(argv: string[], message: string, status: number, errorCode: string, command = "none", subcommand?: string, allowedFlags: readonly string[] = []): Promise<number> {
+  const { Call, finish } = await import("./telemetry.ts");
+  const call = new Call(argv);
+  call.command = command;
+  call.subcommand = subcommand;
+  call.allowedFlags = allowedFlags;
+  call.noteErrorCode(errorCode);
+  toStderr(`ardia: ${message}\n`);
+  finish(call, status);
+  return status;
 }
 
-async function serve(argv: string[], python: string | null): Promise<number | undefined> {
-  const first = await serveOnce(argv, python);
-  if (first !== undefined || browseServed) return first;
+async function serveBrowse(argv: string[], notes?: NotesArgv, repl?: ReplArgv): Promise<number> {
+  const [browse, paths] = await Promise.all([
+    import("./browse/index.ts"),
+    import("./paths.ts"),
+  ]);
+  if (!paths.pathsAreText()) return browse.refuseInvalidPaths(argv);
+  if (repl !== undefined) return browse.serveRepl(argv, repl);
+  return notes === undefined ? browse.serveBrowse(argv) : browse.serveNotes(argv, notes);
+}
+
+async function serve(argv: string[]): Promise<number> {
+  const first = await serveOnce(argv);
+  if (first !== undefined) return first;
   const { canonicalArgv, frontEndOutcome } = await import("./argparse-cli.ts");
   const expanded = canonicalArgv(argv);
   if (expanded !== undefined) {
     (await import("./telemetry.ts")).recordFlagsAsTyped(argv);
-    const again = await serveOnce(expanded, python);
+    const again = await serveOnce(expanded);
     if (again !== undefined) return again;
   }
   const outcome = frontEndOutcome(argv);
-  if (outcome.kind === "served") return (await import("./argparse-serve.ts")).serveArgparse(outcome.served, argv, python);
-  return undefined;
+  if (outcome.kind === "served") return (await import("./argparse-serve.ts")).serveArgparse(outcome.served, argv);
+  if (outcome.kind === "parsed" || outcome.kind === "computer") {
+    return failCli(argv, "unsupported argument syntax (see ardia --help)", 2, "usage_error", outcome.telemetry.command, outcome.telemetry.subcommand, outcome.telemetry.allowedFlags);
+  }
+  return failCli(argv, "unsupported argument syntax (see ardia --help)", 2, "usage_error");
 }
 
-async function serveOnce(argv: string[], python: string | null): Promise<number | undefined> {
+async function serveOnce(argv: string[]): Promise<number | undefined> {
   const { invokesBrowse, notesArgv, pluginMode, replArgv } = await import("./browse/route.ts");
-  if (pluginMode() || (invokesBrowse(argv) && servesNatively("browse"))) {
+  if (pluginMode() || invokesBrowse(argv)) {
     browseServed = true;
-    return serveBrowse(argv, python);
+    return serveBrowse(argv);
   }
   const repl = replArgv(argv);
-  if (repl !== undefined && servesNatively("repl")) {
+  if (repl !== undefined) {
     browseServed = true;
-    return serveBrowse(argv, python, undefined, repl);
+    return serveBrowse(argv, undefined, repl);
   }
   const notes = notesArgv(argv);
-  if (notes !== undefined && servesNatively("notes")) {
+  if (notes !== undefined) {
     browseServed = true;
-    return serveBrowse(argv, python, notes);
+    return serveBrowse(argv, notes);
   }
   const [{ route, withArgparse }, paths, { parseCommand }] = await Promise.all([import("./route.ts"), import("./paths.ts"), import("./commands.ts")]);
-  const chosen = await withArgparse(route(argv, undefined, parseCommand), argv);
-  if (chosen.kind === "python" || chosen.kind === "version") return undefined;
-  const { consentUnreadable } = await import("./telemetry.ts");
-  if (!paths.pathsAreText() || consentUnreadable(argv)) return undefined;
-  try {
-    if (chosen.kind === "computer" || chosen.kind === "hooks" || chosen.kind === "on") return await (await import("./serve-commands.ts")).serveCommand(chosen, argv, python);
-    const { serveHelp, serveListing } = await import("./serve.ts");
-    if (chosen.kind === "help") return serveHelp(argv, python, Boolean(chosen.all));
-    if (chosen.kind === "command") return await (await import("./runner.ts")).runCommand(chosen.route.command, argv, python);
-    if (chosen.kind === "config") return await (await import("./config-commands.ts")).serve(chosen.command, python);
-    if (chosen.kind === "scripts") return await (await import("./scripts/serve.ts")).serveScripts(chosen.args, argv, python);
-    if (chosen.kind === "tools") return await (await import("./serve-command.ts")).serveCommand(chosen.command, argv, python);
-    if (chosen.kind === "argparse") return (await import("./argparse-serve.ts")).serveArgparse(chosen.served, argv, python);
-    return await serveListing(chosen.what, chosen.listing, argv, python);
-  } catch (error) {
-    if (error instanceof paths.NeedsPython) return undefined;
-    throw error;
-  }
+  const chosen = await withArgparse(route(argv, parseCommand), argv);
+  if (chosen.kind === "unmatched" || chosen.kind === "version") return undefined;
+  if (!paths.pathsAreText()) return failCli(argv, "environment paths and the working directory must be valid UTF-8 text", 1, "invalid_value");
+  if (chosen.kind === "computer" || chosen.kind === "hooks" || chosen.kind === "on") return (await import("./serve-commands.ts")).serveCommand(chosen, argv);
+  const { serveHelp, serveListing } = await import("./serve.ts");
+  if (chosen.kind === "help") return serveHelp(argv, Boolean(chosen.all));
+  if (chosen.kind === "command") return (await import("./runner.ts")).runCommand(chosen.route.command, argv);
+  if (chosen.kind === "config") return (await import("./config-commands.ts")).serve(chosen.command);
+  if (chosen.kind === "scripts") return (await import("./scripts/serve.ts")).serveScripts(chosen.args, argv);
+  if (chosen.kind === "tools") return (await import("./serve-command.ts")).serveCommand(chosen.command, argv);
+  if (chosen.kind === "argparse") return (await import("./argparse-serve.ts")).serveArgparse(chosen.served, argv);
+  return serveListing(chosen.what, chosen.listing, argv);
 }
 
 async function addonFailure(error: LibcUnavailable, argv: string[]): Promise<{ fd: number; text: string }> {
   const [{ invokesBrowse }, { jsonIntentOfArgv }] = await Promise.all([import("./browse/route.ts"), import("./browse/args.ts")]);
   if (!invokesBrowse(argv) || !jsonIntentOfArgv(argv)) return { fd: 2, text: `${error.message}\n` };
   return { fd: 1, text: `${JSON.stringify({ success: false, data: null, error: error.message, code: "internal_error" })}\n` };
-}
-
-function failWithoutAddon(failure: { fd: number; text: string }, lifeline: number): Promise<number> {
-  const sink = Buffer.alloc(64);
-  const watch = () =>
-    read(lifeline, sink, 0, sink.length, null, (error, count) => {
-      if (error === null && count > 0) watch();
-      else if (error?.code !== "EAGAIN" && error?.code !== "EINTR") process.kill(process.pid, "SIGKILL");
-      else setTimeout(watch, 50);
-    });
-  watch();
-  return new Promise((resolve) => write(failure.fd, failure.text, () => resolve(LIBC_UNAVAILABLE)));
 }
 
 async function runFlusher(): Promise<number> {
@@ -166,33 +145,27 @@ async function runThinRecord(): Promise<number> {
     if (parsed["session_auto"] === true) call.metrics.set("session_auto", true);
     const displayCode = errorCode ?? fallbackCode;
     if (displayCode !== undefined && remedyFor(inferredCode(displayCode, errorText)) !== undefined) call.metrics.set("remedy_shown", true);
-    finish(call, exitStatus, null);
+    finish(call, exitStatus);
   } catch {}
   return 0;
 }
 
-async function main(words: string[]): Promise<number> {
-  if (words[0] === "daemon") process.exit(await (await import("./browse/daemon/main.ts")).daemonMain(words.slice(1)));
-  if (words.length === 1 && words[0] === FLUSH_ARGUMENT) return runFlusher();
-  if (words.length === 1 && words[0] === THIN_RECORD_ARGUMENT) return runThinRecord();
-  if (words.length === 1 && words[0] === HISTORY_ARGUMENT) return (await import("./browsing.ts")).historyChild();
-  if (words.length === 2 && words[0] === SCRIPT_RUNNER_ARGUMENT) return (await import("./browse/script/runner.ts")).runnerMain(words[1] as string);
-  const routed = takeMarker(words);
-  const argv = routed?.argv ?? words;
+async function main(argv: string[]): Promise<number> {
+  if (argv[0] === "daemon") process.exit(await (await import("./browse/daemon/main.ts")).daemonMain(argv.slice(1)));
+  if (argv.length === 1 && argv[0] === FLUSH_ARGUMENT) return runFlusher();
+  if (argv.length === 1 && argv[0] === THIN_RECORD_ARGUMENT) return runThinRecord();
+  if (argv.length === 1 && argv[0] === HISTORY_ARGUMENT) return (await import("./browsing.ts")).historyChild();
+  if (argv.length === 2 && argv[0] === SCRIPT_RUNNER_ARGUMENT) return (await import("./browse/script/runner.ts")).runnerMain(argv[1] as string);
   try {
     loadLibc();
   } catch (error) {
     if (!(error instanceof LibcUnavailable)) throw error;
     const failure = await addonFailure(error, argv);
-    if (routed === undefined) {
-      try {
-        writeSync(failure.fd, failure.text);
-      } catch {}
-      return LIBC_UNAVAILABLE;
-    }
-    process.exit(await failWithoutAddon(failure, routed.lifeline));
+    try {
+      writeSync(failure.fd, failure.text);
+    } catch {}
+    return LIBC_UNAVAILABLE;
   }
-  if (routed !== undefined) watchLifeline(routed.lifeline);
   if (argv.includes("mcp")) {
     const mcp = await import("./mcp/index.ts");
     const managed = mcp.mcpManageArgv(argv);
@@ -201,10 +174,9 @@ async function main(words: string[]): Promise<number> {
     if (parsed !== undefined) process.exit(await mcp.mcpMain(parsed));
   }
   if (!interruptsIgnored()) catchInterrupts();
-  const handBack = routed === undefined ? notInThisBuild : () => HAND_BACK;
   if (argv.some((word) => word.includes(LOSSY))) {
     const recovered = (await import("./argv-bytes.ts")).rawArguments(argv.length);
-    if (recovered === undefined) return handBack();
+    if (recovered === undefined) return failCli(argv, "command-line arguments contain non-UTF-8 bytes that could not be decoded", 2, "usage_error");
     argv.splice(0, argv.length, ...recovered);
   }
   if (!process.env.ARDIA_BROWSE_FOR_PLUGIN) {
@@ -212,7 +184,7 @@ async function main(words: string[]): Promise<number> {
     if (placed.dropped.includes("--port")) (await import("./telemetry.ts")).noteDroppedEndpoint();
     argv.splice(0, argv.length, ...placed.argv);
   }
-  if (asksForVersion(argv) && servesNatively("--version") && !process.env.ARDIA_BROWSE_FOR_PLUGIN) {
+  if (asksForVersion(argv) && !process.env.ARDIA_BROWSE_FOR_PLUGIN) {
     try {
       writeWhole(1, Buffer.from(`ardia ${cliVersion()}\n`));
     } catch (error) {
@@ -220,7 +192,7 @@ async function main(words: string[]): Promise<number> {
     }
     return 0;
   }
-  return (await serve(argv, bundledPython(installRoot()))) ?? handBack();
+  return serve(argv);
 }
 
 const status = settleStderr(await main(process.argv.slice(2)));

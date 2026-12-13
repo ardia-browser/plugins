@@ -4,7 +4,7 @@ import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
 import { uid } from "../paths.ts";
-import { routedCaller } from "../routed.ts";
+import { cachedCaller } from "../caller.ts";
 import { shareable } from "../telemetry.ts";
 import { cliVersion } from "../version.ts";
 import { Found } from "../browse/args.ts";
@@ -478,7 +478,7 @@ export class SessionDaemon implements Daemon {
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     const dir = openBrowseDir(this.root);
     try {
-      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, { kind: "ts", program: process.execPath }), () => this.openIfLive());
+      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive());
     } finally {
       closeDir(dir);
     }
@@ -519,7 +519,7 @@ export class SessionDaemon implements Daemon {
         ["env", agentEnv()],
         ["stdin", request.stdin === null ? null : stripLoneSurrogates(request.stdin)],
         ["telemetry", shareable()],
-        ["caller", routedCaller()],
+        ["caller", cachedCaller()],
       ];
       if (keepAlive && reqId !== undefined) pairs.push(["keep_alive", true], ["req_id", BigInt(reqId)]);
       return { line: Buffer.from(`${dumps(object(pairs), "spaced")}\n`, "utf8"), timeout };
@@ -532,7 +532,7 @@ export class SessionDaemon implements Daemon {
     plainOptions["_session"] = this.session;
     const envObj: Record<string, unknown> = {};
     for (const [key, value] of agentEnv()) envObj[key] = value;
-    const callerRaw = routedCaller();
+    const callerRaw = cachedCaller();
     const callerObj = callerRaw instanceof Map ? Object.fromEntries(callerRaw) : callerRaw;
     const body: Record<string, unknown> = {
       argv: request.argv,

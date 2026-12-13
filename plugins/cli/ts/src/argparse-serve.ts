@@ -21,25 +21,25 @@ function callFor(served: Served, argv: string[]): Call {
   return call;
 }
 
-function complaintFailed(call: Call, errno: number, python: string | null): number {
+function complaintFailed(call: Call, errno: number): number {
   if (BROKEN_PIPE.has(errno)) {
     call.noteErrorCode("stdout_closed");
-    finish(call, 141, python);
+    finish(call, 141);
     return 141;
   }
-  finish(call, 1, python, osCrash(errno));
+  finish(call, 1, osCrash(errno));
   toStderr(exceptionLine(errno));
   return 1;
 }
 
-export function serveArgparse(served: Served, argv: string[], python: string | null): number {
+export function serveArgparse(served: Served, argv: string[]): number {
   const call = callFor(served, argv);
   if (served.stderr !== "") {
     const errno = toStderr(inert(served.stderr));
-    if (errno !== undefined && served.raisedByCli) return complaintFailed(call, errno, python);
+    if (errno !== undefined && served.raisedByCli) return complaintFailed(call, errno);
   }
   if (served.stdout === "") {
-    finish(call, served.status, python);
+    finish(call, served.status);
     return served.status;
   }
   const shown = utf8((jsonRequested(argv) ? jsonSafe : inert)(served.stdout));
@@ -47,14 +47,14 @@ export function serveArgparse(served: Served, argv: string[], python: string | n
     const stop = writeAsPythonBuffers(shown);
     if (stop?.kind === "closed") {
       call.noteErrorCode("stdout_closed");
-      finish(call, 141, python);
+      finish(call, 141);
       return 141;
     }
     if (stop !== undefined) {
-      finish(call, 1, python, osCrash(stop.errno));
+      finish(call, 1, osCrash(stop.errno));
       return reportCrash(stop.errno, stop.unwritten);
     }
-    finish(call, served.status, python);
+    finish(call, served.status);
     return served.status;
   }
   try {
@@ -62,9 +62,9 @@ export function serveArgparse(served: Served, argv: string[], python: string | n
   } catch (error) {
     const exit = stdoutFlushFailed(error);
     if (exit === 141) call.noteErrorCode("stdout_closed");
-    finish(call, exit === 141 ? exit : served.status, python);
+    finish(call, exit === 141 ? exit : served.status);
     return exit;
   }
-  finish(call, served.status, python);
+  finish(call, served.status);
   return served.status;
 }

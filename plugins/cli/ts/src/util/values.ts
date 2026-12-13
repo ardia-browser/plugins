@@ -1,7 +1,7 @@
 import { dumps, Float, floatRepr, isWideInt, type JsonObject, type Value } from "../json.ts";
-import { NeedsPython } from "../paths.ts";
 import { codePoints, compareText } from "./codepoints.ts";
-import { PythonError, Unsupported } from "./exceptions.ts";
+import { CliError, PythonError, Unsupported } from "./exceptions.ts";
+import { repr } from "./repr.ts";
 
 type Num = bigint | Float;
 
@@ -70,7 +70,7 @@ export function iterate(value: Value | undefined): Value[] {
   if (Array.isArray(value)) return value;
   if (typeof value === "string") return codePoints(value);
   if (value instanceof Map) return [...value.keys()];
-  throw new NeedsPython("iterating a value Python can't iterate");
+  throw new CliError(`expected a list, string, or object, got ${typeName(value)}`, 1, "invalid_value");
 }
 
 export function iterateOrEmpty(value: Value | undefined): Value[] {
@@ -170,7 +170,7 @@ export function scalarText(value: Value): string {
   if (value === false) return "False";
   if (typeof value === "bigint" || typeof value === "string") return String(value);
   if (value instanceof Float) return floatRepr(value.value);
-  throw new NeedsPython("formatting a value as Python would");
+  return repr(value);
 }
 
 export function deepCopy(value: Value): Value {

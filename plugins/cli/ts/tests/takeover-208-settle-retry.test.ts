@@ -92,7 +92,7 @@ test("a settlement whose registry write fails is retried by cleanup, so the vict
   });
 
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const opened = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const opened = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const stop = new AbortController();
   cleanups.push(() => stop.abort());
   const settleBefore = settleCalls;

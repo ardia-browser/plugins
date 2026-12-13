@@ -101,7 +101,7 @@ function registryOf(root: string) {
 test("a startup cancelled while it evicts the least recently used automatic session abandons the eviction and leaves that session running", async () => {
   const { root, victim, asked, hangUps } = await fullOfAutomaticSessions();
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const startup = new AbortController();
   const connecting = session.connect(startup.signal).then(
     () => null,
@@ -121,7 +121,7 @@ test("a startup cancelled while it evicts the least recently used automatic sess
 test("a startup retried right after a cancelled one waits for its cleanup, then keeps its own registry entry and eviction reservation", async () => {
   const { root, victim, keys, asked, tokens, hangUps } = await fullOfAutomaticSessions();
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const first = new AbortController();
   const firstConnect = session.connect(first.signal).then(
     () => null,
@@ -160,8 +160,8 @@ test("a startup retried right after a cancelled one waits for its cleanup, then 
 test("an independent caller for the same automatic session waits while another caller's eviction is pending, instead of using its provisional entry", async () => {
   const { root, keys, asked } = await fullOfAutomaticSessions();
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const first = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
-  const other = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const first = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
+  const other = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const firstStop = new AbortController();
   const otherStop = new AbortController();
   cleanups.push(() => {
@@ -210,7 +210,7 @@ test("tokens are JSON numbers the previous build reads, count up across releases
   expect(reservedAt(issued[0] as number)).toBeGreaterThanOrEqual(now);
 
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const stop = new AbortController();
   const connecting = session.connect(stop.signal).then(
     () => null,
@@ -267,7 +267,7 @@ test("an eviction that throws releases the caller's claim, its entry and the vic
   const { root, victim, keys } = await fullOfAutomaticSessions();
   process.env["AGENT_BROWSER_DEFAULT_TIMEOUT"] = "not a number";
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const stop = new AbortController();
   cleanups.push(() => stop.abort());
   const failure = await session.connect(stop.signal).then(
@@ -285,7 +285,7 @@ test("an eviction that throws releases the caller's claim, its entry and the vic
 test("a caller whose claim was taken over while it evicted fails without starting a session, and leaves the new owner's entry", async () => {
   const { root, keys, asked, answerClose } = await fullOfAutomaticSessions();
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const stop = new AbortController();
   cleanups.push(() => stop.abort());
   const connecting = session.connect(stop.signal).then(
@@ -389,7 +389,7 @@ test("an admission whose token counter is corrupt fails without reserving a vict
   const { root, victim, keys, asked } = await fullOfAutomaticSessions();
   fs.writeFileSync(path.join(root, "Browse", AUTO_TOKEN), "not a number", { mode: 0o600 });
   const { found } = splitGlobals(["--port", "9", "--data-dir", root, "stdio"]);
-  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]), null);
+  const session = await openPersistentSession(found, new Secrets(), new Call(["stdio"]));
   const stop = new AbortController();
   cleanups.push(() => stop.abort());
   const failure = await session.connect(stop.signal).then(

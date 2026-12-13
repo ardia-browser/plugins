@@ -4,7 +4,8 @@ import type { CommandIo } from "../cmdio.ts";
 import { dataRoot, HELLO_WAIT, type HelloWait, socketFile, socketFiles } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { envSet, expandUser, join, purePath } from "../paths.ts";
-import { routedCaller } from "../routed.ts";
+import { cachedCaller } from "../caller.ts";
+import { PlistError } from "../plist.ts";
 import { connectStream } from "../stream.ts";
 import { SpawnFailed } from "../proc/group.ts";
 import { pythonOsError } from "../printable.ts";
@@ -149,9 +150,18 @@ export async function hooksInstall(io: CommandIo, dataDir: string | undefined, l
       else throw error;
     }
     if (paths.linux) return serviceInstall(io, paths, launcher, systemd);
+    let plist: string;
+    try {
+      plist = agentPlistText(paths, launcher, process.env.PATH);
+    } catch (error) {
+      if (!(error instanceof PlistError)) throw error;
+      io.errorCode = error.errorCode;
+      io.err(`ardia hooks install: ${error.message}`);
+      return error.exitCode;
+    }
     mkdirSync(agentsDir(paths), { recursive: true });
     mkdirSync(logsDir(paths), { recursive: true });
-    writeText(plistPath(paths), agentPlistText(paths, launcher, process.env.PATH));
+    writeText(plistPath(paths), plist);
     await tool(launch, ["bootout", `${domain()}/${LABEL}`]);
     let result: Completed | undefined;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -269,7 +279,7 @@ async function runUntilSignal(service: Stoppable, main: (stopped: () => boolean)
 }
 
 export function hooksService(dataDir: string | undefined, log: LogSink, wait: HelloWait, backoff?: { start: number; max: number }): { service: Service; watch: HooksWatch; watched: () => string } {
-  const caller = routedCaller();
+  const caller = cachedCaller();
   let socket = socketFile(dataDir);
   const watched = () => hooksFile(dataDir, socket);
   const service: Service = new Service(
@@ -334,7 +344,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     io.err(`ardia on: ${error.message}`);
     return 1;
   }
-  const caller = routedCaller();
+  const caller = cachedCaller();
   const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());

@@ -11,8 +11,6 @@ const EAGER_POLL_MS = 5;
 const EAGER_FOR_MS = 1000;
 const POLL_MS = 30;
 
-export type DaemonChoice = { kind: "ts"; program: string } | { kind: "python"; python: string; code: string };
-
 export const ENDPOINT_ENV = ["ARDIA_WS", "ARDIA_PORT", "ARDIA_CDP_URL", "AGENT_BROWSER_CDP"] as const;
 
 export function daemonEnvironment(config: JsonObject, env: NodeJS.ProcessEnv = process.env): { config: JsonObject; env: NodeJS.ProcessEnv } {
@@ -52,15 +50,14 @@ export type Spawned = {
 
 export type ExitStatus = { code: number | null; signal: NodeJS.Signals | null };
 
-export function spawnDaemon(dir: number, key: string, config: JsonObject, choice: DaemonChoice): Spawned {
-  const [program, args] = choice.kind === "ts" ? [choice.program, ["daemon"]] : [choice.python, ["-I", "-c", choice.code]];
+export function spawnDaemon(dir: number, key: string, config: JsonObject, program: string): Spawned {
   const prepared = daemonEnvironment(config);
   prepared.config.delete("ready_fd");
   const log = openPrivateFile(`${key}.log`, dir, O_WRONLY | O_CREAT, 0o600, true);
   let child: ChildProcess;
   try {
     fs.ftruncateSync(log, 0);
-    child = spawn(program, args, { stdio: ["pipe", log, log], detached: true, cwd: "/", env: prepared.env });
+    child = spawn(program, ["daemon"], { stdio: ["pipe", log, log], detached: true, cwd: "/", env: prepared.env });
   } finally {
     closeFd(log);
   }
@@ -221,6 +218,6 @@ export async function awaitDaemon<T>(dir: number, key: string, spawned: Spawned,
   }
 }
 
-export async function startDaemon<T>(dir: number, key: string, config: JsonObject, choice: DaemonChoice, connect: () => Promise<T | null>): Promise<T> {
-  return awaitDaemon(dir, key, spawnDaemon(dir, key, config, choice), connect);
+export async function startDaemon<T>(dir: number, key: string, config: JsonObject, program: string, connect: () => Promise<T | null>): Promise<T> {
+  return awaitDaemon(dir, key, spawnDaemon(dir, key, config, program), connect);
 }

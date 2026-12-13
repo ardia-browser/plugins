@@ -1,6 +1,16 @@
+export class CliError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode = 1,
+    readonly errorCode = "invalid_value",
+  ) {
+    super(message);
+  }
+}
+
 export class Unsupported extends Error {
   constructor() {
-    super("a shape only Python renders");
+    super("unsupported value shape");
   }
 }
 

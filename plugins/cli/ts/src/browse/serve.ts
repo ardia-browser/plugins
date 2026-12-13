@@ -1,7 +1,7 @@
 import { closeSync, writeSync } from "node:fs";
 import { dumps, Float, type JsonObject, object, type Value } from "../json.ts";
 import { interrupted, interruptSubscription } from "../control.ts";
-import { routedCaller } from "../routed.ts";
+import { cachedCaller } from "../caller.ts";
 import { type Call, shareable } from "../telemetry.ts";
 import { noGet } from "./answer.ts";
 import { type Found, parseDuration, Usage } from "./args.ts";
@@ -15,9 +15,8 @@ import { closeDir } from "../privatefs.ts";
 import { AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
 import { lockHeld } from "./paths.ts";
 import { truthy as argTruthy } from "./args.ts";
-import { awaitDaemon, type DaemonChoice, DaemonDidNotStart, spawnDaemon } from "./daemon/spawn.ts";
+import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "./daemon/spawn.ts";
 import { decodeLocale, decodeStdin, pythonStdioErrors, readStdin, stdinState } from "./stdio.ts";
-import { TAKES_OUT } from "./tables.ts";
 import { liveSessions, readStdinNote, readStdinUrls, runLocal, scriptSource, servesHere } from "./local.ts";
 import { answerOf, checkCdpFlags, checkCdpParams, daemonErrors, expandScriptPath, localAnswer, readCdpStdin, readsNamedUrls } from "./local-answer.ts";
 import { Result } from "./daemon/render.ts";
@@ -29,8 +28,6 @@ export const ANSWER_JSON_DEPTH = 9995;
 const MAX_REQUEST = 16 * 1024 * 1024;
 const SURROGATES = /[\ud800-\udfff]/;
 const BESIDE_PREFIX = 59;
-
-export class HandBack extends Error {}
 
 function evalCodeGiven(args: readonly string[]): boolean {
   for (let index = 0; index < args.length; index += 1) {
@@ -51,12 +48,6 @@ function wantsStdin(command: string, args: readonly string[]): boolean {
   const state = stdinState();
   if (state === "closed") throw builtinCrash("AttributeError", `'NoneType' object has no attribute '${args.includes("--stdin") && command !== "batch" ? "read" : "isatty"}'`);
   return state !== "tty";
-}
-
-export function handedBack(rest: readonly string[], browse: readonly string[]): string | undefined {
-  const command = rest[0] as string;
-  if (TAKES_OUT.includes(command) && browse.some((token) => token === "--out" || token.startsWith("--out="))) return "--out runs on Python";
-  return undefined;
 }
 
 function checkIdle(found: Found): void {
@@ -89,17 +80,16 @@ async function openIfLive(root: string, key: string): Promise<Link | null> {
   }
 }
 
-type Start = { root: string; key: string; config: JsonObject; python: string | null; call: Call; signal?: AbortSignal | null };
+type Start = { root: string; key: string; config: JsonObject; call: Call; signal?: AbortSignal | null };
 
 async function ensureSession(start: Start): Promise<Link> {
   const live = await openIfLive(start.root, start.key);
   if (live !== null) return live;
   if (start.signal?.aborted) throw unreachable("the ardia browse daemon start was cancelled");
-  const choice: DaemonChoice = { kind: "ts", program: process.execPath };
   const dir = openBrowseDir(start.root);
   try {
     const started = performance.now();
-    const link = await awaitDaemon(dir.fd, start.key, spawnDaemon(dir.fd, start.key, start.config, choice), () => openIfLive(start.root, start.key), undefined, start.signal ?? null);
+    const link = await awaitDaemon(dir.fd, start.key, spawnDaemon(dir.fd, start.key, start.config, process.execPath), () => openIfLive(start.root, start.key), undefined, start.signal ?? null);
     start.call.metrics.set("daemon_spawned", true);
     start.call.metrics.set("daemon_start_ms", new Float(performance.now() - started));
     return link;
@@ -174,7 +164,7 @@ async function ask(socket: Link, payload: JsonObject, rest: string[], timeout: V
   return answer;
 }
 
-type Beside = { root: string; namespace: string; keySource: string; session: string; timeout: Value; config: JsonObject; python: string | null };
+type Beside = { root: string; namespace: string; keySource: string; session: string; timeout: Value; config: JsonObject };
 
 async function readBeside(payload: JsonObject, rest: string[], beside: Beside, call: Call): Promise<JsonObject> {
   const name = `${joinCodePoints(codePoints(beside.session).slice(0, BESIDE_PREFIX))}-side`;
@@ -185,7 +175,7 @@ async function readBeside(payload: JsonObject, rest: string[], beside: Beside, c
   config.set("owner", sessionOwner(beside.namespace, beside.keySource, name, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1"));
   let socket: Link;
   try {
-    socket = await ensureSession({ root: beside.root, key, config, python: beside.python, call });
+    socket = await ensureSession({ root: beside.root, key, config, call });
   } catch (error) {
     if (!(error instanceof NoDaemon)) throw error;
     throw unreachable("the ardia browse daemon asked to run this beside a busy session, and that session's side daemon isn't running");
@@ -387,7 +377,7 @@ async function autoSession(root: string, namespace: string, keySource: string, t
   return { session: id, notice: reset ? resetNotice(id) : null };
 }
 
-export async function roundTrip(found: Found, rest: string[], secrets: Secrets, call: Call, python: string | null): Promise<JsonObject> {
+export async function roundTrip(found: Found, rest: string[], secrets: Secrets, call: Call): Promise<JsonObject> {
   const { entries: options, timeout } = optionsFrom(found);
   let session = sessionName(found);
   const namespace = namespaceName(found);
@@ -450,7 +440,7 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
     ["env", agentEnv()],
     ["stdin", stdin],
     ["telemetry", shareable()],
-    ["caller", routedCaller()],
+    ["caller", cachedCaller()],
   ]);
   if (command === "read" && readsNamedUrls(args)) payload.set("beside_if_busy", true);
   const line = requestLine(payload);
@@ -472,9 +462,9 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
     ["for_plugin", process.env.ARDIA_BROWSE_FOR_PLUGIN === "1"],
     ["owner", sessionOwner(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1")],
   ]);
-  const socket = await ensureSession({ root, key, config, python, call });
+  const socket = await ensureSession({ root, key, config, call });
   let answer = await ask(socket, payload, rest, timeout, call, false, line);
-  if (pyTruthy(answer.get("busy_elsewhere"))) answer = await readBeside(payload, rest, { root, namespace, keySource, session, timeout, config, python }, call);
+  if (pyTruthy(answer.get("busy_elsewhere"))) answer = await readBeside(payload, rest, { root, namespace, keySource, session, timeout, config }, call);
   return withNotice(answer);
 }
 
@@ -485,7 +475,7 @@ export type PersistentSession = {
   isAuto: () => boolean;
 };
 
-export async function openPersistentSession(found: Found, secrets: Secrets, call: Call, python: string | null): Promise<PersistentSession> {
+export async function openPersistentSession(found: Found, secrets: Secrets, call: Call): Promise<PersistentSession> {
   const { entries: options, timeout } = optionsFrom(found);
   const initialSession = sessionName(found);
   const namespace = namespaceName(found);
@@ -582,7 +572,7 @@ export async function openPersistentSession(found: Found, secrets: Secrets, call
   return {
     connect: async (signal?: AbortSignal | null) => {
       const target = await resolveTarget(signal ?? null);
-      return ensureSession({ root, key: target.key, config: target.config, python, call, signal: signal ?? null });
+      return ensureSession({ root, key: target.key, config: target.config, call, signal: signal ?? null });
     },
     options: plainOptions,
     session: () => resolved?.session ?? initialSession,

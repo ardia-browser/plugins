@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { interrupted, interruptSubscription } from "../control.ts";
 import { redact, type Secrets } from "../redact.ts";
-import { routedCaller } from "../routed.ts";
+import { cachedCaller } from "../caller.ts";
 import { type Call, shareable } from "../telemetry.ts";
 import type { Found } from "./args.ts";
 import { parse } from "./commands/parse.ts";
@@ -463,12 +463,12 @@ function resolveStdioScriptStdin(args: string[], reqCwd: string): string {
   return source;
 }
 
-export async function runStdio(found: Found, secrets: Secrets, call: Call, python: string | null): Promise<number> {
-  const sessionInfo = await openPersistentSession(found, secrets, call, python);
+export async function runStdio(found: Found, secrets: Secrets, call: Call): Promise<number> {
+  const sessionInfo = await openPersistentSession(found, secrets, call);
   const { options: baseOptions } = sessionInfo;
   const envObj: Record<string, unknown> = {};
   for (const [k, v] of agentEnv()) envObj[k] = v;
-  const callerRaw = routedCaller();
+  const callerRaw = cachedCaller();
   const callerObj = callerRaw instanceof Map ? Object.fromEntries(callerRaw) : callerRaw;
   const tel = shareable();
 

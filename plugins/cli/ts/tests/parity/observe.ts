@@ -7,7 +7,7 @@ import { constants as osConstants } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { withoutGroupWrite } from "./modes.ts";
 import { decodeBlob, expand, expandText, fileBytes, type Places } from "./blobs.ts";
-import { agedLikeCapture, type Case, containedPath, checkCaseIsContained, FIXTURES, PATH_ENV, SERVED_TABLE, UnsafeCase } from "./cases.ts";
+import { agedLikeCapture, type Case, containedPath, checkCaseIsContained, FIXTURES, PATH_ENV, UnsafeCase } from "./cases.ts";
 import { DEFAULT_HELLO, FakeArdia, FakeDaemon, PARITY_BUILD, stampedSessionKey } from "./fakes.ts";
 import { openpty, pipe, READABLE, readiness, WRITABLE } from "./ffi.ts";
 import { dumps, isObject, loads, PyFloat, type Py, type PyObject } from "./pyjson.ts";
@@ -188,10 +188,6 @@ export class Install {
       signForTests(libexec, "ardia-ts.bin");
       writeFileSync(join(libexec, "ardia-ts"), `#!/bin/sh\nprintf 'ts\\n' >>${shellQuote(this.routes)}/$PPID\nexec "$(dirname "$0")/ardia-ts.bin" "$@"\n`, { mode: 0o755 });
       writeFileSync(join(libexec, "esbuild"), "#!/bin/sh\nexec esbuild \"$@\"\n", { mode: 0o755 });
-      if (existsSync(SERVED_TABLE)) {
-        const rows = readFileSync(SERVED_TABLE, "utf8").split("\n").map((line) => line.trim().split(/\s+/)).filter((words) => words.length >= 2);
-        writeFileSync(join(this.root, "served.txt"), rows.map((words) => `${words.slice(0, -1).join(" ")} ts\n`).join(""));
-      }
       cpSync(FIXTURES, join(this.scratch, "src", "tests", "fixtures"), { recursive: true });
       withoutGroupWrite(join(this.scratch, "src", "tests", "fixtures"));
       writeFileSync(this.profile, SANDBOX_PROFILE.replace("{denied}", deniedPrograms().map((path) => `(literal "${path}")`).join(" ")));

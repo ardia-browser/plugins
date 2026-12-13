@@ -1,12 +1,12 @@
 import type { Args } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import type { JsonObject, Value } from "./json.ts";
-import { NeedsPython } from "./paths.ts";
 import { formatPath, validate } from "./schema-check.ts";
 import { v2Defaults, v2Problems } from "./plugin-v2.ts";
 import { isV3Id, v3Problems } from "./plugin-v3.ts";
 import shippedSchema from "../assets/plugin.schema.json" with { type: "text" };
-import { isDict, isList, isNumber, less, scalarText, truthy, valuesEqual } from "./util/values.ts";
+import { CliError } from "./util/exceptions.ts";
+import { isDict, isList, scalarText, truthy, valuesEqual } from "./util/values.ts";
 import { loadJson } from "./util/json-decode.ts";
 import { codePoints } from "./util/codepoints.ts";
 
@@ -35,7 +35,7 @@ export function manifestTitle(manifest: JsonObject): Value | undefined {
 
 function dictOr(value: Value | undefined): JsonObject {
   if (value === undefined || !truthy(value)) return new Map();
-  if (!isDict(value)) throw new NeedsPython("a schema part that isn't an object");
+  if (!isDict(value)) throw new CliError("plugin schema section must be a JSON object", 1, "invalid_value");
   return value;
 }
 
@@ -60,7 +60,7 @@ function duplicates(values: (Value | undefined)[]): string[] {
   const seen: Value[] = [];
   const twice: string[] = [];
   for (const value of values) {
-    if (isList(value) || isDict(value)) throw new NeedsPython("an unhashable name");
+    if (isList(value) || isDict(value)) throw new CliError("manifest entry name must be a string, not a list or object", 1, "invalid_value");
     if (typeof value === "string" && contains(seen, value) && !twice.includes(value)) twice.push(value);
     seen.push(value ?? null);
   }
@@ -74,7 +74,7 @@ function list(value: Value | undefined): Value[] {
 function stringsOf(value: Value | undefined): Value[] {
   if (value === undefined) return [];
   if (isList(value)) return value;
-  throw new NeedsPython("a rules list that isn't a list");
+  throw new CliError("plugin schema rules entry must be a list", 1, "invalid_value");
 }
 
 function rowProblems(rows: JsonObject[]): string[] {
@@ -207,7 +207,7 @@ export function pluginSchema(where: files.Places): JsonObject {
   const written = files.findSchema(where, SCHEMA).document;
   if (written !== undefined) return written;
   const shipped = loadJson(shippedSchema as unknown as string);
-  if (!isDict(shipped)) throw new NeedsPython("a shipped plugin schema that isn't an object");
+  if (!isDict(shipped)) throw new CliError("shipped plugin.schema.json is not a JSON object; reinstall ardia", 1, "internal_error");
   return shipped;
 }
 
@@ -234,8 +234,7 @@ function currentManifest(manifest: JsonObject, known: bigint): [JsonObject | und
   const given = manifest.get("manifest");
   if (manifest.has("manifest") && (typeof given === "boolean" || typeof given !== "bigint" || given < 0n)) return [undefined, ["manifest must be a whole number, the manifest's version"]];
   if (given !== undefined && given !== null) {
-    if (!isNumber(known) && typeof known !== "boolean") throw new NeedsPython("a manifest maximum that isn't a number");
-    if (less(known, given as bigint)) return [undefined, [`manifest ${String(given)} needs a newer Ardia (this one reads up to ${numberText(known)})`]];
+    if (known < (given as bigint)) return [undefined, [`manifest ${String(given)} needs a newer Ardia (this one reads up to ${numberText(known)})`]];
   }
   if (typeof given === "bigint" && given !== 0n) return [manifest, []];
   const doc: JsonObject = new Map([...manifest].filter(([key]) => key !== "settings" && key !== "reset"));

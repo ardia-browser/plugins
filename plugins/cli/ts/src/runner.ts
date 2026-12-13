@@ -6,8 +6,6 @@ import { abandonWork, exceptionLine, jsonSafe, Output, toStderr } from "./printa
 import { Call, finish } from "./telemetry.ts";
 import { PythonError } from "./util/exceptions.ts";
 
-export class HandBack extends Error {}
-
 export class Interrupted extends Error {}
 
 class StdoutClosed extends Error {}
@@ -27,7 +25,6 @@ const BROKEN_PIPE = new Set(["EPIPE", "ESHUTDOWN"].map((name) => (constants.errn
 
 export class Context {
   private readonly out: Output;
-  private sideEffects = false;
 
   constructor(
     readonly call: Call,
@@ -60,13 +57,7 @@ export class Context {
     this.call.metrics.set(key, kept);
   }
 
-  committed(): void {
-    this.sideEffects = true;
-  }
-
-  get handBackAllowed(): boolean {
-    return !this.sideEffects;
-  }
+  committed(): void {}
 
   reportCrash(): number {
     return this.out.reportCrash();
@@ -77,14 +68,10 @@ export class Context {
   }
 }
 
-export function failureOf(error: unknown, context?: Context): Failure | undefined {
+export function failureOf(error: unknown, _context?: Context): Failure | undefined {
   if (!(error instanceof ControlFailure)) return undefined;
   const failure = error.failure;
   if (failure.kind === "interrupted") throw new Interrupted();
-  if (failure.kind === "unported") {
-    if (context === undefined || context.handBackAllowed || failure.code === undefined || failure.message === undefined) throw new HandBack();
-    return { kind: "method", code: failure.code, message: failure.message };
-  }
   return failure;
 }
 
@@ -105,18 +92,18 @@ export type Command = {
   run(context: Context): Promise<number>;
 };
 
-function complaintFailed(call: Call, errno: number, python: string | null): number {
+function complaintFailed(call: Call, errno: number): number {
   if (BROKEN_PIPE.has(errno)) {
     call.noteErrorCode("stdout_closed");
-    finish(call, 141, python);
+    finish(call, 141);
     return 141;
   }
-  finish(call, 1, python, osCrash(errno));
+  finish(call, 1, osCrash(errno));
   toStderr(exceptionLine(errno));
   return 1;
 }
 
-export async function runCommand(command: Command, argv: string[], python: string | null): Promise<number | undefined> {
+export async function runCommand(command: Command, argv: string[]): Promise<number> {
   const call = new Call(argv);
   call.command = command.command;
   call.subcommand = command.subcommand;
@@ -132,7 +119,6 @@ export async function runCommand(command: Command, argv: string[], python: strin
       throw error;
     }
   } catch (error) {
-    if (error instanceof HandBack && context.handBackAllowed) return undefined;
     if (error instanceof StdoutClosed) {
       call.noteErrorCode("stdout_closed");
       status = 141;
@@ -140,22 +126,22 @@ export async function runCommand(command: Command, argv: string[], python: strin
       try {
         context.complain(`ardia ${command.topWord}: interrupted`);
       } catch (inner) {
-        if (inner instanceof ComplaintFailed) return complaintFailed(call, inner.errno, python);
+        if (inner instanceof ComplaintFailed) return complaintFailed(call, inner.errno);
         throw inner;
       }
       status = 130;
     } else if (error instanceof OutputFailed) {
-      finish(call, 1, python, context.failedErrno === undefined ? undefined : osCrash(context.failedErrno));
+      finish(call, 1, context.failedErrno === undefined ? undefined : osCrash(context.failedErrno));
       return context.reportCrash();
     } else if (error instanceof ComplaintFailed) {
-      return complaintFailed(call, error.errno, python);
+      return complaintFailed(call, error.errno);
     } else if (error instanceof PythonError) {
       toStderr(`${error.message}\n`);
-      finish(call, 1, python, { kind: error.kind, value: crashValue(error.kind, error.text) });
+      finish(call, 1, { kind: error.kind, value: crashValue(error.kind, error.text) });
       return 1;
     } else throw error;
   }
-  finish(call, status, python);
+  finish(call, status);
   return status;
 }
 

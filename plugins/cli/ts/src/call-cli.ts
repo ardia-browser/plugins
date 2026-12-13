@@ -4,13 +4,12 @@ import { dumps, type JsonObject, type Value } from "./json.ts";
 import { shown } from "./printable.ts";
 import { MAX_LINE_BYTES } from "./protocol.ts";
 import { pretty } from "./render.ts";
-import { type Context, failureOf, HandBack, noteUnreachable, readStdin } from "./runner.ts";
+import { type Context, failureOf, noteUnreachable, readStdin } from "./runner.ts";
 import { didYouMean } from "./util/diff.ts";
 import { alignLeft, codePointCount, utf8 } from "./util/codepoints.ts";
 import { lstrip, trimSpace, trimSpaceEnd } from "./util/space.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
-import { Unsupported } from "./util/exceptions.ts";
 import { JsonDecodeError, loadJson, Refused, TooDeepToJudge, utf8Failure } from "./util/json-decode.ts";
 
 export const MAX_TIMEOUT = 600;
@@ -375,14 +374,18 @@ export async function runMethods(context: Context, parsed: Parsed): Promise<numb
     return unreachableExit(context, failure, undefined);
   }
   const rows = entries(catalog);
-  if (rows.some((row) => typeof row.get("name") !== "string")) throw new HandBack();
+  if (rows.some((row) => typeof row.get("name") !== "string")) {
+    context.noteErrorCode("invalid_value");
+    context.complain("ardia methods: Ardia returned a method entry without a string name");
+    return 1;
+  }
   if (wanted !== undefined) {
     const row = rows.find((item) => item.get("name") === wanted);
     if (row === undefined) {
       context.complain(`ardia methods: Ardia has no method ${wanted}${didYouMean(wanted, names(catalog))}`);
       return 1;
     }
-    await context.say(json ? pretty(row) : renderOrHandBack(() => describe(row)));
+    await context.say(json ? pretty(row) : describe(row));
     return 0;
   }
   if (json) {
@@ -390,22 +393,11 @@ export async function runMethods(context: Context, parsed: Parsed): Promise<numb
     return 0;
   }
   const width = Math.min(Math.max(0, ...rows.map((row) => codePointCount(row.get("name") as string))), 40);
-  const lines = renderOrHandBack(() =>
-    rows.map((row) => {
-      const mark = mutates(row) ? "changes" : "reads  ";
-      const description = truthy(row.get("description")) ? strOf(row.get("description")) : "";
-      return shown(trimSpaceEnd(`${alignLeft(row.get("name") as string, width)}  ${mark}  ${description}`));
-    }),
-  );
+  const lines = rows.map((row) => {
+    const mark = mutates(row) ? "changes" : "reads  ";
+    const description = truthy(row.get("description")) ? strOf(row.get("description")) : "";
+    return shown(trimSpaceEnd(`${alignLeft(row.get("name") as string, width)}  ${mark}  ${description}`));
+  });
   for (const line of lines) await context.say(line);
   return 0;
-}
-
-function renderOrHandBack<T>(render: () => T): T {
-  try {
-    return render();
-  } catch (error) {
-    if (error instanceof Unsupported) throw new HandBack();
-    throw error;
-  }
 }

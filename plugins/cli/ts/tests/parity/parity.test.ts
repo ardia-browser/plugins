@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "bun:test";
-import { type Case, loadCases, PARITY, SERVED_TABLE } from "./cases.ts";
+import { type Case, loadCases, PARITY } from "./cases.ts";
+import { COMMAND_LABELS } from "../../src/served.ts";
 import type { EngineResult } from "./engine.ts";
 
 const PER_CASE_MS = 1000;
@@ -18,15 +19,11 @@ async function servedByArgparse(kase: Case): Promise<boolean> {
     import("../../src/commands.ts"),
   ]);
   if (invokesBrowse(kase.argv) || notesArgv(kase.argv) !== undefined || replArgv(kase.argv) !== undefined) return false;
-  return (await withArgparse(route(kase.argv, undefined, parseCommand), kase.argv)).kind === "argparse";
+  return (await withArgparse(route(kase.argv, parseCommand), kase.argv)).kind === "argparse";
 }
 
-function servedRows(): string[] {
-  return readFileSync(SERVED_TABLE, "utf8")
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/))
-    .filter((words) => words.length >= 2)
-    .map((words) => words.slice(0, -1).join(" "));
+function servedRows(): readonly string[] {
+  return COMMAND_LABELS;
 }
 
 function servedRow(command: string, served: Set<string>): string | null {
@@ -76,7 +73,7 @@ if (!supported || runEngineDetached === null || passed === null || report === nu
     const repeated = seen.filter((id, index) => seen[index - 1] === id);
     if (missing.length || repeated.length) throw new Error(`cases without a result: ${missing.join(", ") || "none"}; cases run twice: ${repeated.join(", ") || "none"}`);
   }, PER_CASE_MS);
-  test("every command served.txt lists has at least one passing case", async () => {
+  test("every command COMMAND_LABELS lists has at least one passing case", async () => {
     const served = new Set(servedRows().filter((name) => !SWITCH_ROWS.has(name) && !TYPESCRIPT_ONLY_ROWS.has(name)));
     const caseOf = new Map(cases.map((kase) => [kase.id, kase]));
     const proven = new Set<string>();
@@ -88,7 +85,7 @@ if (!supported || runEngineDetached === null || passed === null || report === nu
       if (kase !== undefined && served.has(ARGPARSE_ROW) && !proven.has(ARGPARSE_ROW) && (await servedByArgparse(kase))) proven.add(ARGPARSE_ROW);
     }
     const unproven = [...served].filter((name) => !proven.has(name));
-    if (unproven.length) throw new Error(`served.txt lists commands with no passing parity case: ${unproven.join(", ")}`);
+    if (unproven.length) throw new Error(`COMMAND_LABELS lists commands with no passing parity case: ${unproven.join(", ")}`);
   }, PER_CASE_MS);
   test("no route marker is left unclaimed", () => {
     if (result?.strayRoutes.length) throw new Error(`route markers no case claimed: ${result.strayRoutes.join(", ")}`);

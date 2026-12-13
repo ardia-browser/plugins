@@ -1,11 +1,17 @@
-import { NeedsPython } from "./paths.ts";
+import { CliError } from "./util/exceptions.ts";
+
+export class PlistError extends CliError {
+  constructor(message: string) {
+    super(message, 1, "invalid_value");
+  }
+}
 
 export type PlistValue = string | boolean | number | bigint | PlistValue[] | Map<string, PlistValue> | Buffer | Date | null;
 
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 
 function escape(text: string): string {
-  if (CONTROL.test(text)) throw new NeedsPython("strings can't contain control characters; use bytes instead");
+  if (CONTROL.test(text)) throw new PlistError("a plist string can't contain control characters");
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
@@ -34,7 +40,7 @@ export function dumpsXml(value: Map<string, PlistValue>): string {
         }
         lines.push(`${indent}</dict>`);
       }
-    } else throw new NeedsPython("a plist value only Python writes");
+    } else throw new PlistError("unsupported value in plist");
   };
   write(value, 0);
   lines.push("</plist>");

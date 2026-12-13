@@ -6,12 +6,6 @@ import { accountHomeOf } from "./libc.ts";
 export const LINUX = process.platform === "linux";
 const LOSSY = "\ufffd";
 
-export class NeedsPython extends Error {
-  constructor(reason: string) {
-    super(reason);
-  }
-}
-
 export function env(name: string): string | undefined {
   return process.env[name];
 }

@@ -19,7 +19,7 @@ describe("daemon start tells a failed spawn from a daemon that exited", () => {
     const key = keyOf("missing-program");
     const dir = browseDir(found.data);
     try {
-      const spawned = spawnDaemon(dir, key, config(found.data, "missing-program"), { kind: "ts", program: "/nonexistent/ardia-daemon" });
+      const spawned = spawnDaemon(dir, key, config(found.data, "missing-program"), "/nonexistent/ardia-daemon");
       const failure = await awaitDaemon(dir, key, spawned, () => connectSession(found.data, key), 5000).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(DaemonDidNotStart);
       expect((failure as Error).message).toContain("couldn't be started: ENOENT");

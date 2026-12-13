@@ -203,7 +203,7 @@ describe("a daemon start that never becomes ready leaves no daemon behind", () =
     const key = keyOf("never-ready");
     const dir = browseDir(found.data);
     cleanups.push(() => closeFd(dir));
-    const spawned = spawnDaemon(dir, key, config(found.data, "never-ready"), { kind: "ts", program });
+    const spawned = spawnDaemon(dir, key, config(found.data, "never-ready"), program);
     const failure = await awaitDaemon(dir, key, spawned, async () => null, 600).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(DaemonDidNotStart);
     expect(fs.existsSync(pidFile)).toBe(true);

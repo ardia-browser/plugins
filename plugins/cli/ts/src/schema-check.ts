@@ -1,5 +1,5 @@
 import { Float, type JsonObject, type Value } from "./json.ts";
-import { NeedsPython } from "./paths.ts";
+import { CliError } from "./util/exceptions.ts";
 import { didYouMean as closeMatchHint } from "./util/diff.ts";
 import { searchPattern } from "./util/regex.ts";
 import { codePoints } from "./util/codepoints.ts";
@@ -78,7 +78,7 @@ export function jsonEqual(left: Value, right: Value): boolean {
 
 export function choices(values: Value): string {
   const shown = iterate(values).map(show);
-  if (shown.length === 0) throw new NeedsPython("an empty list of choices");
+  if (shown.length === 0) throw new CliError("schema enum has no allowed values", 1, "invalid_value");
   if (shown.length === 1) return shown[0] as string;
   return `${shown.slice(0, -1).join(", ")} or ${shown.at(-1)}`;
 }
@@ -102,12 +102,12 @@ export function describe(schema: Value | undefined): string {
   if (names.length === 0) return "anything";
   const parts: string[] = [];
   for (const name of names) {
-    if (typeof name !== "string") throw new NeedsPython("a schema type that isn't a string");
+    if (typeof name !== "string") throw new CliError("schema type entry must be a string", 1, "invalid_value");
     if (name === "array") {
       const items = schema.get("items");
       const prefix = schema.get("prefixItems");
       const maxItems = schema.get("maxItems");
-      if (prefix !== undefined && prefix !== null && !isList(prefix)) throw new NeedsPython("prefixItems that isn't a list");
+      if (prefix !== undefined && prefix !== null && !isList(prefix)) throw new CliError("schema prefixItems must be a list", 1, "invalid_value");
       const prefixLength = BigInt(isList(prefix) ? prefix.length : 0);
       const fixed = items === false || ((isNumber(maxItems) || typeof maxItems === "boolean") && numEqual(maxItems, prefixLength));
       if (isList(prefix) && prefix.length > 0 && fixed) parts.push(`a list of ${prefix.length} (${prefix.map(describe).join(", ")})`);
@@ -146,7 +146,7 @@ function bounds(schema: JsonObject): string {
 }
 
 function itemCount(value: Value | undefined): bigint | undefined {
-  if (typeof value === "boolean") throw new NeedsPython("an item count that's true or false");
+  if (typeof value === "boolean") throw new CliError("schema item count must be a whole number, not a boolean", 1, "invalid_value");
   return typeof value === "bigint" ? value : undefined;
 }
 

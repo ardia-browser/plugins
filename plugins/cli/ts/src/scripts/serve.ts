@@ -22,7 +22,7 @@ function dieByInterrupt(): never {
   process.exit(130);
 }
 
-export async function serveScripts(args: ScriptsArgs, argv: string[], python: string | null): Promise<number> {
+export async function serveScripts(args: ScriptsArgs, argv: string[]): Promise<number> {
   const call = new Call(argv);
   call.command = "scripts";
   call.subcommand = args.sub;
@@ -34,15 +34,15 @@ export async function serveScripts(args: ScriptsArgs, argv: string[], python: st
     if (interrupted()) throw new Interrupted();
   } catch (error) {
     if (error instanceof Interrupted) {
-      finish(call, 130, python);
+      finish(call, 130);
       dieByInterrupt();
     }
     if (!(error instanceof BrokenPipe)) throw error;
     call.noteErrorCode("stdout_closed");
-    finish(call, 141, python);
+    finish(call, 141);
     return 141;
   }
-  finish(call, ending.status, python);
+  finish(call, ending.status);
   if (ending.exitFlushFails) {
     toStderr(FLUSH_FAILURE);
     return EXIT_FLUSH_FAILED;

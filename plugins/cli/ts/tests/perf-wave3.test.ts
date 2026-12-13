@@ -265,7 +265,7 @@ describe.skipIf(!BUILT)("Wave 3 native thin client", () => {
 
     const env = baseEnv(home, { ARDIA_BROWSE_BUILD: build });
     const r1 = await runCli(["browse", "--port", "9997", "--data-dir", dir, "--session", "sig", "get", "title"], { env });
-    expect(r1.status, r1.report).toBe(1);
+    expect(r1.status, r1.report).toBe(253);
     expect(r1.stderr).toBe("x\n");
 
     mode = "overflow";

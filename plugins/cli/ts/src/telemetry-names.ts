@@ -2,7 +2,7 @@ import { environment, knownParsers } from "./argparse-env.ts";
 import { BOOL_FLAGS, COMMAND_FLAGS, KNOWN_COMMANDS, LAUNCH_ONLY, VALUE_FLAGS } from "./browse/tables.ts";
 import { CALL_FLAGS, FAMILIES } from "./call-cli.ts";
 import { DRIVER_COMMANDS } from "./computer/label.ts";
-import { servedTable } from "./served.ts";
+import { COMMAND_LABELS } from "./served.ts";
 
 export const OTHER_NAME = "other";
 
@@ -46,7 +46,7 @@ function build(): Names {
       for (const action of env.parser(parser).actions) for (const option of action.option_strings) flags.add(option);
     }
   }
-  for (const label of servedTable().keys()) {
+  for (const label of COMMAND_LABELS) {
     const [command, sub] = label.split(" ");
     if (command !== undefined && !command.includes("-")) commands.add(command);
     if (command !== undefined && command.startsWith("--")) continue;

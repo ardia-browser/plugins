@@ -1,5 +1,4 @@
 import { join } from "../paths.ts";
-import { LINUX, NeedsPython } from "../paths.ts";
 import type { ArgValue } from "../argparse.ts";
 import { environment, parseArgs } from "../argparse-env.ts";
 import type { CommandIo } from "../cmdio.ts";
@@ -29,9 +28,9 @@ function flagNames(flags: readonly string[]): string[] {
   return flags.filter((token) => token.startsWith("--")).map((token) => token.split("=", 1)[0] as string);
 }
 
-export type Settle = (run: () => Promise<number>) => Promise<number | undefined>;
+export type Settle = (run: () => Promise<number>) => Promise<number>;
 
-export async function serveHooks(route: CommandRoute, argv: string[], call: Call, io: CommandIo, _python: string | null, settle: Settle): Promise<number | undefined> {
+export async function serveHooks(route: CommandRoute, argv: string[], call: Call, io: CommandIo, settle: Settle): Promise<number | undefined> {
   const arranged = arrange(argv);
   if (arranged === undefined) return undefined;
   const { path, hoisted, rest } = arranged;
@@ -90,5 +89,3 @@ export async function serveHooks(route: CommandRoute, argv: string[], call: Call
 export function hooksFile(dataDir: string | undefined, socket: string = socketFile(dataDir)): string {
   return join(servesGpuiFolder(socket) ? gpuiConfigDir() : configFolder(dataDir), HOOKS_FILE);
 }
-
-export { NeedsPython };

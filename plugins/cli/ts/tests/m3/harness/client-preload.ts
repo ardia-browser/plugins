@@ -16,11 +16,11 @@ const PATCHES: Patch[] = [
   },
   {
     file: /\/src\/browse\/daemon\/spawn\.ts$/,
-    from: "export function spawnDaemon(dir: number, key: string, config: JsonObject, choice: DaemonChoice): Spawned {",
-    to: "function unseededSpawnDaemon(dir: number, key: string, config: JsonObject, choice: DaemonChoice): Spawned {",
+    from: "export function spawnDaemon(dir: number, key: string, config: JsonObject, program: string): Spawned {",
+    to: "function unseededSpawnDaemon(dir: number, key: string, config: JsonObject, program: string): Spawned {",
     append: `import { seededSpawn as harnessSeededSpawn } from ${HOOKS};
-export function spawnDaemon(dir: number, key: string, config: JsonObject, choice: DaemonChoice): Spawned {
-  const [seeded, chosen] = harnessSeededSpawn(config, choice);
+export function spawnDaemon(dir: number, key: string, config: JsonObject, program: string): Spawned {
+  const [seeded, chosen] = harnessSeededSpawn(config, program);
   return unseededSpawnDaemon(dir, key, seeded, chosen);
 }
 `,

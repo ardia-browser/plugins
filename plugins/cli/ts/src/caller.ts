@@ -244,3 +244,10 @@ export function currentCaller(): Caller {
 export function callerWire(caller: Caller): JsonObject {
   return object(caller.app === undefined ? [["name", caller.name]] : [["name", caller.name], ["app", caller.app]]);
 }
+
+let cached: JsonObject | undefined;
+
+export function cachedCaller(): JsonObject {
+  cached ??= callerWire(currentCaller());
+  return cached;
+}

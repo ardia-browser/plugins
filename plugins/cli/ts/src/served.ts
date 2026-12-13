@@ -1,19 +1,81 @@
-import table from "../assets/served.txt" with { type: "text" };
-
-export const SERVING_SIDES = ["rust", "ts"] as const;
-export type ServingSide = (typeof SERVING_SIDES)[number];
-
-export function servedTable(text: string = table): Map<string, ServingSide> {
-  const rows = new Map<string, ServingSide>();
-  for (const line of text.split("\n")) {
-    const words = line.trim().split(/\s+/).filter(Boolean);
-    const side = words.at(-1);
-    const label = words.slice(0, -1).join(" ");
-    if (words.length >= 2 && (side === "rust" || side === "ts") && !rows.has(label)) rows.set(label, side);
-  }
-  return rows;
-}
-
-export function servesNatively(label: string, table: Map<string, ServingSide> = servedTable()): boolean {
-  return table.has(label);
-}
+export const COMMAND_LABELS: readonly string[] = [
+  "--version",
+  "--help",
+  "tabs",
+  "groups",
+  "windows",
+  "commands",
+  "browse",
+  "browse-daemon",
+  "call *",
+  "methods",
+  "run",
+  "events",
+  "apply",
+  "tabs open",
+  "tabs move",
+  "tabs pin",
+  "tabs unpin",
+  "tabs mute",
+  "tabs unmute",
+  "tabs sleep",
+  "tabs wake",
+  "tabs close",
+  "tabs activate",
+  "tabs rename",
+  "tabs icon",
+  "groups create",
+  "groups update",
+  "groups rename",
+  "groups move",
+  "groups ungroup",
+  "groups close",
+  "groups delete",
+  "config path",
+  "config init",
+  "config get",
+  "config set",
+  "config unset",
+  "config list",
+  "config edit",
+  "config check",
+  "theme new",
+  "theme use",
+  "theme list",
+  "theme check",
+  "theme get",
+  "theme set",
+  "theme unset",
+  "plugins list",
+  "plugins install",
+  "plugins check",
+  "plugins remove",
+  "plugins enable",
+  "plugins disable",
+  "plugins call",
+  "plugins path",
+  "computer *",
+  "hooks install",
+  "hooks uninstall",
+  "hooks list",
+  "hooks run",
+  "on",
+  "scripts new",
+  "scripts test",
+  "scripts install",
+  "scripts uninstall",
+  "scripts list",
+  "feedback",
+  "guide",
+  "repl",
+  "star",
+  "notes",
+  "pinned",
+  "history",
+  "skills get",
+  "skills list",
+  "skills install",
+  "skills refresh",
+  "skills status",
+  "argparse",
+];

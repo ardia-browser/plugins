@@ -1,7 +1,6 @@
 import { appendFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { dumps, type JsonObject } from "../../../src/json.ts";
-import type { DaemonChoice } from "../../../src/browse/daemon/spawn.ts";
 import { loadJson } from "../../../src/util/json-decode.ts";
 
 const RECORDED_REQUEST_KEYS = ["argv", "options", "stdin", "beside_if_busy", "patient_queue"];
@@ -14,14 +13,14 @@ function isDir(folder: string): boolean {
   }
 }
 
-export function seededSpawn(config: JsonObject, _choice: DaemonChoice): [JsonObject, DaemonChoice] {
+export function seededSpawn(config: JsonObject, _program: string): [JsonObject, string] {
   const program = process.env["ARDIA_M3_TS_PROGRAM"];
   if (!program) throw new Error("the seeded client needs ARDIA_M3_TS_PROGRAM, the built ardia-ts that runs the daemon");
   const seeded = new Map(config);
   seeded.set("harness_seed", BigInt(process.env["ARDIA_M3_SEED"] ?? "0"));
   const home = process.env["HOME"];
   if (home && isDir(home)) appendFileSync(path.join(home, "spawn-config.jsonl"), `${dumps(seeded, "spaced")}\n`);
-  return [seeded, { kind: "ts", program }];
+  return [seeded, program];
 }
 
 function jsonObject(bytes: Uint8Array): { text: string; value: JsonObject } | null {

@@ -1,10 +1,9 @@
 import { crashValue } from "./crash.ts";
 import { constants } from "node:os";
-import { errnoOf, NeedsPython } from "./paths.ts";
+import { errnoOf } from "./paths.ts";
 import { inert, jsonSafe, toStderr, writeAll } from "./printable.ts";
 import { Call, finish } from "./telemetry.ts";
-import { PythonError } from "./util/exceptions.ts";
-import { effects } from "./util/os-errors.ts";
+import { CliError, PythonError } from "./util/exceptions.ts";
 
 const SHARED_VALUE_FLAGS = ["--port", "--ws", "--data-dir", "--timeout"];
 const SHARED_BOOL_FLAGS = ["--json"];
@@ -204,7 +203,7 @@ export class Io {
 
 export type Handler = (args: Args, io: Io) => Promise<number> | number;
 
-export async function serveCommand(command: Command, handler: Handler, python: string | null): Promise<number | undefined> {
+export async function serveCommand(command: Command, handler: Handler): Promise<number> {
   const json = command.argv.slice(0, command.argv.includes("--") ? command.argv.indexOf("--") : undefined).includes("--json");
   const io = new Io(json, command.argv);
   io.call.command = command.group;
@@ -214,10 +213,24 @@ export async function serveCommand(command: Command, handler: Handler, python: s
   try {
     status = await handler(command.args, io);
   } catch (error) {
-    if (error instanceof NeedsPython && !io.committed && !effects.done) return undefined;
+    if (error instanceof CliError) {
+      io.noteError(error.errorCode);
+      if (!io.broken) {
+        try {
+          io.complain(`ardia ${command.label}: ${error.message}`);
+        } catch (inner) {
+          if (!(inner instanceof StdoutBroken)) throw inner;
+          io.call.noteErrorCode("stdout_closed");
+          finish(io.call, 141);
+          return 141;
+        }
+      }
+      finish(io.call, error.exitCode);
+      return error.exitCode;
+    }
     if (error instanceof PythonError) {
       toStderr(`${error.message}\n`);
-      finish(io.call, 1, python, { kind: error.kind, value: crashValue(error.kind, error.text) });
+      finish(io.call, 1, { kind: error.kind, value: crashValue(error.kind, error.text) });
       return 1;
     }
     if (!(error instanceof StdoutBroken)) throw error;
@@ -227,6 +240,6 @@ export async function serveCommand(command: Command, handler: Handler, python: s
     io.call.noteErrorCode("stdout_closed");
     status = 141;
   }
-  finish(io.call, status, python);
+  finish(io.call, status);
   return status;
 }

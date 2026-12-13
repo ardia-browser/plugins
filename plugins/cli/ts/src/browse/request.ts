@@ -16,8 +16,6 @@ const URL_ENV = ["ARDIA_CDP_URL", "AGENT_BROWSER_CDP"];
 
 export class Refused extends Error {}
 
-export class Unported extends Error {}
-
 function env(name: string): string | undefined {
   return process.env[name];
 }
