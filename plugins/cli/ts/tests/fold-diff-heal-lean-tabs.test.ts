@@ -1270,5 +1270,24 @@ describe("edge-case regressions", () => {
     const sameDiff = diffAgainst(before, baseListed, fullSame, 2, "https://shop.example/");
     expect(sameDiff?.data["unchanged"]).toBe(8);
     expect(sameDiff?.text).toContain("all 8 lines unchanged (6 refs still valid)");
+
+    const accountsBefore: ShownSnapshot = {
+      ...before,
+      listed: [
+        { ref: null, key: 'heading "Checking"', text: '- heading "Checking"' },
+        { ref: null, key: 'paragraph "Balance: $100"', text: '  - paragraph "Balance: $100"' },
+        { ref: null, key: 'heading "Savings"', text: '- heading "Savings"' },
+        { ref: null, key: 'paragraph "Balance: $200"', text: '  - paragraph "Balance: $200"' },
+      ],
+    };
+    const accountsSwapped = [
+      { ref: null, key: 'heading "Checking"', text: '- heading "Checking"' },
+      { ref: null, key: 'paragraph "Balance: $200"', text: '  - paragraph "Balance: $200"' },
+      { ref: null, key: 'heading "Savings"', text: '- heading "Savings"' },
+      { ref: null, key: 'paragraph "Balance: $100"', text: '  - paragraph "Balance: $100"' },
+    ];
+    expect(
+      diffAgainst(accountsBefore, accountsSwapped, accountsSwapped.map((item) => item.text).join("\n"), 2, "https://shop.example/"),
+    ).toBeNull();
   });
 });

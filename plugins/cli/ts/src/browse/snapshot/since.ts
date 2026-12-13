@@ -131,14 +131,17 @@ function summaryKey(entry: Listed): string {
 
 function indexedChanges(before: readonly Listed[], after: readonly Listed[]): SnapshotChanges | null {
   const old = new Map<string, number>();
-  const oldSummaries = new Map<string, number>();
+  const oldSummaries = new Map<string, number[]>();
   for (const [index, entry] of before.entries()) {
     if (entry.ref !== null) old.set(entry.ref, index);
     else {
       const key = summaryKey(entry);
-      oldSummaries.set(key, (oldSummaries.get(key) ?? 0) + 1);
+      const list = oldSummaries.get(key);
+      if (list === undefined) oldSummaries.set(key, [index]);
+      else list.push(index);
     }
   }
+  const matchedSummaries = new Set<number>();
   let last = -1;
   const added: Listed[] = [];
   const changed: [Listed, Listed][] = [];
@@ -147,11 +150,20 @@ function indexedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
   for (const entry of after) {
     if (entry.ref === null) {
       const key = summaryKey(entry);
-      const left = oldSummaries.get(key) ?? 0;
-      if (left > 0) {
-        oldSummaries.set(key, left - 1);
-        unchangedLines += 1;
-      } else added.push(entry);
+      const positions = oldSummaries.get(key);
+      if (positions === undefined || positions.length === 0) {
+        added.push(entry);
+        continue;
+      }
+      const nextPos = positions.find((index) => index > last && !matchedSummaries.has(index));
+      if (nextPos === undefined) {
+        if (positions.some((index) => !matchedSummaries.has(index))) return null;
+        added.push(entry);
+        continue;
+      }
+      last = nextPos;
+      matchedSummaries.add(nextPos);
+      unchangedLines += 1;
       continue;
     }
     const index = old.get(entry.ref);
@@ -170,17 +182,12 @@ function indexedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
     }
   }
   const removed: Listed[] = [];
-  for (const entry of before) {
+  for (const [index, entry] of before.entries()) {
     if (entry.ref !== null) {
       if (old.has(entry.ref)) removed.push(entry);
       continue;
     }
-    const key = summaryKey(entry);
-    const left = oldSummaries.get(key) ?? 0;
-    if (left > 0) {
-      removed.push(entry);
-      oldSummaries.set(key, left - 1);
-    }
+    if (!matchedSummaries.has(index)) removed.push(entry);
   }
   return { added, changed, removed, unchanged, unchangedLines };
 }
