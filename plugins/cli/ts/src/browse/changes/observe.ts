@@ -25,7 +25,8 @@ import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
 import { pageSite } from "../../notes.ts";
-import { background, knownCollector } from "./background.ts";
+import { background, knownCollector, playerMedia } from "./background.ts";
+import { keepStill, markPage, stillView } from "./still.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
@@ -230,11 +231,17 @@ export class NetworkWatch {
     } else {
       const entry = this.records.get(requestId);
       if (entry === undefined) return;
-      this.touch(entry);
-      if (method === "Network.responseReceived") {
-        const response = dict(params["response"]);
-        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
+      const response = method === "Network.responseReceived" ? dict(params["response"]) : null;
+      if (response !== null) {
         entry.mime = String(response["mimeType"] || "");
+        if (!entry.background && playerMedia(entry.type, entry.hop ?? entry.method, entry.mime)) {
+          entry.background = true;
+          this.ignored += 1;
+        }
+      }
+      this.touch(entry);
+      if (response !== null) {
+        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
         entry.answered = true;
         this.notify();
       } else if (method === "Network.loadingFinished") {
@@ -864,7 +871,7 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
 
 async function viewBefore(state: State, page: Page, action: string): Promise<View | null> {
   try {
-    return await raceDialog(page, () => view(state, page), action, false);
+    return await raceDialog(page, async () => (await stillView(state, page)) ?? view(state, page), action, false);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
     return null;
@@ -995,9 +1002,11 @@ async function finish(
   let after: View;
   try {
     await state.reattach(page);
+    const marks = await markPage(page);
     nodes = await collect(state, page);
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
+    keepStill(state, page, nodes, after, marks);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     const report = diff(null, errorView(page), watch.writes());
@@ -1137,6 +1146,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const frame = viewFrame(state, page);
     const url = page.url;
     const loader = page.loader(frame);
+    const marks = await markPage(page);
     nodes = await collect(state, page);
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
@@ -1171,6 +1181,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
     state.views.set(page.targetId, after);
     adoptRefs(state, page, nodes);
+    keepStill(state, page, nodes, after, marks);
     const batch = batches.get(state);
     if (batch !== undefined) batch.current = { page, view: after, frame, loader, navigations: page.navigations };
     noteShownRows(state, report, after);
