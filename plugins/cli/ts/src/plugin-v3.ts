@@ -1,5 +1,6 @@
 import { LIMITS, NAME, UNSAFE_TEXT, VERSION } from "./app-manifest/pluginChecks.ts";
 import type { JsonObject, Value } from "./json.ts";
+import { defaultReservations, type PluginReservations } from "./plugin-reservations.ts";
 import { isDict, isList } from "./util/values.ts";
 
 const ID_V3 = /^[a-z0-9][a-z0-9-]{0,63}$/u;
@@ -139,13 +140,18 @@ export function isV3Id(value: string): boolean {
   return ID_V3.test(value);
 }
 
-export function v3Problems(doc: JsonObject): string[] {
+export function v3Problems(
+  doc: JsonObject,
+  reservations: PluginReservations = defaultReservations(),
+  allowOfficial = true,
+): string[] {
   const problems: string[] = [];
   unknownKeys(doc, KNOWN_TOP, "", problems);
   const id = doc.get("id");
   if (!cleanText(id, 64) || !id || !isV3Id(id)) {
     problems.push("id must be 1 to 64 lowercase letters, digits and dashes");
   }
+  const pluginId = typeof id === "string" ? id : "";
   const name = doc.get("name");
   if (!cleanText(name, 80) || !name) {
     problems.push("name must be 1 to 80 bytes with no control characters");
@@ -167,6 +173,15 @@ export function v3Problems(doc: JsonObject): string[] {
     if (value !== undefined && typeof value !== "boolean") {
       problems.push(`${flag} must be true or false`);
     }
+  }
+  const official = doc.get("official") === true;
+  const alwaysOn = doc.get("alwaysOn") === true;
+  const isOfficial = allowOfficial && official && reservations.plugins.has(pluginId);
+  if (official && !isOfficial) {
+    problems.push(allowOfficial ? "official is only for plugins Ardia's catalog lists" : "official is only for Ardia's official plugins");
+  }
+  if (alwaysOn && !isOfficial) {
+    problems.push("alwaysOn is only for Ardia's official plugins");
   }
   const telemetry = doc.get("telemetry");
   if (telemetry !== undefined) {
@@ -263,6 +278,15 @@ export function v3Problems(doc: JsonObject): string[] {
             const claim = entry.get("claim");
             if (claim !== undefined && typeof claim !== "boolean") {
               problems.push(`${at}.claim must be true or false`);
+            }
+            if (typeof progName === "string" && NAME.test(progName)) {
+              const owner = reservations.programs.get(progName);
+              if (owner !== undefined && (owner !== pluginId || !isOfficial)) {
+                problems.push(`program ${progName} is kept for Ardia's official ${owner} plugin`);
+              }
+              if (claim === true && !(isOfficial && owner === pluginId)) {
+                problems.push(`program ${progName} can only claim a name Ardia's catalog keeps for this plugin`);
+              }
             }
             const example = entry.get("example");
             if (example !== undefined && (!cleanText(example, LIMITS.example) || !example)) {

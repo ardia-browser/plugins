@@ -1,5 +1,6 @@
 import { checkManifest } from "./app-manifest/pluginManifest.ts";
 import { Float, type JsonObject, type Value } from "./json.ts";
+import { defaultReservations, type PluginReservations } from "./plugin-reservations.ts";
 import { isDict, isList } from "./util/values.ts";
 
 export function plain(value: Value): unknown {
@@ -16,7 +17,12 @@ function strings(value: Value | undefined): string[] {
   return isList(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-export function v2Problems(doc: JsonObject, rules: JsonObject): string[] {
+export function v2Problems(
+  doc: JsonObject,
+  rules: JsonObject,
+  reservations: PluginReservations = defaultReservations(),
+  allowOfficial = true,
+): string[] {
   const read = checkManifest(plain(doc) as Record<string, unknown>, 2);
   if (read.manifest === null) return read.problems;
   const manifest = read.manifest;
@@ -28,6 +34,21 @@ export function v2Problems(doc: JsonObject, rules: JsonObject): string[] {
   const decides = strings(rules.get("decideEvents"));
   manifest.hooks.forEach((name, index) => {
     if ((decides.includes(name) || !untabbed.includes(name)) && !manifest.permissions.tabs) problems.push(`contributes.hooks[${index}]: ${name} needs the tabs permission`);
+  });
+  const isOfficial = allowOfficial && manifest.official && reservations.plugins.has(manifest.name);
+  manifest.programs.forEach((program, index) => {
+    const at = `contributes.programs[${index}]`;
+    const owner = reservations.programs.get(program.name);
+    if (owner !== undefined && (owner !== manifest.name || !isOfficial)) {
+      problems.push(`${at}.name: ${program.name} belongs to Ardia's official ${owner} plugin`);
+    }
+    if (program.claim && !(isOfficial && owner === manifest.name)) {
+      problems.push(
+        isOfficial
+          ? `${at}.claim: ${program.name} can only claim a name Ardia's catalog keeps for this plugin`
+          : `${at}.claim is only for Ardia's official plugins`,
+      );
+    }
   });
   return problems;
 }

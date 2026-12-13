@@ -82,7 +82,7 @@ function filesListing(args: Args): JsonObject[] {
     const entry = join(folder, name);
     try {
       const manifest = readManifest(entry);
-      const problems = manifestProblems(args, manifest);
+      const problems = manifestProblems(args, manifest, { allowOfficial: false });
       const id = manifestId(manifest);
       const field = manifest.get("manifest") === 3n ? "id" : "name";
       if (id !== name) problems.push(`${field} is ${text(id ?? null)}, but its folder is ${name}`);
@@ -361,7 +361,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     io.complain(`ardia plugins install: ${errorText(osError(error))}`);
     return 1;
   }
-  const problems = manifestProblems(args, manifest);
+  const problems = manifestProblems(args, manifest, { allowOfficial: false });
   if (problems.length > 0) {
     for (const problem of problems) io.complain(`ardia plugins install: ${problem}`);
     return 1;
@@ -391,7 +391,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     }
     verifyCopy(staged);
     const copied = readManifest(staged);
-    const again = [...manifestProblems(args, copied), ...(manifestId(copied) === name ? [] : [`its name changed to ${text(manifestId(copied) ?? null)} while it was copied`])];
+    const again = [...manifestProblems(args, copied, { allowOfficial: false }), ...(manifestId(copied) === name ? [] : [`its name changed to ${text(manifestId(copied) ?? null)} while it was copied`])];
     if (again.length > 0) throw new ConfigError(again.join("; "));
     if (force && present(target)) await ask(args, "plugins.disable", new Map<string, Value>([["name", name]]));
     replacing = publish(staged, target, join(staging, "previous"), force);
@@ -434,7 +434,7 @@ function cmdCheck(args: Args, io: Io): number {
     let problems: string[];
     try {
       const manifest = readManifest(target);
-      problems = manifestProblems(args, manifest);
+      problems = manifestProblems(args, manifest, { allowOfficial: !installed });
       const folderName = target.slice(target.lastIndexOf("/") + 1);
       const id = manifestId(manifest);
       const field = manifest.get("manifest") === 3n ? "id" : "name";
