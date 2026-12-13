@@ -7,7 +7,7 @@ export type PluginReservations = {
   programs: ReadonlyMap<string, string>;
 };
 
-const DEFAULT_OFFICIAL_PLUGINS: readonly string[] = ["cli"];
+const DEFAULT_OFFICIAL_PLUGINS: readonly string[] = ["cli", "apple-passwords"];
 const DEFAULT_RESERVED_PROGRAMS: ReadonlyArray<readonly [string, string]> = [["ardia", "cli"]];
 
 export function defaultReservations(): PluginReservations {
