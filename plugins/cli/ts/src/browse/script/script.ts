@@ -1175,7 +1175,10 @@ async function serveKeepTabs(run: ScriptRun, request: Request): Promise<Answer> 
   for (const entry of raw) {
     if (entry.trim() === "__current__") {
       if (resolvedCurrent === undefined) resolvedCurrent = await resolveCurrentForKeep(run);
-      if (resolvedCurrent !== null) items.push(resolvedCurrent);
+      if (resolvedCurrent === null) {
+        return { ok: false, error: "keepTabs(page): no active or open tab to keep", code: "tab_gone" };
+      }
+      items.push(resolvedCurrent);
     } else {
       items.push(entry);
     }

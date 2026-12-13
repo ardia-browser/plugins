@@ -1612,5 +1612,20 @@ describe("selective tab retention: closeTabs({ keep }), keepTabs(...), and scrip
     } finally {
       dropRepl(nullCurState);
     }
+
+    const { state: emptyState } = serverTestState();
+    emptyState.current = null;
+    emptyState.hadTab = false;
+    emptyState.targetInfos.clear();
+    emptyState.pages.clear();
+    emptyState.activeTarget = async () => null;
+    emptyState.shownTarget = async () => null;
+    try {
+      await expect(
+        cmdScript(new Ctx(emptyState, {}, process.cwd(), {}, "await keepTabs(page);", "script"), ["--close"]),
+      ).rejects.toThrow("no active or open tab to keep");
+    } finally {
+      dropRepl(emptyState);
+    }
   });
 });
