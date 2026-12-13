@@ -6,9 +6,16 @@ import { fileURLToPath } from "node:url";
 
 const TEST_FILE_RE = /\.(test|spec)\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
 const DEFAULT_FILE_TIMEOUT_MS = 300_000;
+const DEFAULT_POST_SUMMARY_GRACE_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647;
 const KILL_ESCALATION_MS = 2_000;
 const POST_EXIT_DRAIN_MS = 500;
+const DIAGNOSE_TIMEOUT_MS = 1_500;
+const MAX_DIAGNOSTIC_ITEMS = 32;
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+const SUMMARY_TAIL_CHARS = 512;
+const SUMMARY_LINE_RE = /^Ran \d+ tests? across \d+ files?\. \[[^\]]+\]\r?$/m;
+const LSOF_BIN = ["/usr/sbin/lsof", "/usr/bin/lsof"].find((candidate) => fs.existsSync(candidate));
 const BUN_TEST_VALUE_FLAGS = new Set([
   "-t",
   "--test-name-pattern",
@@ -39,6 +46,7 @@ export type RunnerOptions = {
   excludes: string[];
   jobs: number;
   fileTimeoutMs: number;
+  postSummaryGraceMs: number;
   passWithNoTests: boolean;
   bunArgs: string[];
   cwd: string;
@@ -49,8 +57,10 @@ export type FileResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   timedOut: boolean;
+  hungAfterReport: boolean;
   spawnError: string | null;
   drainedAfterExit: boolean;
+  diagnostics: string | null;
   elapsedMs: number;
   pid: number | undefined;
   output: string;
@@ -62,16 +72,17 @@ export type SuiteResult = {
   abortedSignal: NodeJS.Signals | null;
 };
 
-function parsePositiveInt(raw: string | undefined, label: string): number | undefined {
+function parsePositiveInt(raw: string | undefined, label: string, max?: number): number | undefined {
   if (raw === undefined || raw === "") return undefined;
   if (!/^\d+$/.test(raw)) throw new Error(`invalid ${label}: ${raw}`);
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 1) throw new Error(`invalid ${label}: ${raw}`);
+  if (max !== undefined && value > max) throw new Error(`invalid ${label}: ${raw} exceeds maximum ${max}`);
   return value;
 }
 
-function requirePositiveInt(raw: string, label: string): number {
-  const value = parsePositiveInt(raw, label);
+function requirePositiveInt(raw: string, label: string, max?: number): number {
+  const value = parsePositiveInt(raw, label, max);
   if (value === undefined) throw new Error(`invalid ${label}: a positive whole number is required`);
   return value;
 }
@@ -139,7 +150,9 @@ export function parseRunnerArgs(
   const excludes: string[] = [];
   const bunArgs: string[] = [];
   let jobs = parsePositiveInt(env["ARDIA_TEST_JOBS"], "ARDIA_TEST_JOBS") ?? Math.max(1, os.availableParallelism());
-  let fileTimeoutMs = parsePositiveInt(env["ARDIA_TEST_FILE_TIMEOUT_MS"], "ARDIA_TEST_FILE_TIMEOUT_MS") ?? DEFAULT_FILE_TIMEOUT_MS;
+  let fileTimeoutMs = parsePositiveInt(env["ARDIA_TEST_FILE_TIMEOUT_MS"], "ARDIA_TEST_FILE_TIMEOUT_MS", MAX_TIMER_MS) ?? DEFAULT_FILE_TIMEOUT_MS;
+  let postSummaryGraceMs =
+    parsePositiveInt(env["ARDIA_TEST_POST_SUMMARY_GRACE_MS"], "ARDIA_TEST_POST_SUMMARY_GRACE_MS", MAX_TIMER_MS) ?? DEFAULT_POST_SUMMARY_GRACE_MS;
   let passWithNoTests = false;
   let passthroughOnly = false;
 
@@ -195,12 +208,22 @@ export function parseRunnerArgs(
       continue;
     }
     if (arg.startsWith("--file-timeout=")) {
-      fileTimeoutMs = requirePositiveInt(arg.slice("--file-timeout=".length), "--file-timeout");
+      fileTimeoutMs = requirePositiveInt(arg.slice("--file-timeout=".length), "--file-timeout", MAX_TIMER_MS);
       continue;
     }
     if (arg === "--file-timeout") {
       const [val, nextIdx] = takeValue(arg, i);
-      fileTimeoutMs = requirePositiveInt(val, arg);
+      fileTimeoutMs = requirePositiveInt(val, arg, MAX_TIMER_MS);
+      i = nextIdx;
+      continue;
+    }
+    if (arg.startsWith("--post-summary-grace=")) {
+      postSummaryGraceMs = requirePositiveInt(arg.slice("--post-summary-grace=".length), "--post-summary-grace", MAX_TIMER_MS);
+      continue;
+    }
+    if (arg === "--post-summary-grace") {
+      const [val, nextIdx] = takeValue(arg, i);
+      postSummaryGraceMs = requirePositiveInt(val, arg, MAX_TIMER_MS);
       i = nextIdx;
       continue;
     }
@@ -218,7 +241,7 @@ export function parseRunnerArgs(
     explicitPaths.push(arg);
   }
 
-  return { roots, explicitPaths, excludes, jobs, fileTimeoutMs, passWithNoTests, bunArgs, cwd };
+  return { roots, explicitPaths, excludes, jobs, fileTimeoutMs, postSummaryGraceMs, passWithNoTests, bunArgs, cwd };
 }
 
 export function discoverTestFiles(options: Pick<RunnerOptions, "roots" | "explicitPaths" | "excludes" | "cwd">): string[] {
@@ -280,6 +303,111 @@ function signalGroup(pid: number | undefined, sig: NodeJS.Signals, fallbackToPid
   }
 }
 
+function runQuickCommand(command: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise<string>((resolve) => {
+    let settled = false;
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      child.stdout.destroy();
+      child.unref();
+      done();
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (bytes >= 256 * 1024) return;
+      chunks.push(chunk);
+      bytes += chunk.length;
+    });
+    child.once("error", done);
+    child.once("close", done);
+  });
+}
+
+function readLinuxOpenHandles(pid: number): string[] {
+  const fdDir = `/proc/${pid}/fd`;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(fdDir);
+  } catch {
+    return [];
+  }
+  const handles: string[] = [];
+  for (const entry of entries) {
+    if (entry === "0" || entry === "1" || entry === "2") continue;
+    try {
+      const target = fs.readlinkSync(path.join(fdDir, entry));
+      handles.push(`fd${entry} -> ${target}`);
+      if (handles.length >= MAX_DIAGNOSTIC_ITEMS) break;
+    } catch {}
+  }
+  return handles;
+}
+
+export async function diagnoseHungProcess(pid: number | undefined, timeoutMs = DIAGNOSE_TIMEOUT_MS): Promise<string | null> {
+  if (pid === undefined || pid <= 0) return null;
+  const sections: string[] = [];
+
+  const psOut = await runQuickCommand("ps", ["-eo", "pid=,ppid=,pgid=,stat=,command="], timeoutMs);
+  if (psOut.trim().length > 0) {
+    type ProcRow = { pid: number; ppid: number; pgid: number; stat: string; command: string };
+    const rows: ProcRow[] = [];
+    for (const rawLine of psOut.split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(rawLine);
+      if (match === null) continue;
+      rows.push({
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        pgid: Number(match[3]),
+        stat: match[4] as string,
+        command: (match[5] as string).trim(),
+      });
+    }
+    const related = new Set<number>([pid]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const row of rows) {
+        if (!related.has(row.pid) && (row.pgid === pid || related.has(row.ppid))) {
+          related.add(row.pid);
+          grew = true;
+        }
+      }
+    }
+    const matched = rows
+      .filter((row) => related.has(row.pid))
+      .slice(0, MAX_DIAGNOSTIC_ITEMS)
+      .map((row) => `  pid=${row.pid} ppid=${row.ppid} pgid=${row.pgid} stat=${row.stat} cmd=${row.command}`);
+    if (matched.length > 0) sections.push(`processes:\n${matched.join("\n")}`);
+  }
+
+  let handles: string[] = [];
+  if (process.platform === "linux") {
+    handles = readLinuxOpenHandles(pid);
+  } else if (LSOF_BIN !== undefined) {
+    const lsofOut = await runQuickCommand(LSOF_BIN, ["-nP", "-p", String(pid)], timeoutMs);
+    handles = lsofOut
+      .split("\n")
+      .slice(1)
+      .filter((line) => /\b(IPv4|IPv6|unix|PIPE|FIFO|KQUEUE)\b/.test(line))
+      .slice(0, MAX_DIAGNOSTIC_ITEMS)
+      .map((line) => line.trim());
+  }
+  if (handles.length > 0) sections.push(`handles:\n${handles.map((item) => `  ${item}`).join("\n")}`);
+
+  return sections.length > 0 ? sections.join("\n") : null;
+}
+
 export function runTestFile(
   file: string,
   options: {
@@ -287,6 +415,8 @@ export function runTestFile(
     cwd: string;
     bunArgs: string[];
     fileTimeoutMs: number;
+    postSummaryGraceMs?: number;
+    diagnoseTimeoutMs?: number;
     env?: NodeJS.ProcessEnv;
     activePids?: Set<number>;
     postExitDrainMs?: number;
@@ -296,6 +426,8 @@ export function runTestFile(
   const startedAt = performance.now();
   const postExitDrainMs = options.postExitDrainMs ?? POST_EXIT_DRAIN_MS;
   const killEscalationMs = options.killEscalationMs ?? KILL_ESCALATION_MS;
+  const postSummaryGraceMs = options.postSummaryGraceMs ?? DEFAULT_POST_SUMMARY_GRACE_MS;
+  const diagnoseTimeoutMs = options.diagnoseTimeoutMs ?? DIAGNOSE_TIMEOUT_MS;
 
   return new Promise<FileResult>((resolve) => {
     const targetFile = path.isAbsolute(file) || file.startsWith(".") ? file : `./${file}`;
@@ -312,33 +444,24 @@ export function runTestFile(
     const chunks: Buffer[] = [];
     let capturedBytes = 0;
     let truncated = false;
-    const append = (chunk: Buffer) => {
-      if (truncated) return;
-      if (capturedBytes + chunk.length > MAX_CAPTURE_BYTES) {
-        const remaining = Math.max(0, MAX_CAPTURE_BYTES - capturedBytes);
-        if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
-        chunks.push(Buffer.from("\n[output truncated at 16 MiB]\n", "utf8"));
-        capturedBytes = MAX_CAPTURE_BYTES;
-        truncated = true;
-        return;
-      }
-      chunks.push(chunk);
-      capturedBytes += chunk.length;
-    };
-
-    child.stdout.on("data", append);
-    child.stderr.on("data", append);
-
+    let stdoutTail = "";
+    let stderrTail = "";
     let settled = false;
+    let terminating = false;
+    let exited = false;
     let timedOut = false;
+    let hungAfterReport = false;
     let drainedAfterExit = false;
+    let diagnostics: string | null = null;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
+    let postSummaryTimer: ReturnType<typeof setTimeout> | null = null;
     let escalationTimer: ReturnType<typeof setTimeout> | null = null;
     let drainTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanupTimers = () => {
       clearTimeout(timeoutTimer);
+      if (postSummaryTimer !== null) clearTimeout(postSummaryTimer);
       if (escalationTimer !== null) clearTimeout(escalationTimer);
       if (drainTimer !== null) clearTimeout(drainTimer);
     };
@@ -353,42 +476,91 @@ export function runTestFile(
         code: exitCode,
         signal: exitSignal,
         timedOut,
+        hungAfterReport,
         spawnError,
         drainedAfterExit,
+        diagnostics,
         elapsedMs: Math.round(performance.now() - startedAt),
         pid,
         output: Buffer.concat(chunks).toString("utf8"),
       });
     };
 
-    const timeoutTimer = setTimeout(() => {
+    const triggerHang = (afterReport: boolean) => {
+      if (settled || terminating || exited) return;
+      terminating = true;
       timedOut = true;
-      signalGroup(pid, "SIGTERM");
-      escalationTimer = setTimeout(() => {
-        signalGroup(pid, "SIGKILL");
-        child.stdout.destroy();
-        child.stderr.destroy();
-        finish(null);
-      }, killEscalationMs);
-    }, options.fileTimeoutMs);
+      hungAfterReport = afterReport;
+      clearTimeout(timeoutTimer);
+      if (postSummaryTimer !== null) {
+        clearTimeout(postSummaryTimer);
+        postSummaryTimer = null;
+      }
+      void diagnoseHungProcess(pid, diagnoseTimeoutMs)
+        .catch(() => null)
+        .then((diag) => {
+          if (settled || exited) return;
+          diagnostics = diag;
+          signalGroup(pid, "SIGTERM");
+          escalationTimer = setTimeout(() => {
+            signalGroup(pid, "SIGKILL");
+            child.stdout.destroy();
+            child.stderr.destroy();
+            child.unref();
+            finish(null);
+          }, killEscalationMs);
+        });
+    };
+
+    const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
+      if (!terminating && !exited && postSummaryTimer === null) {
+        const text = chunk.toString("utf8");
+        const nextTail = ((stream === "stdout" ? stdoutTail : stderrTail) + text).slice(-SUMMARY_TAIL_CHARS);
+        if (stream === "stdout") stdoutTail = nextTail;
+        else stderrTail = nextTail;
+        if (SUMMARY_LINE_RE.test(nextTail.replace(ANSI_RE, ""))) {
+          postSummaryTimer = setTimeout(() => triggerHang(true), postSummaryGraceMs);
+        }
+      }
+      if (truncated) return;
+      if (capturedBytes + chunk.length > MAX_CAPTURE_BYTES) {
+        const remaining = Math.max(0, MAX_CAPTURE_BYTES - capturedBytes);
+        if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+        chunks.push(Buffer.from("\n[output truncated at 16 MiB]\n", "utf8"));
+        capturedBytes = MAX_CAPTURE_BYTES;
+        truncated = true;
+        return;
+      }
+      chunks.push(chunk);
+      capturedBytes += chunk.length;
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => append("stdout", chunk));
+    child.stderr.on("data", (chunk: Buffer) => append("stderr", chunk));
+
+    const timeoutTimer = setTimeout(() => triggerHang(false), options.fileTimeoutMs);
 
     child.once("error", (error) => {
       signalGroup(pid, "SIGKILL", false);
       child.stdout.destroy();
       child.stderr.destroy();
+      child.unref();
       finish(error.message);
     });
 
     child.once("exit", (code, signal) => {
+      exited = true;
       exitCode = code;
       exitSignal = signal;
       clearTimeout(timeoutTimer);
+      if (postSummaryTimer !== null) clearTimeout(postSummaryTimer);
       if (escalationTimer !== null) clearTimeout(escalationTimer);
       signalGroup(pid, "SIGKILL", false);
       drainTimer = setTimeout(() => {
-        drainedAfterExit = true;
+        if (!timedOut) drainedAfterExit = true;
         child.stdout.destroy();
         child.stderr.destroy();
+        child.unref();
         finish(null);
       }, postExitDrainMs);
     });
@@ -423,6 +595,8 @@ export async function runSuite(
     cwd: string;
     jobs: number;
     fileTimeoutMs: number;
+    postSummaryGraceMs?: number;
+    diagnoseTimeoutMs?: number;
     bunArgs: string[];
     env?: NodeJS.ProcessEnv;
     onFileComplete?: (result: FileResult, completed: number, total: number) => void;
@@ -473,6 +647,8 @@ export async function runSuite(
           bunArgs: options.bunArgs,
           fileTimeoutMs: options.fileTimeoutMs,
           activePids,
+          ...(options.postSummaryGraceMs !== undefined ? { postSummaryGraceMs: options.postSummaryGraceMs } : {}),
+          ...(options.diagnoseTimeoutMs !== undefined ? { diagnoseTimeoutMs: options.diagnoseTimeoutMs } : {}),
           ...(options.env !== undefined ? { env: options.env } : {}),
           ...(options.postExitDrainMs !== undefined ? { postExitDrainMs: options.postExitDrainMs } : {}),
           ...(options.killEscalationMs !== undefined ? { killEscalationMs: options.killEscalationMs } : {}),
@@ -507,7 +683,12 @@ function formatResult(result: FileResult): string {
     lines.push(result.output.endsWith("\n") ? result.output : `${result.output}\n`);
   }
   if (result.timedOut) {
-    lines.push(`FAIL ${result.file}: timed out after ${result.elapsedMs}ms (pid ${result.pid ?? "unknown"}, process group killed)\n`);
+    lines.push(
+      result.hungAfterReport
+        ? `FAIL ${result.file}: hung after reporting tests and did not exit within grace window (${result.elapsedMs}ms total, pid ${result.pid ?? "unknown"}, process group killed)\n`
+        : `FAIL ${result.file}: timed out after ${result.elapsedMs}ms (pid ${result.pid ?? "unknown"}, process group killed)\n`,
+    );
+    if (result.diagnostics !== null) lines.push(`DIAG ${result.file}:\n${result.diagnostics}\n`);
   } else if (result.spawnError !== null) {
     lines.push(`FAIL ${result.file}: spawn error: ${result.spawnError}\n`);
   } else if (result.signal !== null) {
@@ -534,6 +715,7 @@ async function main(): Promise<void> {
     cwd: options.cwd,
     jobs: options.jobs,
     fileTimeoutMs: options.fileTimeoutMs,
+    postSummaryGraceMs: options.postSummaryGraceMs,
     bunArgs: options.bunArgs,
     installSignalHandlers: true,
     onFileComplete: (result) => {
@@ -564,7 +746,9 @@ async function main(): Promise<void> {
   if (failed.length > 0) {
     for (const item of failed) {
       const reason = item.timedOut
-        ? `timed out after ${item.elapsedMs}ms`
+        ? item.hungAfterReport
+          ? `hung after reporting (${item.elapsedMs}ms)`
+          : `timed out after ${item.elapsedMs}ms`
         : item.spawnError !== null
           ? `spawn error: ${item.spawnError}`
           : item.signal !== null

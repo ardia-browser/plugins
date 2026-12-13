@@ -72,19 +72,23 @@ describe("the watchdog is armed the moment a stop begins", () => {
   test("close arms it before it closes any tab", async () => {
     const found = fresh();
     const daemon = inProcess(found, "armfirst");
-    const order: string[] = [];
-    Object.assign(daemon, {
-      watchdog: { arm: () => (order.push("arm"), 0), disarm: () => (order.push("disarm"), 0) },
-      closeTabs: () => {
-        order.push("closeTabs");
-        const until = performance.now() + 50;
-        while (performance.now() < until) {}
-        return Promise.resolve();
-      },
-    });
-    await withSignal(null, () => daemon.execute({ argv: ["close"], options: {} }));
-    expect(order.slice(0, 2)).toEqual(["arm", "closeTabs"]);
-    closeFd(daemon.lockFd);
+    try {
+      const order: string[] = [];
+      Object.assign(daemon, {
+        watchdog: { arm: () => (order.push("arm"), 0), disarm: () => (order.push("disarm"), 0) },
+        closeTabs: () => {
+          order.push("closeTabs");
+          const until = performance.now() + 50;
+          while (performance.now() < until) {}
+          return Promise.resolve();
+        },
+      });
+      await withSignal(null, () => daemon.execute({ argv: ["close"], options: {} }));
+      expect(order.slice(0, 2)).toEqual(["arm", "closeTabs"]);
+    } finally {
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 
   test("a failed arm skips the cleanup, unlinks its own socket and exits with the shutdown code", async () => {
@@ -100,13 +104,20 @@ describe("the watchdog is armed the moment a stop begins", () => {
         return Promise.resolve();
       },
     });
-    void daemon.run();
-    await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
-    daemon.beginStop();
-    expect(await until(() => exits.length > 0, 3000)).toBe(true);
-    expect(exits).toEqual([1]);
-    expect(cleaned).toBe(false);
-    expect(fs.existsSync(socketFile(found.data, daemon.key))).toBe(false);
+    const running = daemon.run();
+    try {
+      await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
+      daemon.beginStop();
+      expect(await until(() => exits.length > 0, 3000)).toBe(true);
+      expect(exits).toEqual([1]);
+      expect(cleaned).toBe(false);
+      expect(fs.existsSync(socketFile(found.data, daemon.key))).toBe(false);
+    } finally {
+      daemon.beginStop();
+      await running;
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 });
 

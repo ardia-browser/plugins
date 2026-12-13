@@ -180,39 +180,57 @@ describe("registration needs the addon", () => {
 describe("the connection's interrupt callback", () => {
   test("stays registered while any request still waits", async () => {
     const where = path.join(folder(), "s.sock");
+    const peers = new Set<net.Socket>();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const server = net.createServer((peer) => {
+      peers.add(peer);
+      peer.on("close", () => peers.delete(peer));
       let seen = "";
       peer.on("data", (chunk) => {
         seen += chunk.toString("utf8");
         for (let end = seen.indexOf("\n"); end >= 0; end = seen.indexOf("\n")) {
           const line = JSON.parse(seen.slice(0, end));
           seen = seen.slice(end + 1);
-          if (line.method === "quick") setTimeout(() => peer.write(`${JSON.stringify({ id: line.id, ok: true })}\n`), 50);
+          if (line.method === "quick") {
+            const timer = setTimeout(() => {
+              timers.delete(timer);
+              if (!peer.destroyed) peer.write(`${JSON.stringify({ id: line.id, ok: true })}\n`);
+            }, 50);
+            timers.add(timer);
+          }
         }
       });
       peer.on("error", () => {});
     });
     await new Promise<void>((resolve) => server.listen(where, resolve));
-    const socket = net.connect(where);
-    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
-    const fd = (socket as unknown as { _handle: { fd: number } })._handle.fd;
-    let interrupted = false;
-    let registered: (() => void) | undefined;
-    const connection = new Connection(socket, fd, () => interrupted, (wake) => {
-      registered = wake;
-    });
-    const slow = connection.request("slow", undefined, 10).catch((error: unknown) => error);
-    await Bun.sleep(20);
-    const quick = await connection.request("quick", undefined, 10);
-    expect((quick as Map<string, Value>).get("ok")).toBe(true);
-    expect(registered).toBeDefined();
-    const started = performance.now();
-    interrupted = true;
-    registered?.();
-    const outcome = (await slow) as Error;
-    expect(outcome.message).toBe("interrupted");
-    expect(performance.now() - started).toBeLessThan(50);
-    connection.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    let connection: Connection | null = null;
+    try {
+      const socket = net.connect(where);
+      await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+      const fd = (socket as unknown as { _handle: { fd: number } })._handle.fd;
+      let interrupted = false;
+      let registered: (() => void) | undefined;
+      connection = new Connection(socket, fd, () => interrupted, (wake) => {
+        registered = wake;
+      });
+      const slow = connection.request("slow", undefined, 10).catch((error: unknown) => error);
+      await Bun.sleep(20);
+      const quick = await connection.request("quick", undefined, 10);
+      expect((quick as Map<string, Value>).get("ok")).toBe(true);
+      expect(registered).toBeDefined();
+      const started = performance.now();
+      interrupted = true;
+      registered?.();
+      const outcome = (await slow) as Error;
+      expect(outcome.message).toBe("interrupted");
+      expect(performance.now() - started).toBeLessThan(50);
+    } finally {
+      connection?.close();
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      for (const peer of peers) peer.destroy();
+      peers.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

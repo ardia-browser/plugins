@@ -23,7 +23,7 @@ const CHROME_PORT = D2_FIRST_PORT + 3;
 const home = process.cwd();
 const made: Scratch[] = [];
 const pids: number[] = [];
-const servers: (net.Server | http.Server)[] = [];
+const servers: (() => void)[] = [];
 const browsers: ChildProcess[] = [];
 
 function fresh(): Scratch {
@@ -32,10 +32,27 @@ function fresh(): Scratch {
   return found;
 }
 
+function raceTimeout<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<F>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+      timer.unref();
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 afterEach(() => {
   process.chdir(home);
   for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, "SIGKILL");
-  for (const server of servers.splice(0)) server.close();
+  for (const close of servers.splice(0)) {
+    try {
+      close();
+    } catch {}
+  }
   for (const child of browsers.splice(0)) {
     try {
       process.kill(-(child.pid as number), "SIGKILL");
@@ -47,30 +64,59 @@ afterAll(() => {
   for (const found of made.splice(0)) found.done();
 });
 
-function listening<T extends net.Server | http.Server>(server: T): Promise<number> {
-  servers.push(server);
+function listening<T extends net.Server | http.Server>(server: T, onClose?: () => void): Promise<number> {
+  const sockets = new Set<net.Socket>();
+  server.on("connection", (socket: net.Socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  servers.push(() => {
+    onClose?.();
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    server.close();
+  });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as net.AddressInfo).port)));
 }
 
 function tricklingVersion(): Promise<number> {
+  const intervals = new Set<ReturnType<typeof setInterval>>();
   const server = net.createServer((socket) => {
     socket.on("error", () => {});
     socket.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{");
-    const drip = setInterval(() => socket.write(" "), 300);
-    socket.on("close", () => clearInterval(drip));
+    const drip = setInterval(() => {
+      if (!socket.destroyed) socket.write(" ");
+    }, 300);
+    intervals.add(drip);
+    socket.on("close", () => {
+      clearInterval(drip);
+      intervals.delete(drip);
+    });
   });
-  return listening(server);
+  return listening(server, () => {
+    for (const drip of intervals) clearInterval(drip);
+    intervals.clear();
+  });
 }
 
 function stalledHandshake(): Promise<number> {
+  const upgraded = new Set<net.Socket>();
   const server = http.createServer();
   let port = 0;
   server.on("request", (_request, response) => {
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stalled` }));
   });
-  server.on("upgrade", (_request, socket) => socket.on("error", () => {}));
-  return listening(server).then((found) => {
+  server.on("upgrade", (_request, socket) => {
+    const rawSocket = socket as net.Socket;
+    upgraded.add(rawSocket);
+    rawSocket.on("close", () => upgraded.delete(rawSocket));
+    rawSocket.on("error", () => {});
+  });
+  return listening(server, () => {
+    for (const socket of upgraded) socket.destroy();
+    upgraded.clear();
+  }).then((found) => {
     port = found;
     return found;
   });
@@ -103,16 +149,23 @@ describe("shutdown", () => {
     const daemon = inProcess(found, "strand", port);
     daemon.state.opened.add("NOT-A-REAL-TARGET");
     const running = daemon.run();
-    await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
-    const sent = raw(socketFile(found.data, daemon.key), `${JSON.stringify({ argv: ["close"], options: {} })}\n`, { timeoutMs: 300 });
-    expect((await sent).text).toBe("");
-    const ended = await Promise.race([running.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 25_000))]);
-    expect(ended).toBe(true);
-    const dir = browseDir(found.data);
     try {
-      expect(lockHeld(`${daemon.key}.lock`, dir)).toBe(false);
+      await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
+      const sent = raw(socketFile(found.data, daemon.key), `${JSON.stringify({ argv: ["close"], options: {} })}\n`, { timeoutMs: 300 });
+      expect((await sent).text).toBe("");
+      const ended = await raceTimeout(running.then(() => true), 25_000, false);
+      expect(ended).toBe(true);
+      const dir = browseDir(found.data);
+      try {
+        expect(lockHeld(`${daemon.key}.lock`, dir)).toBe(false);
+      } finally {
+        closeFd(dir);
+      }
     } finally {
-      closeFd(dir);
+      daemon.beginStop();
+      await raceTimeout(running, 2_000, -1);
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
     }
   });
 
@@ -141,11 +194,18 @@ describe("shutdown", () => {
       cleanupInner: () => new Promise(() => {}),
     });
     const running = daemon.run();
-    await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
-    daemon.beginStop();
-    expect(await Promise.race([running, new Promise((resolve) => setTimeout(() => resolve("stuck"), 5000))])).toBe(0);
-    expect(calls).toEqual(["arm", "disarm"]);
-    expect(fs.existsSync(socketFile(found.data, daemon.key))).toBe(false);
+    try {
+      await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
+      daemon.beginStop();
+      expect(await raceTimeout(running, 5000, "stuck")).toBe(0);
+      expect(calls).toEqual(["arm", "disarm"]);
+      expect(fs.existsSync(socketFile(found.data, daemon.key))).toBe(false);
+    } finally {
+      daemon.beginStop();
+      await raceTimeout(running, 2_000, -1);
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 
   test("stopping arms the native watchdog once, on the bound socket, for settle plus cleanup, and a hung stop never disarms it", async () => {
@@ -153,20 +213,32 @@ describe("shutdown", () => {
     const daemon = inProcess(found, "watchdog", 9);
     const armed: unknown[][] = [];
     let disarmed = 0;
+    let releaseCleanup: () => void = () => {};
     Object.assign(daemon, {
       settleTimeout: 0.2,
       cleanupTimeout: 0.3,
       watchdog: { arm: (...args: unknown[]) => (armed.push(args), 0), disarm: () => ((disarmed += 1), 0) },
-      cleanup: () => new Promise(() => {}),
+      cleanup: () =>
+        new Promise<void>((resolve) => {
+          releaseCleanup = resolve;
+        }),
     });
-    void daemon.run();
-    await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
-    const bound = fs.lstatSync(socketFile(found.data, daemon.key), { bigint: true });
-    daemon.beginStop();
-    daemon.beginStop();
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(armed).toEqual([[daemon.dirFd, `${daemon.key}.sock`, bound.dev, bound.ino, 500, 1]]);
-    expect(disarmed).toBe(0);
+    const running = daemon.run();
+    try {
+      await until(() => fs.existsSync(socketFile(found.data, daemon.key)), 5000);
+      const bound = fs.lstatSync(socketFile(found.data, daemon.key), { bigint: true });
+      daemon.beginStop();
+      daemon.beginStop();
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(armed).toEqual([[daemon.dirFd, `${daemon.key}.sock`, bound.dev, bound.ino, 500, 1]]);
+      expect(disarmed).toBe(0);
+    } finally {
+      daemon.beginStop();
+      releaseCleanup();
+      await raceTimeout(running, 2_000, -1);
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 });
 
@@ -325,7 +397,10 @@ describe.skipIf(!CHROME)("caller attribution against headless Chrome for Testing
     const controlFile = path.join(found.data, "Chromium", "ArdiaControl.json");
     fs.writeFileSync(controlFile, JSON.stringify({ port: CHROME_PORT, browser: browserPath, token: "t0k3n-t0k3n-t0k3n-t0k3n", pid: process.pid, generation: 1 }), { mode: 0o600 });
     const heard: unknown[] = [];
+    const controlSockets = new Set<net.Socket>();
     const control = net.createServer((socket) => {
+      controlSockets.add(socket);
+      socket.on("close", () => controlSockets.delete(socket));
       let buffer = "";
       socket.on("data", (chunk) => {
         buffer += chunk.toString("utf8");
@@ -344,7 +419,11 @@ describe.skipIf(!CHROME)("caller attribution against headless Chrome for Testing
       });
       socket.on("error", () => {});
     });
-    servers.push(control);
+    servers.push(() => {
+      for (const socket of controlSockets) socket.destroy();
+      controlSockets.clear();
+      control.close();
+    });
     const previousUmask = process.umask(0o177);
     await new Promise<void>((resolve) => control.listen(path.join(found.data, "ArdiaControl.sock"), () => resolve()));
     process.umask(previousUmask);

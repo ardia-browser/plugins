@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,7 +69,7 @@ describe("test-runner argument and glob handling", () => {
 
   test("parseRunnerArgs parses flags, env overrides, and forwards bun test args", () => {
     const parsed = parseRunnerArgs(
-      ["--root=./tests", "--exclude=tests/parity/**", "--jobs=4", "--file-timeout=12000", "-t", "smoke", "--", "--bail"],
+      ["--root=./tests", "--exclude=tests/parity/**", "--jobs=4", "--file-timeout=12000", "--post-summary-grace=2500", "-t", "smoke", "--", "--bail"],
       {},
       TS_DIR,
     );
@@ -76,17 +77,25 @@ describe("test-runner argument and glob handling", () => {
     expect(parsed.excludes).toEqual(["tests/parity/**"]);
     expect(parsed.jobs).toBe(4);
     expect(parsed.fileTimeoutMs).toBe(12_000);
+    expect(parsed.postSummaryGraceMs).toBe(2_500);
     expect(parsed.bunArgs).toEqual(["-t", "smoke", "--bail"]);
 
-    const fromEnv = parseRunnerArgs(["--root", "./tests"], { ARDIA_TEST_JOBS: "3", ARDIA_TEST_FILE_TIMEOUT_MS: "45000" }, TS_DIR);
+    const fromEnv = parseRunnerArgs(
+      ["--root", "./tests"],
+      { ARDIA_TEST_JOBS: "3", ARDIA_TEST_FILE_TIMEOUT_MS: "45000", ARDIA_TEST_POST_SUMMARY_GRACE_MS: "3500" },
+      TS_DIR,
+    );
     expect(fromEnv.jobs).toBe(3);
     expect(fromEnv.fileTimeoutMs).toBe(45_000);
+    expect(fromEnv.postSummaryGraceMs).toBe(3_500);
 
     expect(() => parseRunnerArgs(["--jobs=0"], {}, TS_DIR)).toThrow("invalid --jobs");
     expect(() => parseRunnerArgs(["--jobs="], {}, TS_DIR)).toThrow("invalid --jobs");
     expect(() => parseRunnerArgs(["--jobs", ""], {}, TS_DIR)).toThrow("invalid --jobs");
     expect(() => parseRunnerArgs(["--file-timeout="], {}, TS_DIR)).toThrow("invalid --file-timeout");
-    expect(parseRunnerArgs([], { ARDIA_TEST_JOBS: "", ARDIA_TEST_FILE_TIMEOUT_MS: "" }, TS_DIR).jobs).toBeGreaterThan(0);
+    expect(() => parseRunnerArgs(["--file-timeout=2147483648"], {}, TS_DIR)).toThrow("exceeds maximum");
+    expect(() => parseRunnerArgs(["--post-summary-grace=2147483648"], {}, TS_DIR)).toThrow("exceeds maximum");
+    expect(parseRunnerArgs([], { ARDIA_TEST_JOBS: "", ARDIA_TEST_FILE_TIMEOUT_MS: "", ARDIA_TEST_POST_SUMMARY_GRACE_MS: "" }, TS_DIR).jobs).toBeGreaterThan(0);
     expect(() => parseRunnerArgs(["--file-timeout=abc"], {}, TS_DIR)).toThrow("invalid --file-timeout");
   });
 
@@ -231,13 +240,92 @@ describe("test-runner process isolation, timeout, and pipe hygiene", () => {
     });
     const res = suite.results[0]!;
     expect(res.timedOut).toBe(true);
+    expect(res.hungAfterReport).toBe(false);
     expect(fileFailed(res)).toBe(true);
     expect(res.elapsedMs).toBeLessThan(10_000);
+    expect(res.diagnostics).not.toBeNull();
+    expect(res.diagnostics).toContain("processes:");
+    expect(res.diagnostics).toContain("sleep");
     expect(fs.existsSync(pidFile)).toBe(true);
     const childPid = Number(fs.readFileSync(pidFile, "utf8").trim());
     expect(childPid).toBeGreaterThan(0);
     expect(await until(() => !alive(childPid), 3_000)).toBe(true);
   }, 30_000);
+
+  test("kills a worker that hangs after reporting its test summary and diagnoses open handles and children", async () => {
+    const dir = makeScratch("ardia-tr-post-summary-");
+    const pidFile = path.join(dir, "child.pid");
+    cleanups.push(() => {
+      try {
+        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+    const fakeScript = path.join(dir, "fake-worker.js");
+    fs.writeFileSync(
+      fakeScript,
+      [
+        'const { spawn } = require("node:child_process");',
+        'const fs = require("node:fs");',
+        'const net = require("node:net");',
+        'const server = net.createServer();',
+        'server.listen(0, "127.0.0.1", () => {',
+        '  const child = spawn("/bin/sleep", ["60"], { stdio: "ignore" });',
+        `  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+        '  process.stderr.write("(pass) simulated test [1.00ms]\\n\\n 1 pass\\n 0 fail\\nRan 1 test across 1 file. [10.00ms]\\n");',
+        '});',
+        'setInterval(() => {}, 1000);',
+        "",
+      ].join("\n"),
+    );
+    const fakeBun = path.join(dir, "fake-bun");
+    fs.writeFileSync(fakeBun, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "post-hang.test.ts"), "export {};\n");
+
+    const suite = await runSuite(["post-hang.test.ts"], {
+      bunPath: fakeBun,
+      cwd: dir,
+      jobs: 1,
+      fileTimeoutMs: 30_000,
+      postSummaryGraceMs: 400,
+      killEscalationMs: 300,
+      bunArgs: [],
+    });
+    const res = suite.results[0]!;
+    expect(res.timedOut).toBe(true);
+    expect(res.hungAfterReport).toBe(true);
+    expect(fileFailed(res)).toBe(true);
+    expect(res.elapsedMs).toBeLessThan(10_000);
+    expect(res.diagnostics).not.toBeNull();
+    expect(res.diagnostics).toContain("processes:");
+    expect(res.diagnostics).toContain("sleep");
+    expect(res.diagnostics).toContain("handles:");
+    expect(fs.existsSync(pidFile)).toBe(true);
+    const childPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+    expect(await until(() => !alive(childPid), 3_000)).toBe(true);
+  }, 30_000);
+
+  test("destroying tracked server sockets lets server.close settle immediately even with an active peer", async () => {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const client = net.connect(port, "127.0.0.1");
+    client.on("error", () => {});
+    cleanups.push(() => client.destroy());
+    await new Promise<void>((resolve) => client.once("connect", resolve));
+    expect(await until(() => sockets.size === 1, 2_000)).toBe(true);
+    const started = performance.now();
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 
   test("does not hang after a worker exits when a detached grandchild holds stdout open", async () => {
     const dir = makeScratch("ardia-tr-pipe-");

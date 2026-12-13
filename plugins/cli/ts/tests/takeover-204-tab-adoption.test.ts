@@ -66,10 +66,17 @@ async function sessionDaemon(dir: string, session: string, browser: FakeBrowser)
   state.browser = browser as unknown as State["browser"];
   state.instance = INSTANCE;
   const sockPath = path.join(dir, "Browse", `${key}.sock`);
-  const server = net.createServer((socket) => void daemon.handle(socket));
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    void daemon.handle(socket);
+  });
   await new Promise<void>((resolve) => server.listen(sockPath, resolve));
   fs.chmodSync(sockPath, 0o600);
   cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     daemon.releaseLock();
     closeFd(daemon.dirFd);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./libc-loaded.ts";
@@ -25,7 +25,11 @@ function dataMap(sourceFile: string): string {
 async function startControlSocket(onRequest: (method: string, params: Record<string, unknown>) => unknown): Promise<{ dir: string; close: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), "ardia-215-"));
   const socketPath = join(dir, SOCKET_FILE);
+  const sockets = new Set<Socket>();
   const server = createServer((conn) => {
+    sockets.add(conn);
+    conn.on("close", () => sockets.delete(conn));
+    conn.on("error", () => {});
     let buf = "";
     conn.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -47,6 +51,8 @@ async function startControlSocket(onRequest: (method: string, params: Record<str
   return {
     dir,
     close: async () => {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(dir, { recursive: true, force: true });
     },

@@ -26,7 +26,7 @@ const CHROME_PORT = D2_FIRST_PORT + 4;
 const home = process.cwd();
 const made: Scratch[] = [];
 const pids: number[] = [];
-const servers: (net.Server | http.Server)[] = [];
+const servers: (() => void)[] = [];
 const children: ChildProcess[] = [];
 
 function fresh(): Scratch {
@@ -35,10 +35,27 @@ function fresh(): Scratch {
   return found;
 }
 
+function raceTimeout<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<F>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+      timer.unref();
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 afterEach(() => {
   process.chdir(home);
   for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, "SIGKILL");
-  for (const server of servers.splice(0)) server.close();
+  for (const close of servers.splice(0)) {
+    try {
+      close();
+    } catch {}
+  }
   for (const child of children.splice(0)) {
     try {
       process.kill(-(child.pid as number), "SIGKILL");
@@ -157,11 +174,11 @@ setTimeout(() => {}, 5000);`;
     try {
       expect(await until(() => fs.existsSync(socketFile(found.data, key)), 10_000)).toBe(true);
       await Promise.all(Array.from({ length: 20 }, () => fetchLine(socketFile(found.data, key))));
-      const answered = await Promise.race([ask(found.data, key, ["session"]), new Promise((resolve) => setTimeout(() => resolve("stuck"), 5000))]);
+      const answered = await raceTimeout(ask(found.data, key, ["session"]), 5000, "stuck");
       expect(answered).not.toBe("stuck");
       const sent = performance.now();
       process.kill(child.pid as number, "SIGTERM");
-      const ended = await Promise.race([exitOf(child), new Promise((resolve) => setTimeout(() => resolve("stuck"), 20_000))]);
+      const ended = await raceTimeout(exitOf(child), 20_000, "stuck");
       expect(ended).not.toBe("stuck");
       expect(performance.now() - sent).toBeLessThan(16_000);
     } finally {
@@ -294,15 +311,20 @@ describe("callers", () => {
   test("a queued command's caller isn't taken until it holds the lock", async () => {
     const found = fresh();
     const daemon = inProcess(found, "callers");
-    await daemon.lock.acquire();
-    daemon.state.caller = { name: "running-agent", app: null };
-    const queued = withSignal(null, () => daemon.execute({ argv: ["session"], options: {}, caller: { name: "queued-agent" } }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(daemon.state.caller?.name).toBe("running-agent");
-    daemon.lock.release();
-    await queued;
-    expect(daemon.state.caller?.name).toBe("queued-agent");
-    closeFd(daemon.lockFd);
+    try {
+      await daemon.lock.acquire();
+      daemon.state.caller = { name: "running-agent", app: null };
+      const queued = withSignal(null, () => daemon.execute({ argv: ["session"], options: {}, caller: { name: "queued-agent" } }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(daemon.state.caller?.name).toBe("running-agent");
+      daemon.lock.release();
+      await queued;
+      expect(daemon.state.caller?.name).toBe("queued-agent");
+    } finally {
+      if (daemon.lock.locked) daemon.lock.release();
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 });
 
@@ -343,20 +365,25 @@ describe("close", () => {
   test("close gives up on the queue after its wait and answers busy", async () => {
     const found = fresh();
     const daemon = inProcess(found, "closewait");
-    Object.assign(daemon, { closeWait: 0.3 });
-    await daemon.lock.acquire();
-    daemon.running = { name: "script", since: performance.now() / 1000 };
-    const answer = await Promise.race([
-      withSignal(null, () => daemon.execute({ argv: ["close"], options: {} })),
-      new Promise((resolve) => setTimeout(() => resolve("stuck"), 5000)),
-    ]);
-    expect(answer).not.toBe("stuck");
-    const [code, , err] = answer as [number, string, string];
-    expect(code).toBe(1);
-    expect(err).toStartWith("✗ This session is still running `script`");
-    expect(daemon.stopping).toBe(false);
-    daemon.lock.release();
-    closeFd(daemon.lockFd);
+    try {
+      Object.assign(daemon, { closeWait: 0.3 });
+      await daemon.lock.acquire();
+      daemon.running = { name: "script", since: performance.now() / 1000 };
+      const answer = await raceTimeout(
+        withSignal(null, () => daemon.execute({ argv: ["close"], options: {} })),
+        5000,
+        "stuck",
+      );
+      expect(answer).not.toBe("stuck");
+      const [code, , err] = answer as [number, string, string];
+      expect(code).toBe(1);
+      expect(err).toStartWith("✗ This session is still running `script`");
+      expect(daemon.stopping).toBe(false);
+    } finally {
+      if (daemon.lock.locked) daemon.lock.release();
+      daemon.releaseLock();
+      closeFd(daemon.dirFd);
+    }
   });
 });
 
@@ -396,13 +423,28 @@ describe.skipIf(!CHROME)("lock contention against headless Chrome for Testing", 
         .catch(() => null);
       if (version === null) await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    const slowSockets = new Set<net.Socket>();
+    const slowTimers = new Set<ReturnType<typeof setTimeout>>();
     const slow = http.createServer((_request, response) => {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        slowTimers.delete(timer);
+        if (response.destroyed) return;
         response.setHeader("Content-Type", "application/json");
         response.end(JSON.stringify(version));
       }, 2750);
+      slowTimers.add(timer);
     });
-    servers.push(slow);
+    slow.on("connection", (socket) => {
+      slowSockets.add(socket);
+      socket.on("close", () => slowSockets.delete(socket));
+    });
+    servers.push(() => {
+      for (const timer of slowTimers) clearTimeout(timer);
+      slowTimers.clear();
+      for (const socket of slowSockets) socket.destroy();
+      slowSockets.clear();
+      slow.close();
+    });
     const port = await new Promise<number>((resolve) => slow.listen(0, "127.0.0.1", () => resolve((slow.address() as net.AddressInfo).port)));
     const { key, pid } = await start(found.data, "contended", undefined, {}, port);
     pids.push(pid);

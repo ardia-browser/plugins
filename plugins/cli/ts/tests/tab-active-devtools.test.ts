@@ -11,7 +11,11 @@ async function startWindowsSocket(windows: unknown[]): Promise<{ dir: string; ca
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-213-"));
   const socketPath = path.join(dir, SOCKET_FILE);
   const calls: string[] = [];
+  const sockets = new Set<net.Socket>();
   const server = net.createServer((conn) => {
+    sockets.add(conn);
+    conn.on("close", () => sockets.delete(conn));
+    conn.on("error", () => {});
     let buf = "";
     conn.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -34,6 +38,8 @@ async function startWindowsSocket(windows: unknown[]): Promise<{ dir: string; ca
     dir,
     calls,
     close: async () => {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     },

@@ -26,21 +26,30 @@ const STALE_SOCKET = [
 function ready(child: ChildProcess, word: string, timeoutMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let seen = "";
+    const onData = (chunk: Buffer) => {
+      seen += chunk.toString();
+      if (seen.includes(word)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(new Error(`the peer exited (${code}) before saying ${word}`));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off("data", onData);
+      child.off("exit", onExit);
+    };
     const timer = setTimeout(() => {
+      cleanup();
       child.kill("SIGKILL");
       reject(new Error(`the peer never said ${word}`));
     }, timeoutMs);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      seen += chunk.toString();
-      if (seen.includes(word)) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`the peer exited (${code}) before saying ${word}`));
-    });
+    timer.unref();
+    child.stdout?.on("data", onData);
+    child.once("exit", onExit);
   });
 }
 
@@ -48,11 +57,17 @@ export async function lockHolder(file: string): Promise<{ release(): void; exite
   const child = spawn(PERL, ["-e", HOLD_LOCK, file], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const release = () => {
+    process.off("exit", release);
     child.stdin?.end();
     child.kill();
   };
   process.once("exit", release);
-  await ready(child, "held", 10_000);
+  try {
+    await ready(child, "held", 10_000);
+  } catch (error) {
+    release();
+    throw error;
+  }
   return { release, exited };
 }
 
@@ -76,8 +91,16 @@ export async function stallingNestedReplyServer(where: string, delayMs: number, 
   const script = path.join(path.dirname(where), "stalling-server.js");
   fs.writeFileSync(script, STALLING_SERVER);
   const child = spawn(process.execPath, [script, where, String(delayMs), String(depth)], { stdio: ["ignore", "pipe", "inherit"] });
-  const stop = () => child.kill("SIGKILL");
+  const stop = () => {
+    process.off("exit", stop);
+    child.kill("SIGKILL");
+  };
   process.once("exit", stop);
-  await ready(child, "ready", 10_000);
+  try {
+    await ready(child, "ready", 10_000);
+  } catch (error) {
+    stop();
+    throw error;
+  }
   return { stop };
 }

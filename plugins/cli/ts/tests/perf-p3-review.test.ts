@@ -567,7 +567,11 @@ describe("PR P3 review hardening regressions", () => {
     const seed = Buffer.from(`\0${wsKey(wsUrl)}\0p3r-redact-s\0build:${build}`, "utf8");
     const key = crypto.createHash("sha256").update(seed).digest("hex").slice(0, 24);
     const sockPath = path.join(browseDir, `${key}.sock`);
+    const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
       let sbuf = "";
       socket.on("data", (chunk) => {
         sbuf += chunk.toString("utf8");
@@ -600,6 +604,8 @@ describe("PR P3 review hardening regressions", () => {
       expect(reply["ok"]).toBe(true);
       expect(reply["out"]).toBe("leaked ***\n");
     } finally {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });

@@ -23,6 +23,19 @@ const INSTALL_ID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 
 type Ran = { status: number | null; signal: NodeJS.Signals | null; stdout: Buffer; stderr: Buffer };
 
+function killDetached(child: ChildProcess): void {
+  const pid = child.pid;
+  if (pid !== undefined && pid > 0) {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {}
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {}
+}
+
 function finished(child: ChildProcess, timeoutMs: number): Promise<Ran> {
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -30,9 +43,10 @@ function finished(child: ChildProcess, timeoutMs: number): Promise<Ran> {
   child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      killDetached(child);
       reject(new Error(`ardia didn't finish in ${timeoutMs} ms`));
     }, timeoutMs);
+    timer.unref();
     child.once("close", (status, signal) => {
       clearTimeout(timer);
       resolve({ status, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
@@ -81,9 +95,23 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 function tcpServer(onConnection: (socket: net.Socket) => void): Promise<{ port: number; close(): void }> {
-  const server = net.createServer(onConnection);
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    onConnection(socket);
+  });
   return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () => resolve({ port: (server.address() as net.AddressInfo).port, close: () => server.close() })),
+    server.listen(0, "127.0.0.1", () =>
+      resolve({
+        port: (server.address() as net.AddressInfo).port,
+        close: () => {
+          for (const socket of sockets) socket.destroy();
+          sockets.clear();
+          server.close();
+        },
+      }),
+    ),
   );
 }
 
@@ -91,6 +119,7 @@ class RelativeDaemon {
   readonly requests: Record<string, unknown>[] = [];
   private lock: number | null;
   private readonly server: net.Server;
+  private readonly sockets = new Set<net.Socket>();
 
   private constructor(lock: number, server: net.Server) {
     this.lock = lock;
@@ -100,9 +129,14 @@ class RelativeDaemon {
   static async start(browse: string, key: string, reply: Record<string, unknown>, requestWaitMs?: number): Promise<RelativeDaemon> {
     fs.mkdirSync(browse, { recursive: true, mode: 0o700 });
     const lock = fs.openSync(path.join(browse, `${key}.lock`), fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
-    if (!flock(lock, true, false)) throw new Error("the fake daemon's lock is held");
+    if (!flock(lock, true, false)) {
+      fs.closeSync(lock);
+      throw new Error("the fake daemon's lock is held");
+    }
     const daemon = new RelativeDaemon(lock, net.createServer());
     daemon.server.on("connection", (socket) => {
+      daemon.sockets.add(socket);
+      socket.on("close", () => daemon.sockets.delete(socket));
       if (requestWaitMs !== undefined) socket.setTimeout(requestWaitMs, () => socket.destroy());
       let buffered = "";
       socket.on("data", (chunk: Buffer) => {
@@ -118,6 +152,9 @@ class RelativeDaemon {
     process.chdir(browse);
     try {
       await new Promise<void>((resolve) => daemon.server.listen(`${key}.sock`, () => resolve()));
+    } catch (error) {
+      daemon.close();
+      throw error;
     } finally {
       process.chdir(here);
     }
@@ -126,9 +163,15 @@ class RelativeDaemon {
   }
 
   close(): void {
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
     if (this.lock === null) return;
-    this.server.close();
-    fs.closeSync(this.lock);
+    try {
+      this.server.close();
+    } catch {}
+    try {
+      fs.closeSync(this.lock);
+    } catch {}
     this.lock = null;
   }
 }
@@ -163,7 +206,11 @@ describe.skipIf(!BUILT)("ardia browse for a plugin", () => {
   });
 
   afterEach(() => {
-    for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+    for (const cleanup of cleanups.splice(0).reverse()) {
+      try {
+        cleanup();
+      } catch {}
+    }
     for (const pid of daemonPids()) {
       try {
         process.kill(pid, "SIGKILL");
@@ -210,7 +257,11 @@ describe.skipIf(!BUILT)("ardia browse for a plugin", () => {
   }
 
   function start(argv: string[], env: Record<string, string>, stdio: StdioOptions = ["ignore", "pipe", "pipe"], program = path.join(root, "bin", "ardia")): ChildProcess {
-    return spawn(program, argv, { env, cwd: path.join(box, "tmp"), stdio, detached: true });
+    const child = spawn(program, argv, { env, cwd: path.join(box, "tmp"), stdio, detached: true });
+    cleanups.push(() => {
+      if (child.exitCode === null && child.signalCode === null) killDetached(child);
+    });
+    return child;
   }
 
   function credentialPipe(text: string | null): { reader: number; writer: number | null } {
@@ -442,10 +493,16 @@ describe.skipIf(!BUILT)("ardia browse for a plugin", () => {
       const child = start(["browse", "eval", "--stdin"], plainEnv(), [read, "pipe", "pipe"]);
       fs.closeSync(read);
       const ran = finished(child, 60_000);
+      let closed = false;
+      const closeWrite = () => {
+        if (closed) return;
+        closed = true;
+        fs.close(write, () => {});
+      };
+      cleanups.push(closeWrite);
       fs.write(write, Buffer.alloc(size, 0x31), () => {
-        if (closeAfter) fs.close(write, () => {});
+        if (closeAfter) closeWrite();
       });
-      if (!closeAfter) cleanups.push(() => fs.close(write, () => {}));
       const done = await ran;
       return { done, requests: daemon.requests };
     }

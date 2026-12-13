@@ -98,7 +98,10 @@ function expectCliError(fn: () => unknown, pattern: RegExp, errorCode: string, e
 
 async function withMockControl(dataDir: string, answerFor: (method: string) => unknown, run: () => Promise<void> | void): Promise<void> {
   const sockPath = path.join(dataDir, "ArdiaControl.sock");
+  const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
     let buffer = "";
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
@@ -116,6 +119,8 @@ async function withMockControl(dataDir: string, answerFor: (method: string) => u
   try {
     await run();
   } finally {
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }

@@ -242,11 +242,18 @@ describe("an idle persistent connection does not keep the daemon alive", () => {
     (daemon as unknown as { encodeRequest: (req: Record<string, unknown>, stop: AbortController, reqId: number | null) => Promise<Buffer> }).encodeRequest = async (_req, _stop, reqId) =>
       Buffer.from(`${JSON.stringify({ exit: 0, out: "ok\n", err: "", req_id: reqId })}\n`, "utf8");
     const sockPath = path.join(browse, "idle.sock");
-    const server = net.createServer((socket) => void daemon.handle(socket));
+    const serverSockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      serverSockets.add(socket);
+      socket.on("close", () => serverSockets.delete(socket));
+      void daemon.handle(socket);
+    });
     await new Promise<void>((resolve) => server.listen(sockPath, resolve));
     const client = net.connect(sockPath);
     cleanups.push(async () => {
       client.destroy();
+      for (const socket of serverSockets) socket.destroy();
+      serverSockets.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     });
     let replied = "";

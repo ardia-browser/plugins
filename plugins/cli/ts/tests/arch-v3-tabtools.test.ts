@@ -29,7 +29,11 @@ async function startControlSocket(handler: SocketHandler): Promise<{ dir: string
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-tt-"));
   const socketPath = path.join(dir, SOCKET_FILE);
   const calls: SocketCall[] = [];
+  const sockets = new Set<net.Socket>();
   const server = net.createServer((conn) => {
+    sockets.add(conn);
+    conn.on("close", () => sockets.delete(conn));
+    conn.on("error", () => {});
     let buf = "";
     conn.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -53,6 +57,8 @@ async function startControlSocket(handler: SocketHandler): Promise<{ dir: string
     socketPath,
     calls,
     close: async () => {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     },
@@ -404,7 +410,11 @@ describe("tabs.input CLI integration", () => {
 
       const socketPath = path.join(dir, SOCKET_FILE);
       let inputCalls = 0;
+      const sockets = new Set<net.Socket>();
       const server = net.createServer((conn) => {
+        sockets.add(conn);
+        conn.on("close", () => sockets.delete(conn));
+        conn.on("error", () => {});
         let buf = "";
         conn.on("data", (chunk) => {
           buf += chunk.toString("utf8");
@@ -430,6 +440,8 @@ describe("tabs.input CLI integration", () => {
         expect(await nativeMouseClick(page, 10, 10, "left", 1)).toBe(false);
         expect(inputCalls).toBe(1);
       } finally {
+        for (const socket of sockets) socket.destroy();
+        sockets.clear();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     } finally {
