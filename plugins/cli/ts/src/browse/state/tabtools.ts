@@ -10,12 +10,15 @@ import type { State } from "./state.ts";
 
 export const TAB_DIAGNOSTICS_METHOD = "tabs.diagnostics";
 export const TAB_INPUT_METHOD = "tabs.input";
+export const TAB_ACT_METHOD = "tabs.act";
 export const TAB_SCREENSHOT_METHOD = "tabs.screenshot";
 export const MAX_DIAGNOSTICS_LIMIT = 500;
 export const MAX_DIAGNOSTICS_PAGES = 10;
 export const MAX_NATIVE_COORDINATE = 100_000;
 export const MAX_NATIVE_WHEEL_DELTA = 10_000;
 export const MAX_NATIVE_TEXT_LENGTH = 4096;
+export const MAX_CLICK_BATCH_POINTS = 256;
+export const MAX_CLICK_BATCH_DELAY_MS = 1000;
 const DIAGNOSTICS_TIMEOUT = 10;
 const INPUT_TIMEOUT = 15;
 const SCREENSHOT_TIMEOUT = 60;
@@ -29,10 +32,16 @@ const EXACT_PRE_DISPATCH_FAILED = new Set([
   "That tab's page isn't loaded or has no size yet.",
   "The tab's page didn't draw a frame within 1 s, so it can't take input yet; try again.",
   "The tab's page stopped drawing after prime, so nothing was sent; try again.",
+  "another tabs.act is already running on this tab",
 ]);
+const CLICK_BATCH_UNSUPPORTED = /unknown action|unsupported action|action must be|\bclickbatch\b/iu;
 const KEY_NAME = /^[A-Z][A-Za-z0-9]{1,31}$/u;
 const CODE_NAME = /^[A-Z][A-Za-z0-9]{1,31}$/u;
 const NATIVE_BUTTONS = new Set(["left", "middle"]);
+const NATIVE_BATCH_BUTTONS = new Set(["left", "middle", "right"]);
+
+export type ClickBatchMode = "click" | "stroke";
+export type NativeClickBatchOptions = { mode: ClickBatchMode; button: string; clickCount: number; delayMs: number };
 
 export type TabCapabilities = { diagnostics: boolean; input: boolean; screenshot: boolean };
 export type TabToolName = keyof TabCapabilities;
@@ -103,6 +112,8 @@ export type PageWatermarks = {
 };
 
 const resolvedCaps = new WeakMap<State, TabCapabilities>();
+const resolvedAct = new WeakMap<State, boolean>();
+const clickBatchUnsupported = new WeakSet<State>();
 const inflightCaps = new WeakMap<State, Promise<TabCapabilities | null>>();
 const disabled = new WeakMap<State, Set<TabToolName>>();
 const watermarks = new WeakMap<Page, PageWatermarks>();
@@ -134,6 +145,11 @@ function unsupported(error: unknown): boolean {
   return error instanceof ControlRefused && error.code === "failed" && error.message.trim() === ENGINE_MISSING;
 }
 
+function clickBatchActionUnsupported(error: unknown): boolean {
+  if (unsupported(error)) return true;
+  return error instanceof ControlRefused && error.code === "bad_request" && CLICK_BATCH_UNSUPPORTED.test(error.message);
+}
+
 function preDispatchRefusal(error: ControlRefused): boolean {
   if (error instanceof NotConnected || error instanceof MethodUnknown) return true;
   if (error.code === "unsafe" || error.code === "refused" || error.code === "bad_request") return true;
@@ -162,11 +178,13 @@ export async function tabCapabilities(state: State): Promise<TabCapabilities> {
             screenshot: names.has(TAB_SCREENSHOT_METHOD),
           };
           resolvedCaps.set(state, caps);
+          resolvedAct.set(state, names.has(TAB_ACT_METHOD));
           return caps;
         } catch (error) {
           if (error instanceof MethodUnknown) {
             const none = { diagnostics: false, input: false, screenshot: false };
             resolvedCaps.set(state, none);
+            resolvedAct.set(state, false);
             return none;
           }
           if (error instanceof ControlRefused) return null;
@@ -204,6 +222,13 @@ export async function canUseNativeInput(page: Page): Promise<boolean> {
   if (page.crashed) return false;
   const caps = await tabCapabilities(page.state);
   if (!caps.input) return false;
+  return (await appTabOf(page.state, page)) !== null;
+}
+
+export async function canUseNativeClickBatch(page: Page): Promise<boolean> {
+  if (page.crashed || clickBatchUnsupported.has(page.state)) return false;
+  await tabCapabilities(page.state);
+  if (resolvedAct.get(page.state) !== true) return false;
   return (await appTabOf(page.state, page)) !== null;
 }
 
@@ -310,6 +335,86 @@ export async function nativeMouseClick(page: Page, x: number, y: number, button:
   if (await pinchZoomed(page)) return false;
   const action = clickCount === 2 ? "dblclick" : "click";
   return sendTabInput(page, action, { action, x, y, button });
+}
+
+export async function nativeMouseClickBatch(
+  page: Page,
+  points: readonly (readonly [number, number])[],
+  options: NativeClickBatchOptions,
+): Promise<boolean> {
+  if (page.crashed || page.frameSessions.size > 0 || clickBatchUnsupported.has(page.state)) return false;
+  if (points.length === 0 || points.length > MAX_CLICK_BATCH_POINTS) return false;
+  if (options.mode === "stroke" && (points.length < 2 || options.clickCount !== 1)) return false;
+  if (!NATIVE_BATCH_BUTTONS.has(options.button)) return false;
+  if (!Number.isInteger(options.clickCount) || options.clickCount < 1 || options.clickCount > 3) return false;
+  if (!Number.isInteger(options.delayMs) || options.delayMs < 0 || options.delayMs > MAX_CLICK_BATCH_DELAY_MS) return false;
+  if (options.delayMs * (points.length - 1) > 30000) return false;
+  for (const [x, y] of points) {
+    if (!validCoordinate(x) || !validCoordinate(y)) return false;
+  }
+  if (!(await canUseNativeClickBatch(page))) return false;
+  if (await pinchZoomed(page)) return false;
+  const tab = await appTabOf(page.state, page);
+  if (tab === null) return false;
+  const delayMs = Math.trunc(options.delayMs);
+  const label = options.mode === "stroke" ? "mouse stroke" : "mouse click-batch";
+  const timeout = Math.max(INPUT_TIMEOUT, Math.ceil((points.length * delayMs) / 1000) + INPUT_TIMEOUT);
+  try {
+    const reply = record(
+      await appCall(
+        page.state,
+        TAB_ACT_METHOD,
+        {
+          tab,
+          action: "clickBatch",
+          points: points.map(([x, y]) => [x, y]),
+          mode: options.mode,
+          button: options.button,
+          clickCount: options.clickCount,
+          delayMs,
+          settle: false,
+          observePage: false,
+        },
+        timeout,
+      ),
+    );
+    if (reply["ok"] === true || reply["acked"] === true || reply["delivered"] === true || reply["sent"] === true) {
+      flag("tab_input_used", true);
+      return true;
+    }
+    if (reply["inputDelivered"] === false) return false;
+    const details = record(reply["details"]);
+    const reason =
+      typeof details["reason"] === "string" && details["reason"]
+        ? details["reason"]
+        : typeof reply["reason"] === "string" && reply["reason"]
+          ? reply["reason"]
+          : null;
+    const completed =
+      typeof details["completed"] === "number"
+        ? details["completed"]
+        : typeof reply["completed"] === "number"
+          ? reply["completed"]
+          : null;
+    if (reason !== null || completed !== null) {
+      const parts = [reason, completed !== null ? `${completed} of ${points.length} completed` : null].filter(Boolean);
+      throw new OutcomeUnknown(label, `Ardia started the ${label} (${parts.join("; ")})`);
+    }
+    throw new OutcomeUnknown(label, `Ardia sent the ${label}, but the renderer didn't acknowledge it in time`);
+  } catch (error) {
+    if (clickBatchActionUnsupported(error)) {
+      clickBatchUnsupported.add(page.state);
+      return false;
+    }
+    if (error instanceof ControlRefused) {
+      if (error.code === "failed" && error.message.trim() === PAGE_CHANGED) {
+        throw new BrowseError(DOCUMENT_CHANGED, null, "document_changed");
+      }
+      if (preDispatchRefusal(error) || (error.code === "failed" && /another tabs\.act is already running/iu.test(error.message))) return false;
+      throw new OutcomeUnknown(label, error.message);
+    }
+    throw error;
+  }
 }
 
 export async function nativeMouseMove(page: Page, x: number, y: number): Promise<boolean> {

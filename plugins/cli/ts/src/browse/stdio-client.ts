@@ -419,6 +419,7 @@ function resolveStdioScriptStdin(args: string[], reqCwd: string): string {
       "-e": "value",
       "-c": "value",
       "--close": "bool",
+      "--keep": "multi",
       "--ephemeral": "bool",
       "--cleanup": "bool",
       "--help": "bool",

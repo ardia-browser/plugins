@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
 import "../src/browse/commands/all.ts";
 import { cleanMetrics } from "../src/browse/answer.ts";
-import { click, hover, mouseClickAt, PREPARE_ACTION, PREPARE_POSITIONED_ACTION } from "../src/browse/act/pointer.ts";
+import { click, hover, mouseClickAt, mouseClickBatch, mouseStroke, PREPARE_ACTION, PREPARE_POSITIONED_ACTION } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { dispatch } from "../src/browse/commands/index.ts";
 import { Usage } from "../src/browse/daemon-errors.ts";
-import { installInput } from "../src/browse/input/input.ts";
+import { inputOf, installInput } from "../src/browse/input/input.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { begin as beginFlowStep } from "../src/browse/flows/flowlog.ts";
 import { dropRepl } from "../src/browse/script/host.ts";
@@ -425,6 +425,89 @@ describe("element-relative --position and mouse click", () => {
       const wheel = cdpCalls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseWheel");
       expect(wheel?.params["deltaX"]).toBe(15);
       expect(wheel?.params["deltaY"]).toBe(240);
+    } finally {
+      dropRepl(state);
+    }
+  });
+
+  test("mouse click-batch and stroke dispatch batched CDP sequences, validate args, and work via page.mouse.*", async () => {
+    const { state, page, cdpCalls } = makeMockPage([43, 298, 803, 738]);
+    const mouseCtx = () => new Ctx(state, { settle_only: true }, process.cwd(), {}, null, "mouse");
+
+    cdpCalls.length = 0;
+    const batchRes = await dispatch(mouseCtx(), "mouse", ["click-batch", "[[10,20],[30,40]]", "--button", "right", "--count", "2", "--delay", "0"]);
+    expect(batchRes.data).toMatchObject({ mode: "click", count: 2, points: 2, button: "right" });
+    const batchEvents = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => [c.params["type"], c.params["x"], c.params["y"], c.params["button"] ?? null, c.params["clickCount"] ?? null]);
+    expect(batchEvents).toEqual([
+      ["mouseMoved", 10, 20, null, null],
+      ["mousePressed", 10, 20, "right", 1],
+      ["mouseReleased", 10, 20, "right", 1],
+      ["mousePressed", 10, 20, "right", 2],
+      ["mouseReleased", 10, 20, "right", 2],
+      ["mouseMoved", 30, 40, null, null],
+      ["mousePressed", 30, 40, "right", 1],
+      ["mouseReleased", 30, 40, "right", 1],
+      ["mousePressed", 30, 40, "right", 2],
+      ["mouseReleased", 30, 40, "right", 2],
+    ]);
+
+    cdpCalls.length = 0;
+    const pairsRes = await dispatch(mouseCtx(), "mouse", ["click-batch", "15,25", "45,55"]);
+    expect(pairsRes.data).toMatchObject({ mode: "click", count: 1, points: 2, button: "left" });
+    expect(cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mousePressed").map((c) => [c.params["x"], c.params["y"]])).toEqual([
+      [15, 25],
+      [45, 55],
+    ]);
+
+    cdpCalls.length = 0;
+    const strokeRes = await dispatch(mouseCtx(), "mouse", ["stroke", '[{"x":100,"y":120},{"x":150,"y":140},{"x":200,"y":160}]', "--delay", "0"]);
+    expect(strokeRes.data).toMatchObject({ mode: "stroke", count: 1, points: 3, button: "left" });
+    const strokeEvents = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => [c.params["type"], c.params["x"], c.params["y"], c.params["buttons"] ?? null]);
+    expect(strokeEvents).toEqual([
+      ["mouseMoved", 100, 120, null],
+      ["mousePressed", 100, 120, 1],
+      ["mouseMoved", 150, 140, 1],
+      ["mouseMoved", 200, 160, 1],
+      ["mouseReleased", 200, 160, null],
+    ]);
+    expect(inputOf(page).pointer.position).toEqual([200, 160]);
+
+    await expect(dispatch(mouseCtx(), "mouse", ["click-batch", "[]"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["stroke", "10,20"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["stroke", "10,20", "30,40", "--count", "2"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["click-batch", "10,20", "--delay", "1500"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["click-batch", "10,20", "--delay", "-1"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["click-batch", "10,20", "--delay", "1.5"])).rejects.toBeInstanceOf(Usage);
+    await expect(dispatch(mouseCtx(), "mouse", ["click-batch", "10,20", "--delay", ""])).rejects.toBeInstanceOf(Usage);
+    await expect(mouseClickBatch(page, [[10, 20]], { delayMs: 1.5 })).rejects.toBeInstanceOf(Usage);
+    await expect(mouseStroke(page, [[10, 20], [30, 40]], { delayMs: 2.5 })).rejects.toBeInstanceOf(Usage);
+    await expect(mouseClickBatch(page, Array.from({ length: 257 }, (_, i) => [i, i] as [number, number]))).rejects.toBeInstanceOf(Usage);
+    await expect(mouseStroke(page, [[10, 20]])).rejects.toBeInstanceOf(Usage);
+
+    try {
+      cdpCalls.length = 0;
+      const code = `
+        await page.mouse.clickBatch([[12, 34], { x: 56, y: 78 }], { button: 'left', count: 1, delayMs: 0 });
+        await page.mouse.stroke([[1, 2], [3, 4], { x: 5, y: 6 }], { delay: 0 });
+        let badStroke = false;
+        try { await page.mouse.stroke([[1, 2]]); } catch (e) { badStroke = e instanceof RangeError; }
+        let badPoint = false;
+        try { await page.mouse.clickBatch([['x', 2]]); } catch (e) { badPoint = e instanceof TypeError; }
+        ({ badStroke, badPoint })
+      `;
+      const out = await cmdScript(new Ctx(state, {}, process.cwd(), {}, code, "script"), ["--repl"]);
+      expect((out.data as { value: unknown }).value).toEqual({ badStroke: true, badPoint: true });
+      const presses = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mousePressed");
+      expect(presses.map((p) => [p.params["x"], p.params["y"]])).toEqual([
+        [12, 34],
+        [56, 78],
+        [1, 2],
+      ]);
+      const dragged = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseMoved" && c.params["buttons"] === 1);
+      expect(dragged.map((m) => [m.params["x"], m.params["y"]])).toEqual([
+        [3, 4],
+        [5, 6],
+      ]);
     } finally {
       dropRepl(state);
     }

@@ -431,6 +431,8 @@ export class ScriptRun {
   readonly targetGates = new Map<string, Gate>();
   readonly runLimit = new RunSemaphore();
   readonly openedInRun = new Set<string>();
+  readonly keptInRun = new Set<string>();
+  keepAllInRun = false;
   readonly calls: unknown[][] = [];
   readonly done: string[] = [];
   readonly steps: Step[] = [];
@@ -527,8 +529,37 @@ export class ScriptRun {
     return dropped;
   }
 
+  markKept(items: readonly string[]): string[] {
+    for (const raw of items) {
+      const value = raw.trim();
+      if (!value) continue;
+      if (value === "all") {
+        this.keepAllInRun = true;
+      } else if (value === "__current__") {
+        if (this.ctx.state.current) this.keptInRun.add(this.ctx.state.current);
+      } else {
+        this.keptInRun.add(value);
+      }
+    }
+    return [...this.keptInRun];
+  }
+
+  isKept(targetId: string): boolean {
+    if (this.keepAllInRun) return true;
+    if (this.keptInRun.size === 0) return false;
+    if (this.keptInRun.has(targetId)) return true;
+    const tabId = this.ctx.state.tabIds.get(targetId);
+    if (tabId !== undefined && this.keptInRun.has(tabId)) return true;
+    const appTab = this.ctx.state.appTabs.get(targetId);
+    if (appTab !== undefined && this.keptInRun.has(appTab)) return true;
+    for (const [label, id] of this.ctx.state.labels) {
+      if (id === targetId && this.keptInRun.has(label)) return true;
+    }
+    return false;
+  }
+
   async closeOpenedInRun(): Promise<{ closed: string[]; failed: string[] }> {
-    const targets = [...this.openedInRun];
+    const targets = [...this.openedInRun].filter((targetId) => !this.isKept(targetId));
     this.openedInRun.clear();
     if (targets.length === 0) return { closed: [], failed: [] };
     const state = this.ctx.state;
@@ -713,7 +744,14 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
       });
       state.tabOpened(page.targetId);
       const tabId = run.ctx.state.tabId(page.targetId);
-      return { ok: true, text: page.url || "about:blank", data: { tabId, targetId: page.targetId, url: page.url, title, owned: true, openedBySession: true }, url: page.url };
+      const appTabId = run.ctx.state.appTabs.get(page.targetId) ?? null;
+      return {
+        ok: true,
+        text: page.url || "about:blank",
+        data: { tabId, targetId: page.targetId, url: page.url, title, owned: true, openedBySession: true, ...(appTabId ? { appTabId } : {}), ...(label ? { label } : {}) },
+        url: page.url,
+        ...(activate ? { ranOn: page.targetId } : {}),
+      };
     } catch (error) {
       if (createdId !== null) {
         const targetId = createdId;
@@ -1108,6 +1146,15 @@ function serveDisplay(run: ScriptRun, request: Request): Answer {
   );
 }
 
+function serveKeepTabs(run: ScriptRun, request: Request): Answer {
+  const raw = request["items"];
+  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
+    return { ok: false, error: "keepTabs() takes page handles, tab ids, targetIds, labels, or \"all\"", code: "usage" };
+  }
+  const kept = run.markKept(raw);
+  return { ok: true, text: "", data: { kept, all: run.keepAllInRun } };
+}
+
 async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> {
   run.calls.push(["fill"]);
   const index = run.calls.length;
@@ -1250,6 +1297,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
+    else if (request.op === "keepTabs") answer = serveKeepTabs(run, request);
     else if (request.op === "waitEvent") answer = await serveWaitEvent(run, request);
     else answer = { ok: false, error: `unknown script call ${JSON.stringify(request.op.slice(0, 40))}`, code: "usage" };
   } catch (error) {
@@ -1442,7 +1490,7 @@ async function withDeadline<T>(seconds: number, run: () => Promise<T>): Promise<
   }
 }
 
-export type ScriptMode = { repl?: boolean; full?: boolean; autoClose?: boolean };
+export type ScriptMode = { repl?: boolean; full?: boolean; autoClose?: boolean; keep?: readonly string[] };
 export const REPL_LOST_NOTE = "[repl: the earlier scope was gone (its runner stopped after 15 idle minutes, a timeout or a crash), so this ran in a fresh one]";
 export const REPL_TIMEOUT_NOTE = ". The repl scope was lost with it: the next --repl call starts fresh, with only `state` kept";
 
@@ -1483,6 +1531,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
     const started = new ScriptRun(ctx, runner);
     started.repl = repl;
     started.spill = repl && !mode.full ? SPILL_CHARS : 0;
+    if (mode.keep && mode.keep.length > 0) started.markKept(mode.keep);
     script = started;
     trackCreated = (targetId: string) => {
       started.openedInRun.add(targetId);
@@ -1625,6 +1674,7 @@ export const SCRIPT_FLAGS = {
   "--file": "value",
   "--eval": "value",
   "--close": "bool",
+  "--keep": "multi",
   "--ephemeral": "bool",
   "--cleanup": "bool",
 } as const;
@@ -1636,6 +1686,10 @@ export async function cmdScript(ctx: Ctx, argv: string[]): Promise<Result> {
   const reset = Boolean(options["reset"] || ctx.options["reset"]);
   const repl = reset || Boolean(options["repl"] || options["persist"] || ctx.options["repl"] || ctx.options["persist"]);
   const autoClose = Boolean(options["close"] || options["ephemeral"] || options["cleanup"] || ctx.options["ephemeral"]);
+  const keepRaw = (options["keep"] as string[] | undefined) ?? [];
+  const keep = keepRaw.flatMap((entry) => entry.split(",")).map((entry) => entry.trim()).filter(Boolean);
+  if (keepRaw.length > 0 && keep.length === 0) throw new Usage("--keep takes a tab label, tab id (like t2), targetId, or all");
+  if (keep.length > 0 && !autoClose) throw new Usage("--keep goes with --close (e.g. ardia browse script --close --keep results)");
   const source = ctx.stdin || "";
   const seconds = parseTimeout(options["timeout"] as string | undefined);
   if (reset) {
@@ -1643,7 +1697,7 @@ export async function cmdScript(ctx: Ctx, argv: string[]): Promise<Result> {
     flag("script_repl_reset", true);
     if (!trimSpace(source)) return new Result({ reset: true, had }, had ? REPL_RESET_TEXT : "✓ REPL scope reset (none was open yet)");
   }
-  return run(ctx, source, seconds, { repl, full: Boolean(ctx.options["full"]), autoClose });
+  return run(ctx, source, seconds, { repl, full: Boolean(ctx.options["full"]), autoClose, keep });
 }
 
 register("script", cmdScript);

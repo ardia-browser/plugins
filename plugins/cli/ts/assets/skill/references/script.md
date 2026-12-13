@@ -1,6 +1,6 @@
 # `ardia browse script` and `ardia repl`
 
-Use `ardia browse script --close` for a complete task. For example, list the first five links with visible labels on a documentation page without following them.
+Use `ardia browse script --close` for read-only multi-site scraping and one-shot tasks. Always print raw source URLs and key extracted rows in script output before summarizing. For example, list the first five links with visible labels on a documentation page without following them:
 
 ```sh
 ardia browse script --close <<'EOF'
@@ -11,7 +11,7 @@ return await withTab('https://developer.mozilla.org/en-US/docs/Web/JavaScript', 
 EOF
 ```
 
-Use `ardia repl` for interactive exploration. `ardia repl` runs JavaScript in a persistent, sandboxed QuickJS runner attached to the running Ardia browser. Top-level variables, helper functions, and tab handles persist across calls in the same session, and large return values or logs spill to `$out1`, `$out2`, ... so you can filter them in the next call without re-fetching.
+Prefer `ardia repl` for multi-step forms, canvas/grid apps, interactive exploration, and keep-tab workflows. `ardia repl` runs JavaScript in a persistent, sandboxed QuickJS runner attached to the running Ardia browser. Top-level variables, helper functions, and tab handles persist across calls in the same session, and large return values or logs spill to `$out1`, `$out2`, ... so you can filter them in the next call without re-fetching.
 
 ## Invocation
 
@@ -21,7 +21,7 @@ ardia browse script --close -e "return await withTab('https://example.com', p =>
 
 - Inline: `ardia repl 'return await page.title()'` or `ardia repl -e 'return await page.title()'`
 - File: `ardia repl -f task.js` or `ardia repl task.js`
-- Auto-cleanup: `ardia browse script --close <<'EOF' ... EOF` or `ardia browse script --close <<'EOF' ... EOF` closes every tab opened during that call when it finishes (even on error) without discarding the return value.
+- Auto-cleanup: `ardia browse script --close <<'EOF' ... EOF` closes every tab opened during that call when it finishes (even on error) without discarding the return value. Add `--keep <label|tabId|all>` (repeatable) or call `await keepTabs(p)` inside the script to leave specific result tabs open while closing the rest.
 - Reset scope: `ardia repl --reset` clears persistent REPL variables (keeps `state`).
 - Save large output: `ardia repl --out rows.json <<'EOF' ... EOF` (`.csv` writes a table).
 - Timeout: `ardia repl --timeout 3m` (default 90s, max 10m).
@@ -50,7 +50,8 @@ EOF
 - `withTab(url, async (p) => ..., opts?)` -> opens one tab, runs callback, closes tab in `finally`.
 - `withTabs(urls, async (pages) => ..., opts?)` -> opens tabs in parallel, runs callback, closes all in `finally`.
 - `closeTab(p?)` -> closes an owned tab or cleanly detaches a borrowed user tab (never throws if already closed).
-- `closeTabs(list?)` / `closeAllTabs()` -> closes listed tabs or all session-managed tabs in parallel.
+- `closeTabs(listOrOpts?)` / `closeAllTabs(listOrOpts?)` -> closes listed tabs, all session-managed tabs, or with `{ keep: [p, 'results'] }` / `{ keep: 'all' }` closes all owned managed tabs except those matching `keep` (by `Page` handle, `targetId`, `tabId`, or `label`; never closes user/unowned tabs).
+- `keepTabs(...items)` -> registers `Page` handles, `targetId`, `tabId`, `label`, or `'all'` so `--close` leaves them open at script exit.
 - `attachActiveTab()` -> returns a target-bound `Page` for the user's currently active tab (`owned: false`).
 - `attachTab(idOrUrlOrTitle)` -> attaches to an existing browser tab by `tabId`, `targetId`, `label`, URL, or title.
 - `getTabByTargetId(targetId)` -> returns the target-bound `Page` for that target ID.
@@ -107,7 +108,7 @@ Locator chaining & actions:
 Prefer these over manual DOM scraping when they fit:
 
 - `p.read(opts?)`: clean main content with nav chrome folded (`{ selector, nav, raw, outline, filter, limit, scroll, full, data }`).
-- `p.form(opts?)`: returns `{ text, fields, submits, count, url }` for all fields and submit buttons.
+- `p.form(opts?)`: returns `{ text, fields, submits, count, url }` for all fields and submit buttons. Pass `{ all: true }` to include hidden fields and gently scroll tall forms to auto-discover lazy-mounted sections (restoring scroll position afterwards; pass `{ all: true, noScroll: true }` to skip scrolling).
 - `p.query(sel, { fields?, limit?, all? })`: extracts matching cards/rows or HTML tables directly into JS objects.
 - `p.runPlan(steps, { stopOnError? })`: runs a declarative sequence of actions (`click`, `fill`, `fillForm`, `select`, `check`, `uncheck`, `press`, `hover`, `goto`, `wait`, `assertText`, `snapshot`, `read`, `query`, `evaluate`, `sleep`) in one turn with per-step `expect` assertions and timing.
 - `p.paginateAll({ extract, next, maxPages?, dedupeBy?, waitMs?, changeTimeoutMs?, waitForSelector? })`: extracts and deduplicates structured rows across multiple pages in one turn, stopping when `next` disappears, disables, or rows stop changing.
@@ -120,7 +121,7 @@ Prefer these over manual DOM scraping when they fit:
 - Navigation: `p.goto(url)`, `p.back()` / `p.goBack()`, `p.forward()` / `p.goForward()`, `p.reload()`, `p.url()` (synchronous on tab handles), `p.title()`, `p.content()`.
 - Bulk reads & waiting: `p.allTexts(sel)`, `p.allAttrs(sel, name)` / `p.allAttributes(sel, name)`, `p.allValues(sel)`, `p.allBoxes(sel)` (up to 1,000 elements), `p.waitForText(sel, expected, opts?)` or `p.waitForText(expected, opts?)`.
 - Waiting: `p.wait(ms | sel | { text, url, load, fn, state, timeout })`, `p.waitForSelector(sel, opts?)`, `p.waitForURL(glob, opts?)`, `p.waitForLoadState(state?, opts?)`, `p.waitForFunction(fn, arg?, opts?)`, `p.waitForTimeout(ms)`, `sleep(ms)`.
-- Input: `p.click(sel)`, `p.fill(sel, val)`, `p.fillForm({ sel: val })`, `p.select(sel, val)`, `p.press(key)`, `p.keyboard.type(text)`, `p.keyboard.press(key)`, `p.keyboard.down(key)`, `p.keyboard.up(key)`, `p.mouse.click(x, y)`, `p.mouse.wheel(dx, dy)`, `p.scroll(dir, px)`, `p.setInputFiles(sel, files)`.
+- Input: `p.click(sel)`, `p.fill(sel, val)`, `p.fillForm({ sel: val })`, `p.select(sel, val)`, `p.press(key)`, `p.keyboard.type(text)`, `p.keyboard.press(key)`, `p.keyboard.down(key)`, `p.keyboard.up(key)`, `p.mouse.click(x, y)`, `p.mouse.clickBatch([[x, y], ...], { button?, count?, delayMs? })`, `p.mouse.stroke([[x, y], ...], { button?, delayMs? })`, `p.mouse.wheel(dx, dy)`, `p.scroll(dir, px)`, `p.setInputFiles(sel, files)`. For canvas/grid interactions, use `p.mouse.clickBatch` / `p.mouse.stroke` instead of per-click loops.
 - DOM evaluation (runs in the page's main world; pass script variables as trailing JSON arguments):
 
 ```js

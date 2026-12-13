@@ -34,6 +34,79 @@ export const MAX_EXAMINED = 5000;
 
 const NATIVE_FIELD = "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), select, textarea";
 
+export const SCROLL_DISCOVER_FORM = `async (scope) => {
+  const root = scope ? ardiaBrowse.query(scope) : document;
+  if (!root) return false;
+  const isScrollable = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.scrollHeight <= el.clientHeight + 160) return false;
+    const overflowY = getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+  };
+  let scroller = null;
+  if (root !== document) {
+    for (let node = root; node && node !== document.documentElement; node = node.parentElement) {
+      if (isScrollable(node)) {
+        scroller = node;
+        break;
+      }
+    }
+  }
+  if (!scroller) scroller = document.scrollingElement || document.documentElement;
+  if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 160) return false;
+  const savedLeft = scroller.scrollLeft;
+  const savedTop = scroller.scrollTop;
+  const scrollInstant = (left, top) => {
+    if (typeof scroller.scrollTo === "function") scroller.scrollTo({ left, top, behavior: "instant" });
+    else {
+      scroller.scrollLeft = left;
+      scroller.scrollTop = top;
+    }
+  };
+  const waitFrame = (ms) => new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, ms);
+    if (!done && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (!done) requestAnimationFrame(finish);
+      });
+    } else finish();
+  });
+  const step = Math.max(200, Math.floor((scroller.clientHeight || window.innerHeight || 600) * 0.85));
+  const deadline = performance.now() + 400;
+  try {
+    let pos = 0;
+    if (savedTop !== 0) scrollInstant(savedLeft, 0);
+    for (let i = 0; i < 8; i += 1) {
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const nextTop = Math.min(maxTop, pos + step);
+      if (nextTop <= pos) break;
+      scrollInstant(savedLeft, nextTop);
+      pos = nextTop;
+      const leftBefore = deadline - performance.now();
+      if (leftBefore <= 0) break;
+      if (document.visibilityState === "hidden") {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(20, leftBefore)));
+      } else {
+        await waitFrame(Math.min(50, leftBefore));
+        const leftAfter = deadline - performance.now();
+        if (leftAfter > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(20, leftAfter)));
+      }
+      if (pos >= scroller.scrollHeight - scroller.clientHeight - 4 || performance.now() >= deadline) break;
+    }
+  } finally {
+    scrollInstant(savedLeft, savedTop);
+  }
+  return true;
+}`;
+
 const FORM_SCAN = `(scope, all) => {
   const selector = ${JSON.stringify(FIELD_SELECTOR)};
   const root = scope ? ardiaBrowse.query(scope) : document;
@@ -250,10 +323,24 @@ export function formSummary(fields: readonly Field[], stop: Stop = null): string
   return `form: ${parts.join(", ")}${stop === null ? "" : `; ${stopNote(stop)}`}`;
 }
 
-async function scanForm(ctx: Ctx, page: Page, frame: string, scope: string | null, all: boolean): Promise<{ fields: Field[]; submits: SubmitControl[]; stop: Stop }> {
+async function scanForm(ctx: Ctx, page: Page, frame: string, scope: string | null, all: boolean, scrollDiscover = true): Promise<{ fields: Field[]; submits: SubmitControl[]; stop: Stop }> {
   const startLoader = page.loader(frame);
   const wasMain = frame === page.mainFrame;
   const documentMoved = () => page.loader(frame) !== startLoader || !page.frames.has(frame) || (wasMain && page.mainFrame !== frame);
+  if (all && scrollDiscover) {
+    try {
+      await page.call(SCROLL_DISCOVER_FORM, [scope], { frame, read: true, timeout: 3 });
+    } catch (error) {
+      if (error instanceof CdpError && documentMoved()) {
+        throw new BrowseError("The page navigated while inspecting the form", null, "document_changed");
+      }
+      throw error;
+    }
+    if (!wasMain) await page.refreshFrames();
+    if (documentMoved()) {
+      throw new BrowseError("The page navigated while inspecting the form", null, "document_changed");
+    }
+  }
   const remote = await page.call(FORM_SCAN, [scope, all], { frame, byValue: false, read: true });
   const remoteObj = record(remote);
   if (remoteObj["subtype"] === "null") throw new BrowseError(`Element not found: ${scope ?? ""}`, null, "not_found");
@@ -369,13 +456,13 @@ function submitLine(submits: readonly SubmitControl[]): string {
 }
 
 export async function cmdForm(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--selector": "value", "--all": "bool" }, { "-s": "--selector" });
-  if (args.length > 1) throw new Usage("Usage: ardia browse form [<selector>] [-s <selector>] [--all]");
+  const [options, args] = parse(argv, { "--selector": "value", "--all": "bool", "--no-scroll": "bool" }, { "-s": "--selector" });
+  if (args.length > 1) throw new Usage("Usage: ardia browse form [<selector>] [-s <selector>] [--all] [--no-scroll]");
   const scope = (options["selector"] as string | undefined) ?? args[0] ?? null;
   const page = await ctx.state.page();
   await page.refreshFrames();
   const frame = frameOrMain(ctx, page);
-  const { fields, submits, stop } = await scanForm(ctx, page, frame, scope, Boolean(options["all"]));
+  const { fields, submits, stop } = await scanForm(ctx, page, frame, scope, Boolean(options["all"]), !options["no_scroll"]);
   flag("form", true);
   count("form_fields", fields.length);
   const data = { url: page.url, count: fields.length, more: stop !== null, stopped: stop, fields, ...(submits.length > 0 ? { submits } : {}) };

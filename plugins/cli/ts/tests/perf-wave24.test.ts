@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { BrowseError, Usage } from "../src/browse/daemon-errors.ts";
-import { cmdForm } from "../src/browse/commands/extract.ts";
+import { cmdForm, SCROLL_DISCOVER_FORM } from "../src/browse/commands/extract.ts";
 import { cmdWait } from "../src/browse/commands/wait.ts";
 import { Element } from "../src/browse/state/page.ts";
 import { cleanup, rig } from "./m3/capture-helpers.ts";
@@ -439,5 +439,158 @@ describe("Wave 24: event-driven wait --url, single-call wait selector, and state
     const refId = refRig.ctx.state.addRef(refPage, new Element("F1", "OBJ-REF", 200, "div"), "generic", "Box");
     const refRes = await cmdWait(refRig.ctx, [`@${refId}`, "--state", "hidden", "--timeout", "500"]);
     expect(refRes.data).toEqual({ selector: `@${refId}`, waited: "selector" });
+  });
+
+  test("cmdForm --all auto-scrolls tall forms to discover lazy sections and restores scroll, while --no-scroll skips scrolling", async () => {
+    let scrolledTop = 120;
+    let scrolledLeft = 10;
+    let maxReached = 0;
+    let lazyMounted = false;
+    const scroller = {
+      nodeType: 1,
+      clientHeight: 500,
+      scrollHeight: 2200,
+      get scrollTop() {
+        return scrolledTop;
+      },
+      set scrollTop(v: number) {
+        scrolledTop = v;
+        if (v > maxReached) maxReached = v;
+        if (v >= 1000) lazyMounted = true;
+      },
+      get scrollLeft() {
+        return scrolledLeft;
+      },
+      set scrollLeft(v: number) {
+        scrolledLeft = v;
+      },
+    };
+    const runDiscover = async (scope: string | null, height: number): Promise<boolean> => {
+      scroller.scrollHeight = height;
+      const fn = new Function(
+        "document",
+        "window",
+        "getComputedStyle",
+        "requestAnimationFrame",
+        "performance",
+        "setTimeout",
+        "ardiaBrowse",
+        `return (${SCROLL_DISCOVER_FORM});`,
+      )(
+        { scrollingElement: scroller, documentElement: scroller },
+        { innerHeight: 500 },
+        () => ({ overflowY: "auto" }),
+        (cb: () => void) => cb(),
+        { now: () => 0 },
+        (cb: () => void) => cb(),
+        { query: () => scroller },
+      ) as (s: string | null) => Promise<boolean>;
+      return fn(scope);
+    };
+
+    const discoverCalls: number[] = [];
+    const formRig = rig((method, params) => {
+      if (method === "Runtime.callFunctionOn") {
+        const fn = String(params["functionDeclaration"] ?? "");
+        if (fn.includes("submitFacts")) {
+          return { result: { type: "object", objectId: "OBJ-LAZY" } };
+        }
+      }
+      if (method === "Runtime.getProperties") {
+        const fieldFacts = [
+          { tag: "input", type: "text", role: "", label: "Name", name: "name", value: "", checked: null, disabled: false, required: true, readonly: false, invalid: "", autocomplete: "", options: null, optionLabels: null },
+          ...(lazyMounted
+            ? [{ tag: "select", type: "select", role: "", label: "EEO Gender", name: "eeo", value: "", checked: null, disabled: false, required: false, readonly: false, invalid: "", autocomplete: "", options: 3, optionLabels: ["Prefer not to say", "Female", "Male"] }]
+            : []),
+        ];
+        const meta = { fieldCount: fieldFacts.length, stop: null, fieldFacts, submitFacts: [] };
+        return {
+          result: [
+            { name: "0", value: { type: "string", value: JSON.stringify(meta) } },
+            ...fieldFacts.map((_, idx) => ({ name: String(idx + 1), value: { type: "object", objectId: `OBJ-LAZY-F${idx}` } })),
+          ],
+        };
+      }
+      if (method === "DOM.describeNode") {
+        const id = String(params["objectId"] ?? "");
+        return { node: { backendNodeId: id.endsWith("F0") ? 50 : 51, nodeName: "INPUT" } };
+      }
+      if (method === "Runtime.releaseObject") return {};
+      return undefined;
+    });
+    const discoverTimeouts: (number | undefined)[] = [];
+    const formPage = await formRig.ctx.state.page();
+    const origCall = formPage.call.bind(formPage);
+    formPage.call = (async (fn: string, args?: unknown[], opts?: Parameters<typeof formPage.call>[2]) => {
+      if (fn.includes("isScrollable")) {
+        discoverCalls.push(1);
+        discoverTimeouts.push(opts?.timeout);
+        return runDiscover((args?.[0] as string | null) ?? null, 2200);
+      }
+      return origCall(fn, args, opts);
+    }) as typeof formPage.call;
+
+    const noScrollRes = await cmdForm(formRig.ctx, ["--all", "--no-scroll"]);
+    expect(discoverCalls).toHaveLength(0);
+    expect((noScrollRes.data as { fields: { label: string }[] }).fields.map((f) => f.label)).toEqual(["Name"]);
+
+    const allRes = await cmdForm(formRig.ctx, ["--all"]);
+    expect(discoverCalls).toHaveLength(1);
+    expect(discoverTimeouts).toEqual([3]);
+    expect(maxReached).toBeGreaterThanOrEqual(1000);
+    expect(scrolledTop).toBe(120);
+    expect(scrolledLeft).toBe(10);
+    expect((allRes.data as { fields: { label: string }[] }).fields.map((f) => f.label)).toEqual(["Name", "EEO Gender"]);
+
+    const shortScrolled = await runDiscover(null, 600);
+    expect(shortScrolled).toBe(false);
+
+    let hiddenRafCalled = false;
+    let hiddenTop = 40;
+    let hiddenLeft = 5;
+    let hiddenLazy = false;
+    const instantCalls: { left: number; top: number; behavior?: string }[] = [];
+    const hiddenScroller = {
+      scrollHeight: 2000,
+      clientHeight: 500,
+      get scrollTop() { return hiddenTop; },
+      set scrollTop(v: number) { hiddenTop = v; },
+      get scrollLeft() { return hiddenLeft; },
+      set scrollLeft(v: number) { hiddenLeft = v; },
+      scrollTo(opts: { left: number; top: number; behavior?: string }) {
+        instantCalls.push(opts);
+        hiddenLeft = opts.left;
+        hiddenTop = opts.top;
+        if (hiddenTop >= 900) hiddenLazy = true;
+      },
+      parentElement: null,
+    };
+    let hiddenNow = 0;
+    const hiddenFn = new Function(
+      "document",
+      "window",
+      "getComputedStyle",
+      "requestAnimationFrame",
+      "performance",
+      "setTimeout",
+      "ardiaBrowse",
+      `return (${SCROLL_DISCOVER_FORM});`,
+    )(
+      { visibilityState: "hidden", scrollingElement: hiddenScroller, documentElement: hiddenScroller },
+      { innerHeight: 500 },
+      () => ({ overflowY: "auto" }),
+      () => { hiddenRafCalled = true; },
+      { now: () => (hiddenNow += 10) },
+      (cb: () => void) => cb(),
+      { query: () => hiddenScroller },
+    ) as (s: string | null) => Promise<boolean>;
+    expect(await hiddenFn(null)).toBe(true);
+    expect(hiddenRafCalled).toBe(false);
+    expect(hiddenLazy).toBe(true);
+    expect(hiddenTop).toBe(40);
+    expect(hiddenLeft).toBe(5);
+    expect(instantCalls.length).toBeGreaterThanOrEqual(2);
+    expect(instantCalls.every((c) => c.behavior === "instant")).toBe(true);
+    expect(instantCalls[instantCalls.length - 1]).toEqual({ left: 5, top: 40, behavior: "instant" });
   });
 });

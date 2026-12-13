@@ -28,7 +28,7 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **find**: `ardia browse find <role|text|label|placeholder|alt|title|testid|first|last|nth> <value> [action] [text] [--name n] [--exact|--partial]` · `action defaults to click (triggers side effects); pass text, hover, or is <state> to inspect without clicking`
 - **flow**: `ardia browse flow steps [--all]` · `ardia browse flow save <name> [--from n] [--to n] [--param k=v]... [--output s2r1] [--description text]` · `ardia browse flow run <name> [--param k=v]... [--fields a,b.c] [--where field=value]... [--limit n]` · `[--site s] [--timeout 60s]` · `ardia browse flow list [site] | show <name> [--site s] | rm <name> [--site s]`
 - **focus**: `ardia browse focus <sel>`
-- **form**: `ardia browse form [<sel>] [-s <sel>] [--all]`
+- **form**: `ardia browse form [<sel>] [-s <sel>] [--all] [--no-scroll]`
 - **forward**: `ardia browse forward | back`
 - **frame**: `ardia browse frame <sel|@ref|name|url> | frame main`
 - **get**: `ardia browse get text|texts|html|value|values|title|url|count|box|boxes|styles <sel> | attr <sel> <name> | attrs <sel> <name>`
@@ -42,7 +42,7 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **keyup**: `ardia browse keyup <key>`
 - **links**: `ardia browse links [pattern] [--limit n]`
 - **logpoint**: `ardia browse logpoint add <file:line[:column]> <expression> [--condition <js>] [--column n]` · `ardia browse logpoint list | rm <id>... | clear | scripts`
-- **mouse**: `ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] | dblclick <x> <y> [button] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx] [--humanize]`
+- **mouse**: `ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] | dblclick <x> <y> [button] | click-batch <json-or-x,y...> [--button left|right|middle] [--count 1..3] [--delay ms] | stroke <json-or-x,y...> [--button left|right|middle] [--delay ms] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx] [--humanize]`
 - **network**: `ardia browse network requests [--reload] [--filter p] [--type t] [--method m] [--status 2xx] [--clear] | request <id>` · `--reload starts recording and reloads the page, so its own loads are listed (--type xhr,fetch: its data calls)` · `| har start [--content text|all|none] | har stop [path] | route <url> [--abort|--body json] | unroute [url]`
 - **notes**: `ardia browse notes [get|set|append|list|rm] [site] [text|-]  (also `ardia notes`)`
 - **open** (also goto, navigate, visit): `ardia browse open [url] [--read] [--with-snapshot] [--lean] [--instant-motion] [--enable react-devtools] [--init-script <path>] [--capture-console] [--label name] [--here] [--profile name]`
@@ -59,9 +59,9 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **record**: `ardia browse record start <path.webm> [url] | stop | restart <path.webm> [url]`
 - **reload** (also refresh): `ardia browse reload`
 - **removeinitscript**: `ardia browse removeinitscript <id>`
-- **repl**: `ardia repl [file.js | '<code>'] [-e '<code>'] [-f file.js] [--close] [--reset] [--timeout 90s] [--out <file>]`
+- **repl**: `ardia repl [file.js | '<code>'] [-e '<code>'] [-f file.js] [--close] [--keep <label|tabId|all>] [--reset] [--timeout 90s] [--out <file>]`
 - **screenshot** (also shot): `ardia browse screenshot [sel] [path | --out path] [--full] [--annotate] [--screenshot-format png|jpeg|webp] [--screenshot-quality n] [--if-changed [--threshold pct]] [--with-snapshot]`
-- **script**: `ardia browse script [file.js | '<code>'] [-e '<code>'] [-f file.js] [--repl] [--close] [--reset] [--timeout 90s] [--out <file>]`
+- **script**: `ardia browse script [file.js | '<code>'] [-e '<code>'] [-f file.js] [--repl] [--close] [--keep <label|tabId|all>] [--reset] [--timeout 90s] [--out <file>]`
 - **scroll**: `ardia browse scroll [up|down|left|right] [px] [-s <sel>] [--no-humanize]`
 - **scrollintoview** (also scrollinto): `ardia browse scrollintoview <sel> [--humanize]`
 - **select**: `ardia browse select <sel> <value...> [--index n,...] [--humanize] [--no-changes]`

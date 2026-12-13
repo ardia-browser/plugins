@@ -132,7 +132,7 @@ export function unknownCommand(name: string): Usage {
 
 const HELP_WORDS = new Set(["--help", "-h", "--help-all"]);
 const TRUE_HELP_VALUES = new Set(["true", "1", "yes", "on"]);
-const SCRIPT_VALUE_FLAGS = new Set(["--timeout", "-e", "-c", "--eval", "-f", "--file"]);
+const SCRIPT_VALUE_FLAGS = new Set(["--timeout", "-e", "-c", "--eval", "-f", "--file", "--keep"]);
 export const TAKES_SUBCOMMAND: ReadonlySet<string> = new Set([
   "network", "tab", "window", "storage", "cookies", "state", "set", "dialog", "diff", "record", "stream", "trace", "profiler", "react", "plugin",
   "session", "notes", "flow", "auth", "perf", "logpoint", "keyboard", "mouse", "get", "is", "snapshot", "clipboard", "cdp",

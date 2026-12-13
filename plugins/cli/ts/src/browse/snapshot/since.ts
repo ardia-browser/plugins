@@ -6,14 +6,37 @@ import { codePointCount, headPoints } from "../../util/codepoints.ts";
 import { trimSpaceEnd } from "../../util/space.ts";
 
 export const DIFF_SCOPE = "interactive";
-export const DIFF_SCOPES: ReadonlySet<string> = new Set([DIFF_SCOPE, `${DIFF_SCOPE} fold`]);
+export const DIFF_SCOPES: ReadonlySet<string> = new Set([
+  "",
+  "compact",
+  DIFF_SCOPE,
+  `${DIFF_SCOPE} compact`,
+  "fold",
+  `${DIFF_SCOPE} fold`,
+  "compact fold",
+  `${DIFF_SCOPE} compact fold`,
+  "urls",
+  `${DIFF_SCOPE} urls`,
+]);
 export const MAX_CHANGED_SHARE = 0.4;
 export const SHOWN_TITLE = 80;
 
 export type Place = { target: string; instance: string | null; frame: string; loader: string; mainLoader: string; navigations: number };
 export type ShownSnapshot = Place & { scope: string; command: number; url: string; title: string; listed: readonly Listed[]; foldSignature?: string };
-export type SnapshotChanges = { added: Listed[]; changed: [Listed, Listed][]; removed: Listed[]; unchanged: number };
+export type SnapshotChanges = { added: Listed[]; changed: [Listed, Listed][]; removed: Listed[]; unchanged: number; unchangedLines: number };
 export type SnapshotDiff = { text: string; data: Record<string, unknown> };
+
+export function scopeLabel(scope: string): string {
+  if (!scope) return "snapshot";
+  const flags: string[] = [];
+  for (const part of scope.split(" ")) {
+    if (part === DIFF_SCOPE) flags.push("-i");
+    else if (part === "compact") flags.push("-c");
+    else if (part === "urls") flags.push("-u");
+    else if (part === "fold") flags.push("--fold");
+  }
+  return flags.length > 0 ? `snapshot ${flags.join(" ")}` : "snapshot";
+}
 
 export function placeOf(state: State, page: Page): Place {
   const frame = (state.frameFor(page) || page.mainFrame || "") as string;
@@ -80,17 +103,30 @@ function orderedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
   if (before.length === after.length) {
     const changed: [Listed, Listed][] = [];
     let unchanged = 0;
+    let unchangedLines = 0;
     for (let i = 0; i < after.length; i++) {
       const was = before[i]!;
       const entry = after[i]!;
-      if (entry.ref !== was.ref || (entry.ref === null && entry.key !== was.key)) return indexedChanges(before, after);
-      if (entry.ref === null) continue;
+      if (entry.ref !== was.ref || (entry.ref === null && (entry.key !== was.key || indentOf(was) !== indentOf(entry)))) {
+        return indexedChanges(before, after);
+      }
+      if (entry.ref === null) {
+        unchangedLines++;
+        continue;
+      }
       if (was.key !== entry.key || indentOf(was) !== indentOf(entry)) changed.push([was, entry]);
-      else unchanged++;
+      else {
+        unchanged++;
+        unchangedLines++;
+      }
     }
-    return { added: [], removed: [], changed, unchanged };
+    return { added: [], removed: [], changed, unchanged, unchangedLines };
   }
   return indexedChanges(before, after);
+}
+
+function summaryKey(entry: Listed): string {
+  return `${indentOf(entry)}\0${entry.key}`;
 }
 
 function indexedChanges(before: readonly Listed[], after: readonly Listed[]): SnapshotChanges | null {
@@ -98,17 +134,24 @@ function indexedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
   const oldSummaries = new Map<string, number>();
   for (const [index, entry] of before.entries()) {
     if (entry.ref !== null) old.set(entry.ref, index);
-    else oldSummaries.set(entry.key, (oldSummaries.get(entry.key) ?? 0) + 1);
+    else {
+      const key = summaryKey(entry);
+      oldSummaries.set(key, (oldSummaries.get(key) ?? 0) + 1);
+    }
   }
   let last = -1;
   const added: Listed[] = [];
   const changed: [Listed, Listed][] = [];
   let unchanged = 0;
+  let unchangedLines = 0;
   for (const entry of after) {
     if (entry.ref === null) {
-      const left = oldSummaries.get(entry.key) ?? 0;
-      if (left > 0) oldSummaries.set(entry.key, left - 1);
-      else added.push(entry);
+      const key = summaryKey(entry);
+      const left = oldSummaries.get(key) ?? 0;
+      if (left > 0) {
+        oldSummaries.set(key, left - 1);
+        unchangedLines += 1;
+      } else added.push(entry);
       continue;
     }
     const index = old.get(entry.ref);
@@ -121,7 +164,10 @@ function indexedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
     old.delete(entry.ref);
     const was = before[index]!;
     if (was.key !== entry.key || indentOf(was) !== indentOf(entry)) changed.push([was, entry]);
-    else unchanged += 1;
+    else {
+      unchanged += 1;
+      unchangedLines += 1;
+    }
   }
   const removed: Listed[] = [];
   for (const entry of before) {
@@ -129,13 +175,14 @@ function indexedChanges(before: readonly Listed[], after: readonly Listed[]): Sn
       if (old.has(entry.ref)) removed.push(entry);
       continue;
     }
-    const left = oldSummaries.get(entry.key) ?? 0;
+    const key = summaryKey(entry);
+    const left = oldSummaries.get(key) ?? 0;
     if (left > 0) {
       removed.push(entry);
-      oldSummaries.set(entry.key, left - 1);
+      oldSummaries.set(key, left - 1);
     }
   }
-  return { added, changed, removed, unchanged };
+  return { added, changed, removed, unchanged, unchangedLines };
 }
 
 function shownTitle(title: string): string {
@@ -161,13 +208,20 @@ export function diffAgainst(before: ShownSnapshot, after: readonly Listed[], ful
   const changes = orderedChanges(before.listed, after);
   if (changes === null) return null;
   const refs = (items: Listed[]) => items.reduce((count, entry) => count + Number(entry.ref !== null), 0);
-  const total = changes.unchanged + changes.changed.length + Math.max(refs(changes.added), refs(changes.removed));
+  const refTotal = changes.unchanged + changes.changed.length + Math.max(refs(changes.added), refs(changes.removed));
+  const lineTotal = changes.unchangedLines + changes.changed.length + Math.max(changes.added.length, changes.removed.length);
+  const isInteractive = before.scope.split(" ").includes(DIFF_SCOPE);
+  const total = isInteractive ? refTotal : lineTotal;
   if (total === 0) return null;
   const count = changes.added.length + changes.changed.length + changes.removed.length;
   if (count > MAX_CHANGED_SHARE * total) return null;
-  const label = before.scope === `${DIFF_SCOPE} fold` ? "snapshot -i --fold" : "snapshot -i";
+  const label = scopeLabel(before.scope);
   const since = `since your snapshot ${ago(command - before.command)} of ${shownTitle(before.title)}`;
-  const valid = `${count === 0 ? "all " : ""}${changes.unchanged} ref${changes.unchanged === 1 ? "" : "s"} unchanged and still valid`;
+  const valid = isInteractive
+    ? `${count === 0 ? "all " : ""}${changes.unchanged} ref${changes.unchanged === 1 ? "" : "s"} unchanged and still valid`
+    : refTotal > 0
+      ? `${count === 0 ? "all " : ""}${changes.unchangedLines} line${changes.unchangedLines === 1 ? "" : "s"} unchanged (${changes.unchanged} ref${changes.unchanged === 1 ? "" : "s"} still valid)`
+      : `${count === 0 ? "all " : ""}${changes.unchangedLines} line${changes.unchangedLines === 1 ? "" : "s"} unchanged`;
   const lines = [`${label} (${count === 0 ? "no changes" : "changes"} ${since}; ${valid}; \`${label} --full\` lists everything)`];
   if (url !== before.url) lines.push(`url: ${maskedUrl(before.url)} → ${maskedUrl(url)}`);
   for (const entry of changes.added) lines.push(`+ ${plain(entry)}`);
@@ -179,7 +233,7 @@ export function diffAgainst(before: ShownSnapshot, after: readonly Listed[], ful
     text,
     data: {
       commandsAgo: Math.max(command - before.command, 0),
-      unchanged: changes.unchanged,
+      unchanged: isInteractive ? changes.unchanged : changes.unchangedLines,
       added: changes.added.map((entry) => entry.ref ?? plain(entry)),
       changed: changes.changed.map(([, now]) => now.ref),
       removed: changes.removed.map((entry) => entry.ref ?? plain(entry)),

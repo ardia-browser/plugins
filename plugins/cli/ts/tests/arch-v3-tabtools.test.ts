@@ -10,7 +10,7 @@ import { cmdNetwork } from "../src/browse/capture/network.ts";
 import { captureOf, rememberShotBytes, shotBytesOf } from "../src/browse/capture/store.ts";
 import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { encodePng } from "../src/browse/media/png.ts";
-import { closedMenu } from "../src/browse/act/pointer.ts";
+import { closedMenu, mouseClickBatch, mouseStroke } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { BrowseError, OutcomeUnknown, PageBusy } from "../src/browse/daemon-errors.ts";
@@ -18,7 +18,7 @@ import { Input, installInput } from "../src/browse/input/input.ts";
 import { answerFields, begin } from "../src/browse/metrics.ts";
 import { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
-import { nativeKey, nativeMouseClick, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
+import { canUseNativeClickBatch, nativeKey, nativeMouseClick, nativeMouseClickBatch, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
 
 installInput();
 
@@ -715,6 +715,127 @@ describe("tabs.screenshot CLI integration", () => {
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
       await sock.close();
+    }
+  });
+});
+
+describe("tabs.act clickBatch native fast path and fallback caching", () => {
+  test("routes mouseClickBatch and mouseStroke through tabs.act when supported, updates mouse position, and caches refusal on older builds", async () => {
+    const okSock = await startControlSocket((method, params) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }, { name: "tabs.act" }] };
+      if (method === "tabs.act" && params["action"] === "clickBatch") {
+        return { result: { tab: "tab-1", ok: true, count: (params["points"] as unknown[]).length } };
+      }
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    try {
+      const { page, cdpCalls } = makeFakePage(okSock.dir, { hidden: true });
+      let inputFlag: unknown;
+      await begin({ argv: ["mouse"] }, async (m) => {
+        await mouseClickBatch(page, [[10, 20], [30, 40]], { button: "left", count: 1, delayMs: 5 });
+        inputFlag = m.values.get("tab_input_used");
+      });
+      expect(inputFlag).toBe(true);
+      expect(cdpCalls).toHaveLength(0);
+      expect((page.input as Input).pointer.position).toEqual([30, 40]);
+
+      await mouseStroke(page, [[5, 6], [7, 8], [9, 10]], { button: "left", delayMs: 0 });
+      expect(cdpCalls).toHaveLength(0);
+      expect((page.input as Input).pointer.position).toEqual([9, 10]);
+
+      const actCalls = okSock.calls.filter((c) => c.method === "tabs.act");
+      expect(actCalls).toHaveLength(2);
+      expect(actCalls[0]?.params).toEqual({
+        tab: "tab-1",
+        action: "clickBatch",
+        points: [[10, 20], [30, 40]],
+        mode: "click",
+        button: "left",
+        clickCount: 1,
+        delayMs: 5,
+        settle: false,
+        observePage: false,
+      });
+      expect(actCalls[1]?.params).toEqual({
+        tab: "tab-1",
+        action: "clickBatch",
+        points: [[5, 6], [7, 8], [9, 10]],
+        mode: "stroke",
+        button: "left",
+        clickCount: 1,
+        delayMs: 0,
+        settle: false,
+        observePage: false,
+      });
+
+      page.call = (async () => 1.5) as Page["call"];
+      expect(await nativeMouseClickBatch(page, [[1, 2]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).toBe(false);
+    } finally {
+      await okSock.close();
+    }
+
+    const oldSock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }, { name: "tabs.act" }] };
+      if (method === "tabs.act") return { error: { code: "bad_request", message: "unknown action: clickBatch" } };
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    try {
+      const { page, cdpCalls } = makeFakePage(oldSock.dir, { hidden: false });
+      await mouseClickBatch(page, [[10, 20], [30, 40]], { button: "left", count: 1, delayMs: 0 });
+      expect(oldSock.calls.filter((c) => c.method === "tabs.act")).toHaveLength(1);
+      expect(cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params && (c.params as Record<string, unknown>)["type"] === "mousePressed")).toHaveLength(2);
+
+      await mouseStroke(page, [[50, 60], [70, 80]], { button: "left", delayMs: 0 });
+      expect(oldSock.calls.filter((c) => c.method === "tabs.act")).toHaveLength(1);
+      expect((page.input as Input).pointer.position).toEqual([70, 80]);
+    } finally {
+      await oldSock.close();
+    }
+  });
+
+  test("clickBatch capability checks require tabs.act, parameter bad_request does not poison state, and reply ok/inputDelivered/concurrent refusals behave safely", async () => {
+    const inputOnlySock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }] };
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    try {
+      const { page } = makeFakePage(inputOnlySock.dir, { hidden: false });
+      expect(await canUseNativeClickBatch(page)).toBe(false);
+    } finally {
+      await inputOnlySock.close();
+    }
+
+    let mode: "param_err" | "pre_dispatch_false" | "busy_running" | "post_dispatch_fail" | "ok" = "param_err";
+    const actSock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }, { name: "tabs.act" }] };
+      if (method === "tabs.act") {
+        if (mode === "param_err") return { error: { code: "bad_request", message: "delayMs must be an integer" } };
+        if (mode === "pre_dispatch_false") return { result: { tab: "tab-1", ok: false, inputDelivered: false, details: { reason: "tab not ready" } } };
+        if (mode === "busy_running") return { error: { code: "failed", message: "another tabs.act is already running on this tab" } };
+        if (mode === "post_dispatch_fail") return { result: { tab: "tab-1", ok: false, inputDelivered: true, details: { reason: "target closed", completed: 1 } } };
+        return { result: { tab: "tab-1", ok: true, count: 2 } };
+      }
+      return { error: { code: "unknown_method", message: "unknown" } };
+    });
+    try {
+      const { page, cdpCalls } = makeFakePage(actSock.dir, { hidden: false });
+      expect(await nativeMouseClickBatch(page, [[10, 20]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).toBe(false);
+
+      mode = "ok";
+      expect(await nativeMouseClickBatch(page, [[10, 20], [30, 40]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).toBe(true);
+      expect(actSock.calls.filter((c) => c.method === "tabs.act")).toHaveLength(2);
+
+      mode = "pre_dispatch_false";
+      expect(await nativeMouseClickBatch(page, [[10, 20]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).toBe(false);
+
+      mode = "busy_running";
+      expect(await nativeMouseClickBatch(page, [[10, 20]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).toBe(false);
+
+      mode = "post_dispatch_fail";
+      await expect(nativeMouseClickBatch(page, [[10, 20], [30, 40]], { mode: "click", button: "left", clickCount: 1, delayMs: 0 })).rejects.toThrow(/target closed.*1 of 2/);
+      expect(cdpCalls).toHaveLength(0);
+    } finally {
+      await actSock.close();
     }
   });
 });

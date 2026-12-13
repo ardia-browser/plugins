@@ -769,6 +769,20 @@
     keyboard.insertText = (value, options) => runAct(["keyboard", "inserttext", String(value)], options);
     keyboard.down = (key, options) => runAct(["keydown", String(key)], options);
     keyboard.up = (key, options) => runAct(["keyup", String(key)], options);
+    const normalizeBatchPoints = (points, label, minPoints) => {
+      if (!Array.isArray(points) || points.length < minPoints || points.length > 256) {
+        throw new RangeError(`${label} takes an array of ${minPoints} to 256 points`);
+      }
+      return points.map((point, index) => {
+        if (Array.isArray(point) && point.length === 2) {
+          return [coordOf(point[0], `${label}[${index}][0]`), coordOf(point[1], `${label}[${index}][1]`)];
+        }
+        if (plainObject(point)) {
+          return [coordOf(point.x, `${label}[${index}].x`), coordOf(point.y, `${label}[${index}].y`)];
+        }
+        throw new TypeError(`${label} points must be [x, y] pairs or { x, y } objects`);
+      });
+    };
     const mouse = Object.freeze({
       click: (x, y, options) => {
         const opts = plainObject(options) ? options : {};
@@ -776,6 +790,26 @@
         if (opts.button != null) argv.push("--button", String(opts.button));
         const count = opts.clickCount ?? opts.count;
         if (count != null) argv.push("--count", String(count));
+        return runAct(argv, opts);
+      },
+      clickBatch: (points, options) => {
+        const pts = normalizeBatchPoints(points, "page.mouse.clickBatch", 1);
+        const opts = plainObject(options) ? options : {};
+        const argv = ["mouse", "click-batch", JSON.stringify(pts)];
+        if (opts.button != null) argv.push("--button", String(opts.button));
+        const count = opts.clickCount ?? opts.count;
+        if (count != null) argv.push("--count", String(count));
+        const delay = opts.delayMs ?? opts.delay;
+        if (delay != null) argv.push("--delay", String(delay));
+        return runAct(argv, opts);
+      },
+      stroke: (points, options) => {
+        const pts = normalizeBatchPoints(points, "page.mouse.stroke", 2);
+        const opts = plainObject(options) ? options : {};
+        const argv = ["mouse", "stroke", JSON.stringify(pts)];
+        if (opts.button != null) argv.push("--button", String(opts.button));
+        const delay = opts.delayMs ?? opts.delay;
+        if (delay != null) argv.push("--delay", String(delay));
         return runAct(argv, opts);
       },
       dblclick: (x, y, options) => {
@@ -1370,7 +1404,7 @@
       },
       form: async (options) => {
         options = typeof options === "string" || isLocator(options) ? { selector: options } : plainObject(options) ? options : {};
-        const answer = await pBrowse("form", ...flags(options, { selector: "-s", all: "--all" }));
+        const answer = await pBrowse("form", ...flags(options, { selector: "-s", all: "--all", noScroll: "--no-scroll" }));
         const facts = plainObject(answer.data) ? answer.data : {};
         return { text: answer.text, fields: facts.fields || [], submits: facts.submits || [], count: facts.count ?? 0, more: Boolean(facts.more), url: facts.url ?? null };
       },
@@ -1594,6 +1628,7 @@
       if ((targetId && (key === targetId || handle.targetId === targetId)) || (tabId && (key === tabId || handle.tabId === tabId))) {
         managedTabs.delete(key);
         const id = handle.targetId || key;
+        if (currentTarget !== null && (currentTarget === id || currentTarget === key)) currentTarget = null;
         const slot = pageReceipts.get(id);
         if (slot) {
           slot.epoch += 1;
@@ -1613,25 +1648,118 @@
     return answer.data;
   };
   const closeSettled = (targets) => Promise.allSettled(targets.map((tab) => closeTab(tab)));
-  const closeTabs = async (list) => {
-    const targets = Array.isArray(list) ? list : [...managedTabs.values()];
+  const closeTabs = async (arg) => {
+    let targets;
+    if (arg === undefined || arg === null) {
+      targets = [...managedTabs.values()];
+    } else if (Array.isArray(arg)) {
+      targets = arg;
+    } else if (plainObject(arg) && "keep" in arg) {
+      const rawKeep = arg.keep;
+      if (rawKeep === "all" || (Array.isArray(rawKeep) && rawKeep.some((item) => typeof item === "string" && item.trim() === "all"))) return [];
+      const keepList = rawKeep === undefined || rawKeep === null ? [] : Array.isArray(rawKeep) ? rawKeep : [rawKeep];
+      const keptHandles = new Set();
+      const keptIds = new Set();
+      let wantsCurrent = false;
+      for (const item of keepList) {
+        if (isPageHandle(item)) {
+          keptHandles.add(item);
+          const tr = pageTrackers.get(item);
+          if (tr) {
+            if (tr.targetId) keptIds.add(tr.targetId);
+            if (tr.tabId) keptIds.add(tr.tabId);
+            if (tr.appTabId) keptIds.add(tr.appTabId);
+            if (tr.label) keptIds.add(tr.label);
+          } else {
+            wantsCurrent = true;
+          }
+        } else if (plainObject(item)) {
+          for (const key of ["targetId", "tabId", "appTabId", "id", "label"]) {
+            if (typeof item[key] === "string" && item[key]) keptIds.add(item[key]);
+          }
+        } else if (item !== undefined && item !== null) {
+          const textId = String(item).trim();
+          if (textId) keptIds.add(textId);
+        }
+      }
+      if (wantsCurrent) {
+        if (currentTarget) {
+          keptIds.add(currentTarget);
+        } else {
+          const all = await listTabs();
+          const active = all.find((t) => t.active || t.current);
+          if (active) {
+            if (typeof active.targetId === "string" && active.targetId) {
+              currentTarget = active.targetId;
+              keptIds.add(active.targetId);
+            }
+            if (typeof active.tabId === "string" && active.tabId) keptIds.add(active.tabId);
+            if (typeof active.appTabId === "string" && active.appTabId) keptIds.add(active.appTabId);
+            if (typeof active.label === "string" && active.label) keptIds.add(active.label);
+          }
+        }
+      }
+      targets = [...managedTabs.values()].filter((handle) => {
+        if (keptHandles.has(handle)) return false;
+        const tr = pageTrackers.get(handle);
+        if (tr && tr.owned === false) return false;
+        if (tr && ((tr.targetId && keptIds.has(tr.targetId)) || (tr.tabId && keptIds.has(tr.tabId)) || (tr.appTabId && keptIds.has(tr.appTabId)) || (tr.label && keptIds.has(tr.label)))) return false;
+        return true;
+      });
+    } else {
+      throw new TypeError("closeTabs() takes an array of tabs or { keep: [...] }");
+    }
     if (targets.length === 0) return [];
     const settled = await closeSettled(targets);
     return settled.map((item) => (item.status === "fulfilled" ? item.value : { error: String(item.reason && item.reason.message ? item.reason.message : item.reason) }));
+  };
+  const keepTabs = async (...items) => {
+    const flat = items.flatMap((item) => (Array.isArray(item) ? item : [item]));
+    const ids = [];
+    for (const item of flat) {
+      if (item === undefined || item === null) continue;
+      if (isPageHandle(item)) {
+        const tr = pageTrackers.get(item);
+        if (tr) {
+          if (tr.targetId) ids.push(tr.targetId);
+          if (tr.tabId) ids.push(tr.tabId);
+          if (tr.appTabId) ids.push(tr.appTabId);
+          if (tr.label) ids.push(tr.label);
+        } else {
+          ids.push("__current__");
+        }
+      } else if (plainObject(item)) {
+        for (const key of ["targetId", "tabId", "appTabId", "id", "label"]) {
+          if (typeof item[key] === "string" && item[key]) ids.push(item[key]);
+        }
+      } else {
+        const textId = String(item).trim();
+        if (textId) ids.push(textId);
+      }
+    }
+    if (ids.length === 0) return [];
+    const answer = await request("keepTabs", { items: ids });
+    return plainObject(answer.data) && Array.isArray(answer.data.kept) ? answer.data.kept : ids;
   };
   const makePageHandle = (info, ownedDefault) => {
     const facts = plainObject(info) ? info : {};
     const targetId = typeof facts.targetId === "string" && facts.targetId ? facts.targetId : null;
     const tabId = typeof facts.tabId === "string" && facts.tabId ? facts.tabId : typeof facts.id === "string" && facts.id ? facts.id : null;
+    const appTabId = typeof facts.appTabId === "string" && facts.appTabId ? facts.appTabId : null;
     const url = typeof facts.url === "string" ? facts.url : "";
+    const label = typeof facts.label === "string" && facts.label ? facts.label : null;
     const owned = typeof facts.openedBySession === "boolean" ? facts.openedBySession : typeof facts.owned === "boolean" ? facts.owned : Boolean(ownedDefault);
     if (targetId && managedTabs.has(targetId)) {
       const existing = managedTabs.get(targetId);
       const existingTracker = pageTrackers.get(existing);
-      if (existingTracker && url) existingTracker.url = url;
+      if (existingTracker) {
+        if (url) existingTracker.url = url;
+        if (label) existingTracker.label = label;
+        if (appTabId) existingTracker.appTabId = appTabId;
+      }
       return existing;
     }
-    const tracker = { tabId, targetId, url, owned };
+    const tracker = { tabId, appTabId, targetId, url, owned, label };
     const handle = makePageApi(targetId, tracker, closeTab);
     if (targetId || tabId) managedTabs.set(targetId || tabId, handle);
     return handle;
@@ -1651,7 +1779,8 @@
     if (opts.activate === true) req.activate = true;
     if (opts.keepBackground === true) req.keepBackground = true;
     const answer = await request("call", req);
-    return makePageHandle(answer.data, true);
+    const info = plainObject(answer.data) && opts.label && !answer.data.label ? { ...answer.data, label: String(opts.label) } : answer.data;
+    return makePageHandle(info, true);
   };
   const OPEN_TABS_CONCURRENCY = 6;
   const openTabsTracked = async (urls, options, openedOut) => {
@@ -2180,6 +2309,7 @@
   define("closeTab", closeTab);
   define("closeTabs", closeTabs);
   define("closeAllTabs", closeTabs);
+  define("keepTabs", keepTabs);
   define("attachTab", attachTab);
   define("attachBrowserTab", attachTab);
   define("attachActiveTab", attachActiveTab);

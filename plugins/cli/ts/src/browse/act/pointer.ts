@@ -1,5 +1,5 @@
 import { shield, sleep } from "../cdp/cancel.ts";
-import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { roundCoordinate } from "../input/human.ts";
 import { humanScroll } from "../input/mouse.ts";
 import { inputOf } from "../input/input.ts";
@@ -17,7 +17,7 @@ import { flag } from "../metrics.ts";
 import { localRootOffset, mapLocalPoint, sendIn } from "../state/frames.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { State } from "../state/state.ts";
-import { canUseNativeInput, nativeKey, nativeMouseClick, nativeMouseMove, nativeWheel } from "../state/tabtools.ts";
+import { canUseNativeClickBatch, canUseNativeInput, MAX_CLICK_BATCH_DELAY_MS, MAX_CLICK_BATCH_POINTS, nativeKey, nativeMouseClick, nativeMouseClickBatch, nativeMouseMove, nativeWheel } from "../state/tabtools.ts";
 import { monotonic } from "../state/wait.ts";
 import { asRecord, clickStateChanged, type Counts, expectInput, mouseButton, overFrame, poll, rect, viewport, type Viewport } from "./common.ts";
 import { type Blocker, blockerPhrase, type CoverAt, findBlocker, noteObstruction, type Obstruction } from "./obstruction.ts";
@@ -1192,6 +1192,113 @@ export async function mouseClickAt(page: Page, x: number, y: number, button: str
     () => input.gesture("mouse click", press, { allowHidden: allowNativeClick }),
     over ? {} : { "mousedown|pointerdown": count, "mouseup|pointerup|pointercancel": count },
     "The mouse click",
+  );
+}
+
+export type MouseClickBatchOptions = { button?: string; count?: number; delayMs?: number; humanize?: boolean };
+export type MouseStrokeOptions = { button?: string; delayMs?: number; humanize?: boolean };
+
+function validateBatchPoints(points: readonly (readonly [number, number])[], minPoints: number, label: string): [number, number][] {
+  if (points.length < minPoints || points.length > MAX_CLICK_BATCH_POINTS) {
+    throw new Usage(`${label} takes between ${minPoints} and ${MAX_CLICK_BATCH_POINTS} points`);
+  }
+  const out: [number, number][] = [];
+  for (const point of points) {
+    if (!Array.isArray(point) || point.length !== 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+      throw new Usage(`${label} points must be finite [x, y] pairs`);
+    }
+    out.push([point[0], point[1]]);
+  }
+  return out;
+}
+
+function validateBatchDelay(delayMs: number | undefined): number {
+  const value = delayMs ?? 0;
+  if (!Number.isInteger(value) || value < 0 || value > MAX_CLICK_BATCH_DELAY_MS) {
+    throw new Usage(`delayMs must be an integer between 0 and ${MAX_CLICK_BATCH_DELAY_MS}`);
+  }
+  return value;
+}
+
+export async function mouseClickBatch(
+  page: Page,
+  points: readonly (readonly [number, number])[],
+  options: MouseClickBatchOptions = {},
+): Promise<void> {
+  const coords = validateBatchPoints(points, 1, "mouse click-batch");
+  const which = mouseButton(options.button ?? "left");
+  const count = options.count ?? 1;
+  if (!Number.isInteger(count) || count < 1 || count > 3) throw new Usage("--count must be 1, 2 or 3");
+  const delayMs = validateBatchDelay(options.delayMs);
+  const humanize = Boolean(options.humanize);
+  const input = inputOf(page);
+  const mouse = input.pointer;
+  const allowNative = !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const last = coords[coords.length - 1] as [number, number];
+  await input.gesture(
+    "mouse click-batch",
+    async () => {
+      if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
+        const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
+        if (await nativeMouseClickBatch(page, rounded, { mode: "click", button: which, clickCount: count, delayMs })) {
+          mouse.position = [last[0], last[1]];
+          return;
+        }
+        await page.requireVisible();
+      }
+      for (let i = 0; i < coords.length; i += 1) {
+        if (i > 0 && delayMs > 0) await sleep(delayMs / 1000);
+        const [x, y] = coords[i] as [number, number];
+        if (humanize) {
+          await mouse.click(x, y, which, count, true, false);
+          continue;
+        }
+        await mouse.dispatchMove(x, y);
+        for (let number = 1; number <= count; number += 1) {
+          await mouse.dispatchButton("mousePressed", which, number);
+          await mouse.dispatchButton("mouseReleased", which, number);
+        }
+      }
+    },
+    { allowHidden: allowNative },
+  );
+}
+
+export async function mouseStroke(
+  page: Page,
+  points: readonly (readonly [number, number])[],
+  options: MouseStrokeOptions = {},
+): Promise<void> {
+  const coords = validateBatchPoints(points, 2, "mouse stroke");
+  const which = mouseButton(options.button ?? "left");
+  const delayMs = validateBatchDelay(options.delayMs);
+  const humanize = Boolean(options.humanize);
+  const input = inputOf(page);
+  const mouse = input.pointer;
+  const allowNative = !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const last = coords[coords.length - 1] as [number, number];
+  await input.gesture(
+    "mouse stroke",
+    async () => {
+      if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
+        const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
+        if (await nativeMouseClickBatch(page, rounded, { mode: "stroke", button: which, clickCount: 1, delayMs })) {
+          mouse.position = [last[0], last[1]];
+          return;
+        }
+        await page.requireVisible();
+      }
+      const [startX, startY] = coords[0] as [number, number];
+      await mouse.move(startX, startY, humanize);
+      await mouse.down(which);
+      for (let i = 1; i < coords.length; i += 1) {
+        if (delayMs > 0) await sleep(delayMs / 1000);
+        const [x, y] = coords[i] as [number, number];
+        await mouse.move(x, y, humanize);
+      }
+      await mouse.up(which);
+    },
+    { allowHidden: allowNative },
   );
 }
 

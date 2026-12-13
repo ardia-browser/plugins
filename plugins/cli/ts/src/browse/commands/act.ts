@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { opaqueSlot } from "../opaque.ts";
 import os from "node:os";
 import path from "node:path";
-import { click, hover, mouseClickAt, type Position, tap, TOUCH_OFF } from "../act/pointer.ts";
+import { click, hover, mouseClickAt, mouseClickBatch, mouseStroke, type Position, tap, TOUCH_OFF } from "../act/pointer.ts";
 import { drag, listAfter, listBefore } from "../act/drag.ts";
 import { uploadFiles } from "../act/upload.ts";
 import { hoverResult, markOverlays, revealedAfter } from "../act/reveal.ts";
@@ -24,7 +24,7 @@ import { flag } from "../metrics.ts";
 import { parseRef } from "../state/refs.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
-import { canUseNativeInput, nativeText } from "../state/tabtools.ts";
+import { canUseNativeInput, MAX_CLICK_BATCH_DELAY_MS, MAX_CLICK_BATCH_POINTS, nativeText } from "../state/tabtools.ts";
 import { newTab } from "./core.ts";
 import { isSecret, markSecret } from "../state/secrets.ts";
 import { targetScope, withTarget } from "../state/state.ts";
@@ -821,14 +821,77 @@ async function cmdScrollintoview(ctx: Ctx, argv: string[]): Promise<Result> {
   return new Result({ scrolled: args[0] });
 }
 
+function parseDelayMs(raw: unknown): number {
+  if (raw === undefined || raw === null) return 0;
+  const text = String(raw).trim();
+  const value = text === "" ? Number.NaN : Number(text);
+  if (!Number.isInteger(value) || value < 0 || value > MAX_CLICK_BATCH_DELAY_MS) {
+    throw new Usage(`--delay must be a whole number between 0 and ${MAX_CLICK_BATCH_DELAY_MS} ms`);
+  }
+  return value;
+}
+
+function parsePointBatch(rawArgs: readonly string[], minPoints: number, label: string): [number, number][] {
+  if (rawArgs.length === 0) throw new Usage(`Usage: ardia browse ${label} <json-or-x,y...>`);
+  const points: [number, number][] = [];
+  if (rawArgs.length === 1 && (rawArgs[0] as string).trim().startsWith("[")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawArgs[0] as string);
+    } catch {
+      throw new Usage(`${label} JSON must be an array of [x, y] pairs or { x, y } objects`);
+    }
+    if (!Array.isArray(parsed)) throw new Usage(`${label} JSON must be an array of [x, y] pairs or { x, y } objects`);
+    for (const item of parsed) {
+      if (Array.isArray(item) && item.length === 2 && typeof item[0] === "number" && typeof item[1] === "number" && Number.isFinite(item[0]) && Number.isFinite(item[1])) {
+        points.push([item[0], item[1]]);
+      } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        if (typeof obj["x"] === "number" && typeof obj["y"] === "number" && Number.isFinite(obj["x"]) && Number.isFinite(obj["y"])) {
+          points.push([obj["x"], obj["y"]]);
+        } else {
+          throw new Usage(`${label} points must be finite [x, y] pairs or { x, y } objects`);
+        }
+      } else {
+        throw new Usage(`${label} points must be finite [x, y] pairs or { x, y } objects`);
+      }
+    }
+  } else {
+    for (const token of rawArgs) {
+      const parts = token.split(",");
+      if (parts.length !== 2 || !parts[0]?.trim() || !parts[1]?.trim()) {
+        throw new Usage(`${label} points must be x,y pairs or a JSON array of [x, y] / { x, y }`);
+      }
+      points.push([finiteCoord(parts[0].trim(), "x"), finiteCoord(parts[1].trim(), "y")]);
+    }
+  }
+  if (points.length < minPoints || points.length > MAX_CLICK_BATCH_POINTS) {
+    throw new Usage(`${label} takes between ${minPoints} and ${MAX_CLICK_BATCH_POINTS} points`);
+  }
+  return points;
+}
+
 async function cmdMouse(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool", "--button": "value", "--count": "value" });
-  need(args, 1, "mouse click <x> <y> [button] | dblclick <x> <y> [button] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx]");
+  const [options, args] = parse(argv, { "--no-humanize": "bool", "--button": "value", "--count": "value", "--delay": "value" });
+  need(args, 1, "mouse click <x> <y> [button] | dblclick <x> <y> [button] | click-batch <points> | stroke <points> | move <x> <y> | down [button] | up [button] | wheel <dy> [dx]");
   const page = await ctx.state.page();
   const input = inputOf(page);
   const mouse = input.pointer;
   const humanize = humanizing(ctx, options);
   const action = args[0];
+  if (action === "click-batch" || action === "stroke") {
+    const stroke = action === "stroke";
+    if (stroke && options["count"] !== undefined) throw new Usage("mouse stroke doesn't take --count");
+    const points = parsePointBatch(args.slice(1), stroke ? 2 : 1, `mouse ${action}`);
+    const button = mouseButton((options["button"] as string | undefined) ?? "left");
+    const count = stroke ? 1 : options["count"] !== undefined ? parseClickCount(options["count"]) : 1;
+    const delayMs = parseDelayMs(options["delay"]);
+    flag("mouse_click", true);
+    const [, report] = await observe(ctx, page, () =>
+      stroke ? mouseStroke(page, points, { button, delayMs, humanize }) : mouseClickBatch(page, points, { button, count, delayMs, humanize }),
+    );
+    return attach(new Result({ mode: stroke ? "stroke" : "click", count, points: points.length, button }), report);
+  }
   if (action === "click" || action === "dblclick") {
     need(args, 3, `mouse ${action} <x> <y> [button]`);
     const x = finiteCoord(args[1] as string, "x");
