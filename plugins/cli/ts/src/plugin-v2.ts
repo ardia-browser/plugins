@@ -1,6 +1,6 @@
 import { checkManifest } from "./app-manifest/pluginManifest.ts";
 import { Float, type JsonObject, type Value } from "./json.ts";
-import { defaultReservations, type PluginReservations } from "./plugin-reservations.ts";
+import { defaultReservations, officialFlagProblems, type PluginReservations } from "./plugin-reservations.ts";
 import { isDict, isList } from "./util/values.ts";
 
 export function plain(value: Value): unknown {
@@ -36,6 +36,7 @@ export function v2Problems(
     if ((decides.includes(name) || !untabbed.includes(name)) && !manifest.permissions.tabs) problems.push(`contributes.hooks[${index}]: ${name} needs the tabs permission`);
   });
   const isOfficial = allowOfficial && manifest.official && reservations.plugins.has(manifest.name);
+  problems.push(...officialFlagProblems(manifest.official, manifest.alwaysOn, manifest.autoInstall, isOfficial, allowOfficial));
   manifest.programs.forEach((program, index) => {
     const at = `contributes.programs[${index}]`;
     const owner = reservations.programs.get(program.name);

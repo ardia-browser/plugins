@@ -415,4 +415,70 @@ describe("reserved program names and claim rules across v1, v2, and v3", () => {
     expect(checked.code).toBe(1);
     expect(checked.stdout.join("\n")).toContain("program ardia is kept for Ardia's official cli plugin");
   });
+
+  test("v1 and v2: official, alwaysOn, and autoInstall flags are rejected on non-official or user-installed plugins", async () => {
+    const { dataDir, srcDir } = makeSandbox("v1-v2-official-flags");
+    const v2Spoof = writePlugin(path.join(srcDir, "v2-spoof"), {
+      manifest: 2,
+      name: "v2-spoof",
+      title: "V2 Spoof",
+      official: true,
+      alwaysOn: true,
+      autoInstall: true,
+      contributes: {
+        programs: [{ name: "v2-spoof", path: "bin/v2-spoof" }],
+      },
+    });
+    const checkedV2 = await runCheck(dataDir, v2Spoof);
+    expect(checkedV2.code).toBe(1);
+    const outV2 = checkedV2.stdout.join("\n");
+    expect(outV2).toContain("official is only for plugins Ardia's catalog lists");
+    expect(outV2).toContain("alwaysOn is only for Ardia's official plugins");
+    expect(outV2).toContain("autoInstall is only for Ardia's official plugins");
+
+    const installedV2 = await runInstall(dataDir, v2Spoof);
+    expect(installedV2.code).toBe(1);
+    const errV2 = installedV2.stderr.join("\n");
+    expect(errV2).toContain("official is only for Ardia's official plugins");
+    expect(errV2).toContain("alwaysOn is only for Ardia's official plugins");
+    expect(errV2).toContain("autoInstall is only for Ardia's official plugins");
+    expect(fs.existsSync(path.join(dataDir, "config", "plugins", "v2-spoof"))).toBe(false);
+
+    const v1Spoof = writePlugin(path.join(srcDir, "v1-spoof"), {
+      manifest: 1,
+      name: "v1-spoof",
+      title: "V1 Spoof",
+      official: true,
+      alwaysOn: true,
+      autoInstall: true,
+      programs: [{ name: "v1-spoof", path: "bin/v1-spoof" }],
+    });
+    const checkedV1 = await runCheck(dataDir, v1Spoof);
+    expect(checkedV1.code).toBe(1);
+    const outV1 = checkedV1.stdout.join("\n");
+    expect(outV1).toContain("official is only for plugins Ardia's catalog lists");
+    expect(outV1).toContain("alwaysOn is only for Ardia's official plugins");
+    expect(outV1).toContain("autoInstall is only for Ardia's official plugins");
+
+    const installedV1 = await runInstall(dataDir, v1Spoof);
+    expect(installedV1.code).toBe(1);
+    expect(fs.existsSync(path.join(dataDir, "config", "plugins", "v1-spoof"))).toBe(false);
+
+    const v2Cli = writePlugin(path.join(srcDir, "v2-cli"), {
+      manifest: 2,
+      name: "cli",
+      title: "Command Line",
+      official: true,
+      alwaysOn: true,
+      autoInstall: true,
+      contributes: {
+        programs: [{ name: "ardia", path: "bin/ardia", claim: true }],
+      },
+    });
+    expect((await runCheck(dataDir, v2Cli)).code).toBe(0);
+    const installedCli = await runInstall(dataDir, v2Cli);
+    expect(installedCli.code).toBe(1);
+    expect(installedCli.stderr.join("\n")).toContain("official is only for Ardia's official plugins");
+    expect(fs.existsSync(path.join(dataDir, "config", "plugins", "cli"))).toBe(false);
+  });
 });

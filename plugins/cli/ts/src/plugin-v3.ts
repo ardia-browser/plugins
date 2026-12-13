@@ -1,6 +1,6 @@
 import { LIMITS, NAME, UNSAFE_TEXT, VERSION } from "./app-manifest/pluginChecks.ts";
 import type { JsonObject, Value } from "./json.ts";
-import { defaultReservations, type PluginReservations } from "./plugin-reservations.ts";
+import { defaultReservations, officialFlagProblems, type PluginReservations } from "./plugin-reservations.ts";
 import { isDict, isList } from "./util/values.ts";
 
 const ID_V3 = /^[a-z0-9][a-z0-9-]{0,63}$/u;
@@ -177,12 +177,7 @@ export function v3Problems(
   const official = doc.get("official") === true;
   const alwaysOn = doc.get("alwaysOn") === true;
   const isOfficial = allowOfficial && official && reservations.plugins.has(pluginId);
-  if (official && !isOfficial) {
-    problems.push(allowOfficial ? "official is only for plugins Ardia's catalog lists" : "official is only for Ardia's official plugins");
-  }
-  if (alwaysOn && !isOfficial) {
-    problems.push("alwaysOn is only for Ardia's official plugins");
-  }
+  problems.push(...officialFlagProblems(official, alwaysOn, false, isOfficial, allowOfficial));
   const telemetry = doc.get("telemetry");
   if (telemetry !== undefined) {
     if (!isDict(telemetry)) {

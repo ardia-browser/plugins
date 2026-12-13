@@ -17,6 +17,26 @@ export function defaultReservations(): PluginReservations {
   };
 }
 
+export function officialFlagProblems(
+  official: boolean,
+  alwaysOn: boolean,
+  autoInstall: boolean,
+  isOfficial: boolean,
+  allowOfficial: boolean,
+): string[] {
+  const problems: string[] = [];
+  if (official && !isOfficial) {
+    problems.push(allowOfficial ? "official is only for plugins Ardia's catalog lists" : "official is only for Ardia's official plugins");
+  }
+  if (alwaysOn && !isOfficial) {
+    problems.push("alwaysOn is only for Ardia's official plugins");
+  }
+  if (autoInstall && !isOfficial) {
+    problems.push("autoInstall is only for Ardia's official plugins");
+  }
+  return problems;
+}
+
 export function reservationsOf(rules: JsonObject): PluginReservations {
   const plugins = new Set(DEFAULT_OFFICIAL_PLUGINS);
   const programs = new Map(DEFAULT_RESERVED_PROGRAMS);

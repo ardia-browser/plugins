@@ -2,7 +2,7 @@ import type { Args } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import type { JsonObject, Value } from "./json.ts";
 import { formatPath, validate } from "./schema-check.ts";
-import { type PluginReservations, reservationsOf } from "./plugin-reservations.ts";
+import { type PluginReservations, officialFlagProblems, reservationsOf } from "./plugin-reservations.ts";
 import { v2Defaults, v2Problems } from "./plugin-v2.ts";
 import { isV3Id, v3Problems } from "./plugin-v3.ts";
 import shippedSchema from "../assets/plugin.schema.json" with { type: "text" };
@@ -144,7 +144,10 @@ function ruleProblems(doc: JsonObject, rules: JsonObject, reservations: PluginRe
   const problems: string[] = [];
   const pluginName = typeof doc.get("name") === "string" ? (doc.get("name") as string) : undefined;
   const official = doc.get("official") === true;
+  const alwaysOn = doc.get("alwaysOn") === true;
+  const autoInstall = doc.get("autoInstall") === true;
   const isOfficial = allowOfficial && official && pluginName !== undefined && reservations.plugins.has(pluginName);
+  problems.push(...officialFlagProblems(official, alwaysOn, autoInstall, isOfficial, allowOfficial));
   programs.forEach((program, index) => {
     const progName = program.get("name");
     if (typeof progName !== "string") return;
