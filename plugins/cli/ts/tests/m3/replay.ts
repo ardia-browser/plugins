@@ -467,12 +467,19 @@ export class ReplayConn {
   private skipElasticBlockers(at: number): boolean {
     const head = this.outgoing[at];
     if (!head) return false;
-    const waitingForReply = this.requests.some((request) => request.consumed && request.response && !request.response.sent);
+    const waiting = this.requests.filter((request) => request.consumed && request.response && !request.response.sent);
+    const waitingForReply = waiting.length > 0;
     const waitingForEvent = head.respondsTo === null;
     if (!waitingForReply && !waitingForEvent) return false;
     const limit = Math.max(head.after, head.respondsTo?.index ?? -1);
     const unconsumed = this.requests.filter((request) => request.index <= limit && !request.consumed && !request.skipped);
-    const allow = (request: Recorded) => (waitingForReply ? this.skippable(request) : request.abandoned || readyStateProbe(parse(request.form) ?? {}));
+    const allow = (request: Recorded) => {
+      if (waitingForReply) {
+        if (request.abandoned || this.elastic.repeats(request.form)) return true;
+        return request.optional && waiting.some((item) => item.index > request.index && item.step !== request.step);
+      }
+      return request.abandoned || readyStateProbe(parse(request.form) ?? {});
+    };
     if (waitingForEvent && !waitingForReply && unconsumed.some((request) => !allow(request))) return false;
     const blockers = unconsumed.filter(allow);
     if (blockers.length === 0) return false;

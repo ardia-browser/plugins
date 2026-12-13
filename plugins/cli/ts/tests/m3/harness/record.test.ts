@@ -352,6 +352,35 @@ describe("a TypeScript recording replays literally", () => {
     expect(sent.map((message) => message["id"]).sort()).toEqual([20, 21]);
   });
 
+  test("concurrent requests inside an unstable step survive a hoist delay when they swap order", async () => {
+    const session = "S1";
+    const reqA = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => 'a'", objectId: "-1.2.1" }, sessionId: session };
+    const reqB = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => 'b'", objectId: "-1.2.1" }, sessionId: session };
+    const recorded: Entry[] = [
+      { k: "mark", t: 0, step: 3 },
+      { k: "out", c: 0, t: 1, m: JSON.stringify({ id: 1, ...reqA }) },
+      { k: "out", c: 0, t: 2, m: JSON.stringify({ id: 2, ...reqB }) },
+      { k: "in", c: 0, t: 3, m: JSON.stringify({ id: 1, result: { result: { value: "a" } }, sessionId: session }) },
+      { k: "in", c: 0, t: 4, m: JSON.stringify({ id: 2, result: { result: { value: "b" } }, sessionId: session }) },
+    ];
+    const sent: Record<string, unknown>[] = [];
+    const failures: string[] = [];
+    const replay = new ReplayConn(recorded, {
+      batch: (work) => work(),
+      send: (text) => sent.push(JSON.parse(text) as Record<string, unknown>),
+      close: () => {},
+      note: () => {},
+      fail: (report) => failures.push(report),
+    }, { lookahead: 8, repeats: () => false }, undefined, undefined, false, true, new Set(["3"]));
+    replay.start();
+    replay.request(JSON.stringify({ id: 20, ...reqB }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    replay.request(JSON.stringify({ id: 21, ...reqA }));
+    expect(failures).toEqual([]);
+    expect(replay.remaining()).toEqual([]);
+    expect(sent.map((message) => message["id"]).sort()).toEqual([20, 21]);
+  });
+
   test("an abandoned createIsolatedWorld before frameNavigated unblocks navigation events while the real world creation stays required", async () => {
     const session = "S1";
     const nav = { method: "Page.navigate", params: { url: "http://127.0.0.1:9619/a.html" }, sessionId: session };
