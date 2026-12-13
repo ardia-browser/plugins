@@ -1146,12 +1146,41 @@ function serveDisplay(run: ScriptRun, request: Request): Answer {
   );
 }
 
-function serveKeepTabs(run: ScriptRun, request: Request): Answer {
+async function resolveCurrentForKeep(run: ScriptRun): Promise<string | null> {
+  const state = run.ctx.state;
+  if (state.current !== null) return state.current;
+  if (await run.adoptActiveTab()) return state.current;
+  try {
+    await state.connect();
+    await state.refreshTargets();
+    const active = await state.activeTarget();
+    if (typeof active === "string" && state.targetInfos.has(active)) return active;
+    const shown = await state.shownTarget();
+    if (shown !== null) return shown;
+    if (state.hadTab) return (await state.page()).targetId;
+  } catch (error) {
+    if (error instanceof Cancelled || error instanceof ConnectionLost) throw error;
+  }
+  const first = state.targetInfos.keys().next().value;
+  return typeof first === "string" ? first : null;
+}
+
+async function serveKeepTabs(run: ScriptRun, request: Request): Promise<Answer> {
   const raw = request["items"];
   if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
     return { ok: false, error: "keepTabs() takes page handles, tab ids, targetIds, labels, or \"all\"", code: "usage" };
   }
-  const kept = run.markKept(raw);
+  const items: string[] = [];
+  let resolvedCurrent: string | null | undefined;
+  for (const entry of raw) {
+    if (entry.trim() === "__current__") {
+      if (resolvedCurrent === undefined) resolvedCurrent = await resolveCurrentForKeep(run);
+      if (resolvedCurrent !== null) items.push(resolvedCurrent);
+    } else {
+      items.push(entry);
+    }
+  }
+  const kept = run.markKept(items);
   return { ok: true, text: "", data: { kept, all: run.keepAllInRun } };
 }
 
@@ -1297,7 +1326,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
-    else if (request.op === "keepTabs") answer = serveKeepTabs(run, request);
+    else if (request.op === "keepTabs") answer = await serveKeepTabs(run, request);
     else if (request.op === "waitEvent") answer = await serveWaitEvent(run, request);
     else answer = { ok: false, error: `unknown script call ${JSON.stringify(request.op.slice(0, 40))}`, code: "usage" };
   } catch (error) {
@@ -1687,7 +1716,7 @@ export async function cmdScript(ctx: Ctx, argv: string[]): Promise<Result> {
   const repl = reset || Boolean(options["repl"] || options["persist"] || ctx.options["repl"] || ctx.options["persist"]);
   const autoClose = Boolean(options["close"] || options["ephemeral"] || options["cleanup"] || ctx.options["ephemeral"]);
   const keepRaw = (options["keep"] as string[] | undefined) ?? [];
-  const keep = keepRaw.flatMap((entry) => entry.split(",")).map((entry) => entry.trim()).filter(Boolean);
+  const keep = keepRaw.map((entry) => entry.trim()).filter(Boolean);
   if (keepRaw.length > 0 && keep.length === 0) throw new Usage("--keep takes a tab label, tab id (like t2), targetId, or all");
   if (keep.length > 0 && !autoClose) throw new Usage("--keep goes with --close (e.g. ardia browse script --close --keep results)");
   const source = ctx.stdin || "";

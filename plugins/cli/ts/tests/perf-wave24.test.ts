@@ -546,11 +546,14 @@ describe("Wave 24: event-driven wait --url, single-call wait selector, and state
     expect(shortScrolled).toBe(false);
 
     let hiddenRafCalled = false;
-    let hiddenTop = 40;
+    let hiddenTimeoutCalled = false;
+    let hiddenTop = 240;
     let hiddenLeft = 5;
     let hiddenLazy = false;
+    const seenAtSettle: number[] = [];
     const instantCalls: { left: number; top: number; behavior?: string }[] = [];
     const hiddenScroller = {
+      nodeType: 1,
       scrollHeight: 2000,
       clientHeight: 500,
       get scrollTop() { return hiddenTop; },
@@ -566,6 +569,23 @@ describe("Wave 24: event-driven wait --url, single-call wait selector, and state
       parentElement: null,
     };
     let hiddenNow = 0;
+    class FakeChannel {
+      port1: { onmessage: (() => void) | null; close: () => void };
+      port2: { postMessage: () => void; close: () => void };
+      constructor() {
+        const self = this;
+        this.port1 = { onmessage: null, close: () => {} };
+        this.port2 = {
+          postMessage: () => {
+            queueMicrotask(() => {
+              seenAtSettle.push(hiddenTop);
+              self.port1.onmessage?.();
+            });
+          },
+          close: () => {},
+        };
+      }
+    }
     const hiddenFn = new Function(
       "document",
       "window",
@@ -573,6 +593,7 @@ describe("Wave 24: event-driven wait --url, single-call wait selector, and state
       "requestAnimationFrame",
       "performance",
       "setTimeout",
+      "MessageChannel",
       "ardiaBrowse",
       `return (${SCROLL_DISCOVER_FORM});`,
     )(
@@ -580,17 +601,80 @@ describe("Wave 24: event-driven wait --url, single-call wait selector, and state
       { innerHeight: 500 },
       () => ({ overflowY: "auto" }),
       () => { hiddenRafCalled = true; },
-      { now: () => (hiddenNow += 10) },
-      (cb: () => void) => cb(),
+      { now: () => (hiddenNow += 5) },
+      () => { hiddenTimeoutCalled = true; },
+      FakeChannel,
       { query: () => hiddenScroller },
     ) as (s: string | null) => Promise<boolean>;
     expect(await hiddenFn(null)).toBe(true);
     expect(hiddenRafCalled).toBe(false);
+    expect(hiddenTimeoutCalled).toBe(false);
     expect(hiddenLazy).toBe(true);
-    expect(hiddenTop).toBe(40);
+    expect(seenAtSettle[0]).toBe(0);
+    expect(hiddenTop).toBe(240);
     expect(hiddenLeft).toBe(5);
-    expect(instantCalls.length).toBeGreaterThanOrEqual(2);
+    expect(instantCalls.length).toBeGreaterThanOrEqual(4);
     expect(instantCalls.every((c) => c.behavior === "instant")).toBe(true);
-    expect(instantCalls[instantCalls.length - 1]).toEqual({ left: 5, top: 40, behavior: "instant" });
+    expect(instantCalls[0]).toEqual({ left: 5, top: 0, behavior: "instant" });
+    expect(instantCalls[instantCalls.length - 1]).toEqual({ left: 5, top: 240, behavior: "instant" });
+
+    let panelTop = 80;
+    let panelMax = 80;
+    let sidebarScrolled = false;
+    const flatDoc = { nodeType: 1, scrollHeight: 800, clientHeight: 800, scrollTop: 0, scrollLeft: 0 };
+    const sidebarScroller = {
+      nodeType: 1,
+      scrollHeight: 4000,
+      clientHeight: 600,
+      scrollTop: 0,
+      scrollLeft: 0,
+      matches: () => false,
+      querySelector: () => null,
+      scrollTo() { sidebarScrolled = true; },
+    };
+    const formPanelScroller = {
+      nodeType: 1,
+      scrollHeight: 2100,
+      clientHeight: 500,
+      get scrollTop() { return panelTop; },
+      set scrollTop(v: number) { panelTop = v; if (v > panelMax) panelMax = v; },
+      scrollLeft: 0,
+      matches: () => false,
+      querySelector: (sel: string) => (sel.includes("input") ? {} : null),
+      scrollTo(opts: { left: number; top: number; behavior?: string }) {
+        panelTop = opts.top;
+        if (opts.top > panelMax) panelMax = opts.top;
+      },
+    };
+    let panelNow = 0;
+    const panelFn = new Function(
+      "document",
+      "window",
+      "getComputedStyle",
+      "requestAnimationFrame",
+      "performance",
+      "setTimeout",
+      "MessageChannel",
+      "ardiaBrowse",
+      `return (${SCROLL_DISCOVER_FORM});`,
+    )(
+      {
+        visibilityState: "hidden",
+        scrollingElement: flatDoc,
+        documentElement: flatDoc,
+        body: { querySelectorAll: () => [sidebarScroller, formPanelScroller] },
+      },
+      { innerHeight: 800 },
+      () => ({ overflowY: "auto" }),
+      () => {},
+      { now: () => (panelNow += 5) },
+      () => {},
+      undefined,
+      { query: () => null },
+    ) as (s: string | null) => Promise<boolean>;
+    expect(await panelFn(null)).toBe(true);
+    expect(sidebarScrolled).toBe(false);
+    expect(panelMax).toBeGreaterThanOrEqual(1200);
+    expect(panelTop).toBe(80);
   });
 });

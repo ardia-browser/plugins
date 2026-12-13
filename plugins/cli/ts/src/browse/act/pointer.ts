@@ -1220,6 +1220,18 @@ function validateBatchDelay(delayMs: number | undefined): number {
   return value;
 }
 
+async function anyOverFrame(page: Page, points: readonly [number, number][]): Promise<boolean> {
+  if (page.frames.size <= 1) {
+    const over = Boolean(await page.call("(pts) => pts.some(([x, y]) => ardiaBrowse.overFrame(x, y))", [points], { frame: page.mainFrame, read: true }));
+    if (over) flag("input_in_inner_frame", true);
+    return over;
+  }
+  for (const [x, y] of points) {
+    if (await overFrame(page, x, y)) return true;
+  }
+  return false;
+}
+
 export async function mouseClickBatch(
   page: Page,
   points: readonly (readonly [number, number])[],
@@ -1234,33 +1246,38 @@ export async function mouseClickBatch(
   const input = inputOf(page);
   const mouse = input.pointer;
   const allowNative = !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const anyOver = await anyOverFrame(page, coords);
+  const expectedPresses = coords.length * count;
   const last = coords[coords.length - 1] as [number, number];
-  await input.gesture(
-    "mouse click-batch",
-    async () => {
-      if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
-        const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
-        if (await nativeMouseClickBatch(page, rounded, { mode: "click", button: which, clickCount: count, delayMs })) {
-          mouse.position = [last[0], last[1]];
-          return;
-        }
-        await page.requireVisible();
+  const run = async () => {
+    if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
+      const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
+      if (await nativeMouseClickBatch(page, rounded, { mode: "click", button: which, clickCount: count, delayMs })) {
+        mouse.position = [last[0], last[1]];
+        return;
       }
-      for (let i = 0; i < coords.length; i += 1) {
-        if (i > 0 && delayMs > 0) await sleep(delayMs / 1000);
-        const [x, y] = coords[i] as [number, number];
-        if (humanize) {
-          await mouse.click(x, y, which, count, true, false);
-          continue;
-        }
-        await mouse.dispatchMove(x, y);
-        for (let number = 1; number <= count; number += 1) {
-          await mouse.dispatchButton("mousePressed", which, number);
-          await mouse.dispatchButton("mouseReleased", which, number);
-        }
+      await page.requireVisible();
+    }
+    for (let i = 0; i < coords.length; i += 1) {
+      if (i > 0 && delayMs > 0) await sleep(delayMs / 1000);
+      const [x, y] = coords[i] as [number, number];
+      if (humanize) {
+        await mouse.click(x, y, which, count, true, false);
+        continue;
       }
-    },
-    { allowHidden: allowNative },
+      await mouse.dispatchMove(x, y);
+      for (let number = 1; number <= count; number += 1) {
+        await mouse.dispatchButton("mousePressed", which, number);
+        await mouse.dispatchButton("mouseReleased", which, number);
+      }
+    }
+  };
+  await expectInput(
+    page,
+    page.mainFrame,
+    () => input.gesture("mouse click-batch", run, { allowHidden: allowNative }),
+    anyOver ? {} : { "mousedown|pointerdown": expectedPresses, "mouseup|pointerup|pointercancel": expectedPresses },
+    "The mouse click-batch",
   );
 }
 
@@ -1276,29 +1293,33 @@ export async function mouseStroke(
   const input = inputOf(page);
   const mouse = input.pointer;
   const allowNative = !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const anyOver = await anyOverFrame(page, coords);
   const last = coords[coords.length - 1] as [number, number];
-  await input.gesture(
-    "mouse stroke",
-    async () => {
-      if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
-        const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
-        if (await nativeMouseClickBatch(page, rounded, { mode: "stroke", button: which, clickCount: 1, delayMs })) {
-          mouse.position = [last[0], last[1]];
-          return;
-        }
-        await page.requireVisible();
+  const run = async () => {
+    if (allowNative && mouse.interception === null && mouse.pressedButton === null) {
+      const rounded = coords.map(([x, y]): [number, number] => [roundCoordinate(x), roundCoordinate(y)]);
+      if (await nativeMouseClickBatch(page, rounded, { mode: "stroke", button: which, clickCount: 1, delayMs })) {
+        mouse.position = [last[0], last[1]];
+        return;
       }
-      const [startX, startY] = coords[0] as [number, number];
-      await mouse.move(startX, startY, humanize);
-      await mouse.down(which);
-      for (let i = 1; i < coords.length; i += 1) {
-        if (delayMs > 0) await sleep(delayMs / 1000);
-        const [x, y] = coords[i] as [number, number];
-        await mouse.move(x, y, humanize);
-      }
-      await mouse.up(which);
-    },
-    { allowHidden: allowNative },
+      await page.requireVisible();
+    }
+    const [startX, startY] = coords[0] as [number, number];
+    await mouse.move(startX, startY, humanize);
+    await mouse.down(which);
+    for (let i = 1; i < coords.length; i += 1) {
+      if (delayMs > 0) await sleep(delayMs / 1000);
+      const [x, y] = coords[i] as [number, number];
+      await mouse.move(x, y, humanize);
+    }
+    await mouse.up(which);
+  };
+  await expectInput(
+    page,
+    page.mainFrame,
+    () => input.gesture("mouse stroke", run, { allowHidden: allowNative }),
+    anyOver ? {} : { "mousedown|pointerdown": 1, "mouseup|pointerup|pointercancel": 1 },
+    "The mouse stroke",
   );
 }
 

@@ -37,6 +37,7 @@ const NATIVE_FIELD = "input:not([type=hidden]):not([type=submit]):not([type=butt
 export const SCROLL_DISCOVER_FORM = `async (scope) => {
   const root = scope ? ardiaBrowse.query(scope) : document;
   if (!root) return false;
+  const formHint = "form, input, select, textarea, [role=combobox], [role=textbox]";
   const isScrollable = (el) => {
     if (!el || el.nodeType !== 1) return false;
     if (el.scrollHeight <= el.clientHeight + 160) return false;
@@ -52,7 +53,27 @@ export const SCROLL_DISCOVER_FORM = `async (scope) => {
       }
     }
   }
-  if (!scroller) scroller = document.scrollingElement || document.documentElement;
+  if (!scroller) {
+    const docScroller = document.scrollingElement || document.documentElement;
+    if (docScroller && docScroller.scrollHeight > docScroller.clientHeight + 160) {
+      scroller = docScroller;
+    } else if (!scope && document.body && typeof document.body.querySelectorAll === "function") {
+      let best = null;
+      let bestHeight = 0;
+      const allNodes = document.body.querySelectorAll("*");
+      const limit = Math.min(allNodes.length, 2000);
+      for (let idx = 0; idx < limit; idx += 1) {
+        const el = allNodes[idx];
+        if (!isScrollable(el)) continue;
+        const hasForm = (typeof el.matches === "function" && el.matches(formHint)) || (typeof el.querySelector === "function" && el.querySelector(formHint) !== null);
+        if (hasForm && el.scrollHeight > bestHeight) {
+          best = el;
+          bestHeight = el.scrollHeight;
+        }
+      }
+      scroller = best;
+    }
+  }
   if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 160) return false;
   const savedLeft = scroller.scrollLeft;
   const savedTop = scroller.scrollTop;
@@ -79,27 +100,49 @@ export const SCROLL_DISCOVER_FORM = `async (scope) => {
       });
     } else finish();
   });
+  const yieldHidden = () => new Promise((resolve) => {
+    if (typeof MessageChannel === "function") {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      };
+      ch.port2.postMessage(null);
+    } else {
+      Promise.resolve().then(resolve);
+    }
+  });
   const step = Math.max(200, Math.floor((scroller.clientHeight || window.innerHeight || 600) * 0.85));
   const deadline = performance.now() + 400;
+  const settleStep = async () => {
+    const leftBefore = deadline - performance.now();
+    if (leftBefore <= 0) return false;
+    if (document.visibilityState === "hidden") {
+      void scroller.scrollHeight;
+      await yieldHidden();
+      await yieldHidden();
+    } else {
+      await waitFrame(Math.min(50, leftBefore));
+      const leftAfter = deadline - performance.now();
+      if (leftAfter > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(20, leftAfter)));
+    }
+    return performance.now() < deadline;
+  };
   try {
     let pos = 0;
-    if (savedTop !== 0) scrollInstant(savedLeft, 0);
+    if (savedTop > 0) {
+      scrollInstant(savedLeft, 0);
+      if (!(await settleStep())) return true;
+    }
     for (let i = 0; i < 8; i += 1) {
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       const nextTop = Math.min(maxTop, pos + step);
       if (nextTop <= pos) break;
       scrollInstant(savedLeft, nextTop);
       pos = nextTop;
-      const leftBefore = deadline - performance.now();
-      if (leftBefore <= 0) break;
-      if (document.visibilityState === "hidden") {
-        await new Promise((resolve) => setTimeout(resolve, Math.min(20, leftBefore)));
-      } else {
-        await waitFrame(Math.min(50, leftBefore));
-        const leftAfter = deadline - performance.now();
-        if (leftAfter > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(20, leftAfter)));
-      }
-      if (pos >= scroller.scrollHeight - scroller.clientHeight - 4 || performance.now() >= deadline) break;
+      if (!(await settleStep())) break;
+      if (pos >= scroller.scrollHeight - scroller.clientHeight - 4) break;
     }
   } finally {
     scrollInstant(savedLeft, savedTop);

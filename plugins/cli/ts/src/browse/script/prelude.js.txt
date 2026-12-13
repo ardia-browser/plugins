@@ -1683,20 +1683,18 @@
         }
       }
       if (wantsCurrent) {
-        if (currentTarget) {
-          keptIds.add(currentTarget);
-        } else {
-          const all = await listTabs();
-          const active = all.find((t) => t.active || t.current);
-          if (active) {
-            if (typeof active.targetId === "string" && active.targetId) {
-              currentTarget = active.targetId;
-              keptIds.add(active.targetId);
-            }
-            if (typeof active.tabId === "string" && active.tabId) keptIds.add(active.tabId);
-            if (typeof active.appTabId === "string" && active.appTabId) keptIds.add(active.appTabId);
-            if (typeof active.label === "string" && active.label) keptIds.add(active.label);
+        const all = await listTabs();
+        const active = all.find((t) => t.active || t.current);
+        if (active) {
+          if (typeof active.targetId === "string" && active.targetId) {
+            currentTarget = active.targetId;
+            keptIds.add(active.targetId);
           }
+          if (typeof active.tabId === "string" && active.tabId) keptIds.add(active.tabId);
+          if (typeof active.appTabId === "string" && active.appTabId) keptIds.add(active.appTabId);
+          if (typeof active.label === "string" && active.label) keptIds.add(active.label);
+        } else if (currentTarget) {
+          keptIds.add(currentTarget);
         }
       }
       targets = [...managedTabs.values()].filter((handle) => {
@@ -1724,14 +1722,16 @@
           if (tr.targetId) ids.push(tr.targetId);
           if (tr.tabId) ids.push(tr.tabId);
           if (tr.appTabId) ids.push(tr.appTabId);
-          if (tr.label) ids.push(tr.label);
         } else {
           ids.push("__current__");
         }
       } else if (plainObject(item)) {
-        for (const key of ["targetId", "tabId", "appTabId", "id", "label"]) {
-          if (typeof item[key] === "string" && item[key]) ids.push(item[key]);
+        const canonical = [];
+        for (const key of ["targetId", "tabId", "appTabId", "id"]) {
+          if (typeof item[key] === "string" && item[key]) canonical.push(item[key]);
         }
+        if (canonical.length > 0) ids.push(...canonical);
+        else if (typeof item.label === "string" && item.label && item.label.trim() !== "all") ids.push(item.label);
       } else {
         const textId = String(item).trim();
         if (textId) ids.push(textId);

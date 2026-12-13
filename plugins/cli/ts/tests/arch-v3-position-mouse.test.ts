@@ -5,7 +5,7 @@ import { cleanMetrics } from "../src/browse/answer.ts";
 import { click, hover, mouseClickAt, mouseClickBatch, mouseStroke, PREPARE_ACTION, PREPARE_POSITIONED_ACTION } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { dispatch } from "../src/browse/commands/index.ts";
-import { Usage } from "../src/browse/daemon-errors.ts";
+import { BrowseError, OutcomeUnknown, Usage } from "../src/browse/daemon-errors.ts";
 import { inputOf, installInput } from "../src/browse/input/input.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { begin as beginFlowStep } from "../src/browse/flows/flowlog.ts";
@@ -511,5 +511,60 @@ describe("element-relative --position and mouse click", () => {
     } finally {
       dropRepl(state);
     }
+
+    const dropped = makeMockPage([0, 0, 500, 500]);
+    dropped.page.frames.set("F1", { id: "F1", parent: null, loader: "L1", url: "https://example.test/", name: "", origin: "https://example.test" });
+    dropped.page.refreshFrames = async () => dropped.page.frames;
+    let allowDeliver = 0;
+    const droppedCounts = { mousedown: 0, pointerdown: 0, mouseup: 0, pointerup: 0 };
+    dropped.page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (method === "Input.dispatchMouseEvent") {
+        if (params?.["type"] === "mousePressed" && droppedCounts.mousedown < allowDeliver) {
+          droppedCounts.mousedown += 1;
+          droppedCounts.pointerdown += 1;
+        }
+        if (params?.["type"] === "mouseReleased" && droppedCounts.mouseup < allowDeliver) {
+          droppedCounts.mouseup += 1;
+          droppedCounts.pointerup += 1;
+        }
+      }
+      return {};
+    }) as Page["send"];
+    dropped.page.call = (async (fn: string) => {
+      if (fn.includes("__ardiaInputWatch") || fn.includes("pointerdown")) return { ...droppedCounts };
+      return false;
+    }) as Page["call"];
+
+    let batchErr: unknown;
+    try {
+      await mouseClickBatch(dropped.page, [[10, 20], [30, 40]], { button: "left", count: 1, delayMs: 0 });
+    } catch (error) {
+      batchErr = error;
+    }
+    expect(batchErr).toBeInstanceOf(BrowseError);
+    expect((batchErr as BrowseError).code).toBe("input_not_delivered");
+
+    allowDeliver = 1;
+    let partialErr: unknown;
+    try {
+      await mouseClickBatch(dropped.page, [[10, 20], [30, 40]], { button: "left", count: 1, delayMs: 0 });
+    } catch (error) {
+      partialErr = error;
+    }
+    expect(partialErr).toBeInstanceOf(OutcomeUnknown);
+
+    droppedCounts.mousedown = 0;
+    droppedCounts.pointerdown = 0;
+    droppedCounts.mouseup = 0;
+    droppedCounts.pointerup = 0;
+    allowDeliver = 0;
+    let strokeErr: unknown;
+    try {
+      await mouseStroke(dropped.page, [[10, 20], [30, 40]], { button: "left", delayMs: 0 });
+    } catch (error) {
+      strokeErr = error;
+    }
+    expect(strokeErr).toBeInstanceOf(BrowseError);
+    expect((strokeErr as BrowseError).code).toBe("input_not_delivered");
   });
 });
