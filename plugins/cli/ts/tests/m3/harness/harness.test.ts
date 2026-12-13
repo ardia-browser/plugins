@@ -179,6 +179,28 @@ describe("normalize", () => {
     }
   });
 
+  test("unstable steps in replay match whether their request fired or not, while still comparing answers", () => {
+    const folder = scratch();
+    try {
+      const withCall = path.join(folder, "with.jsonl");
+      const withoutCall = path.join(folder, "without.jsonl");
+      writeFileSync(withCall, `${[
+        { k: "mark", step: 0 },
+        { k: "out", c: 0, t: 1, m: message({ id: 1, method: "Runtime.callFunctionOn", sessionId: "S", params: { functionDeclaration: "() => document.title" } }) },
+        { k: "in", c: 0, t: 2, m: message({ id: 1, result: { result: { value: "T" } }, sessionId: "S" }) },
+      ].map((line) => JSON.stringify(line)).join("\n")}\n`);
+      writeFileSync(withoutCall, `${JSON.stringify({ k: "mark", step: 0 })}\n`);
+      const sameSteps = [{ exit: 0, out: "x\n", err: "", answers: [] }];
+      const a = run({ root: "/tmp/none", transcript: withCall, steps: sameSteps, files: {}, subs: {} }, [0], null, null, true);
+      const b = run({ root: "/tmp/none", transcript: withoutCall, steps: sameSteps, files: {}, subs: {} }, [0], null, null, true);
+      expect(compared(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, LIVE)).toEqual([]);
+      const changedAnswer = run({ root: "/tmp/none", transcript: withoutCall, steps: [{ exit: 0, out: "wrong\n", err: "", answers: [] }], files: {}, subs: {} }, [0], null, null, true);
+      expect(compared(a as unknown as Record<string, unknown>, changedAnswer as unknown as Record<string, unknown>, LIVE).length).toBeGreaterThan(0);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   test("the TypeScript client's --json error code compares as Python's line without one", () => {
     const python = '{"success":false,"data":null,"error":"No dialog is currently open"}\n';
     expect(withoutClientErrorCode('{"success":false,"data":null,"error":"No dialog is currently open","code":"command_failed"}\n')).toBe(python);

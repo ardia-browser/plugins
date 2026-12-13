@@ -92,13 +92,54 @@ describe("Wave 21: event-driven waitForLoad and NetworkWatch post-busy recheck",
         });
         await tick();
         expect(navDone).toBe(false);
-        expect(evalCount).toBe(1);
+        expect(evalCount).toBe(0);
         readyState = "complete";
         page.onEvent("Page.frameNavigated", { frame: { id: "F1", url: "https://example.com/next", loaderId: "L3", name: "", securityOrigin: "https://example.com" } });
         await tick();
         expect(navDone).toBe(true);
         await navWait;
+        expect(evalCount).toBe(1);
+
+        evalCount = 0;
+        readyState = "complete";
+        let staleDone = false;
+        const staleWait = waitForLoad(page, "L5", 2, "load").then(() => {
+          staleDone = true;
+        });
+        await tick();
+        expect(staleDone).toBe(false);
+        expect(evalCount).toBe(0);
+        readyState = "loading";
+        page.onEvent("Page.frameNavigated", { frame: { id: "F1", url: "https://example.com/slow", loaderId: "L5", name: "", securityOrigin: "https://example.com" } });
+        await tick();
+        expect(staleDone).toBe(false);
+        expect(evalCount).toBe(1);
+        readyState = "complete";
+        page.onEvent("Page.loadEventFired", {});
+        await tick();
+        expect(staleDone).toBe(true);
+        await staleWait;
         expect(evalCount).toBe(2);
+
+        let reattached = 0;
+        const origReattach = ctx.state.reattach.bind(ctx.state);
+        ctx.state.reattach = (async (target) => {
+          reattached += 1;
+          await origReattach(target);
+          target.mainFrame = "F1";
+          target.frames.set("F1", { id: "F1", url: "https://example.com/recovered", loader: "L6", parent: null, name: "", origin: "https://example.com" });
+          return target;
+        }) as typeof ctx.state.reattach;
+        try {
+          evalCount = 0;
+          readyState = "complete";
+          page.detach();
+          await waitForLoad(page, "L6", 2, "load");
+          expect(reattached).toBe(1);
+          expect(evalCount).toBe(1);
+        } finally {
+          ctx.state.reattach = origReattach;
+        }
       } finally {
         page.call = origCall;
       }

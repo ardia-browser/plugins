@@ -39,6 +39,7 @@ const recording = (replayPath ? readTranscript(replayPath) : []).map((entry) =>
 const recordedScratch = recording.find((entry) => entry.k === "meta")?.scratch;
 const recordedVersion = recording.find((entry) => entry.k === "version")?.body;
 const literal = (recording.find((entry) => entry.k === "meta") as { recorder?: unknown } | undefined)?.recorder === "ts";
+const unstableSteps = new Set((options.get("--unstable-steps") ?? "").split(",").filter((step) => step.length > 0));
 const elasticRules = JSON.parse(readFileSync(ELASTIC, "utf8")) as { lookahead: number; methods: string[]; probes: string[] };
 const elastic: Elastic = {
   lookahead: elasticRules.lookahead,
@@ -174,14 +175,15 @@ function openUpstream(link: Link, socket: ServerWebSocket<Link>): void {
 }
 
 function startReplay(link: Link, socket: ServerWebSocket<Link>): void {
-  const entries = recording.filter((entry) => entry.c === link.conn && (entry.k === "in" || entry.k === "out" || entry.k === "close"));
-  if (entries.length === 0) {
+  const hasConn = recording.some((entry) => entry.c === link.conn && (entry.k === "in" || entry.k === "out" || entry.k === "close"));
+  if (!hasConn) {
     const report = `the daemon opened connection ${link.conn}, which the recording doesn't have`;
     failures.push(report);
     record({ k: "mismatch", c: link.conn, t: now(), report });
     socket.close(4000);
     return;
   }
+  const entries = recording.filter((entry) => entry.k === "mark" || (entry.c === link.conn && (entry.k === "in" || entry.k === "out" || entry.k === "close")));
   link.replay = new ReplayConn(entries, {
     batch: (work) => {
       socket.cork(work);
@@ -204,7 +206,7 @@ function startReplay(link: Link, socket: ServerWebSocket<Link>): void {
       record({ k: "mismatch", c: link.conn, t: now(), report });
       process.stderr.write(`tap: ${report}\n`);
     },
-  }, elastic, recordedScratch, scratch, options.get("--pace") === "recorded", literal);
+  }, elastic, recordedScratch, scratch, options.get("--pace") === "recorded", literal, unstableSteps);
   link.replay.start();
 }
 

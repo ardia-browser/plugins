@@ -129,11 +129,15 @@ function racyOf(scenario: Scenario): number[] | null {
   return scenario.racy_steps?.steps ?? null;
 }
 
+function unstableOf(scenario: Scenario): number[] | null {
+  return scenario.unstable_steps?.steps ?? null;
+}
+
 export function expectedOf(name: string, scenario: Scenario, source: Source = sourceOf(name)): Shaped {
   const raw = readExpectation(name, source.result);
   const subs = raw["subs"] as JsonRecord;
   const result: RunResult = { root: String(subs["root"]), transcript: source.transcript, steps: raw["steps"] as Step[], files: raw["files"] as JsonRecord, subs };
-  return normalized(result, null, racyOf(scenario), rewriter(namesFor(scenario)), true);
+  return normalized(result, unstableOf(scenario), racyOf(scenario), rewriter(namesFor(scenario)), true);
 }
 
 export function shapedOf(result: RunResult, scenario: Scenario, unstable: number[] | null = null, replay = false): Shaped {
@@ -206,7 +210,7 @@ export class Harness {
     const mode = `replay ${impl}`;
     const result = await this.side(scenario, label, impl, source.transcript);
     const differences = tapDifferences(result.tap);
-    differences.push(...compared(expectedOf(scenario.name, scenario, source) as unknown as Record<string, unknown>, shapedOf(result, scenario, null, true) as unknown as Record<string, unknown>, LIVE));
+    differences.push(...compared(expectedOf(scenario.name, scenario, source) as unknown as Record<string, unknown>, shapedOf(result, scenario, unstableOf(scenario), true) as unknown as Record<string, unknown>, LIVE));
     differences.push(...checkedProtocol(result, impl));
     differences.push(...checkedRows(result, impl, impl, scenario));
     return { name: scenario.name, mode, ok: differences.length === 0, differences };
@@ -217,7 +221,7 @@ export class Harness {
     const broken = settled.flatMap((side, index) => (side.status === "rejected" ? [`side ${"AB"[index]} failed: ${messageOf(side.reason)}`] : []));
     if (broken.length > 0) return { name: scenario.name, mode: `live ${a}/${b}`, ok: false, differences: broken };
     const [first, second] = settled.map((side) => (side as PromiseFulfilledResult<ReplayRun>).value) as [ReplayRun, ReplayRun];
-    const unstable = scenario.unstable_steps?.steps ?? null;
+    const unstable = unstableOf(scenario);
     const differences = compared(shapedOf(first, scenario, unstable) as unknown as Record<string, unknown>, shapedOf(second, scenario, unstable) as unknown as Record<string, unknown>, LIVE);
     differences.push(...checkedProtocol(first, "A"), ...checkedProtocol(second, "B"));
     differences.push(...checkedRows(first, a, "A", scenario), ...checkedRows(second, b, "B", scenario));

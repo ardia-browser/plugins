@@ -200,6 +200,8 @@ export class Side {
     const argv = [bun(), TAP, "--listen", String(this.tapPort), "--out", path.join(this.root, "transcript.jsonl"), "--scratch", this.root];
     if (this.replay !== null) {
       argv.push("--replay", this.replay, "--pace", this.scenario.pace ?? "asap", "--fixture-from", String(recordedFixture(this.replay)), "--fixture-to", String(this.fixturePort));
+      const unstable = this.scenario.unstable_steps?.steps ?? [];
+      if (unstable.length > 0) argv.push("--unstable-steps", unstable.join(","));
     } else {
       this.chrome = await launchChrome(this.chromePort, path.join(this.root, "profile"), this.scenario.window ?? DEFAULT_WINDOW);
       argv.push("--upstream", String(this.chromePort), "--chrome-pid", String(this.chrome.pid), "--recorder", "ts");

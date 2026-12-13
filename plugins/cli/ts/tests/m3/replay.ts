@@ -4,14 +4,19 @@ type Recorded = {
   index: number;
   id: number;
   session: string;
+  step: string;
+  frame: string | null;
+  method: string;
   form: string;
   group: number;
   consumed: boolean;
   skipped: boolean;
+  optional: boolean;
+  abandoned: boolean;
   liveId: number;
   response: Outgoing | null;
 };
-type Outgoing = { kind: "message" | "close"; text: string; respondsTo: Recorded | null; after: number; delay: number; code: number; sent: boolean; frameChange: string | null };
+type Outgoing = { kind: "message" | "close"; text: string; respondsTo: Recorded | null; after: number; delay: number; code: number; sent: boolean; frameChange: string | null; navigatedFrame: string | null };
 type Found = { hit: Recorded } | { repeat: Recorded };
 
 export type ReplayHooks = {
@@ -80,6 +85,13 @@ function frameChangeIn(text: string): string | null {
   return event?.method !== undefined && FRAME_CHANGES.has(event.method) ? event.sessionId ?? "" : null;
 }
 
+function navigatedFrameIn(text: string): string | null {
+  const event = parse(text);
+  if (event?.method !== "Page.frameNavigated") return null;
+  const frame = ((event.params ?? {}) as Record<string, unknown>)["frame"] as Record<string, unknown> | undefined;
+  return frame && typeof frame["id"] === "string" ? `${event.sessionId ?? ""}|${frame["id"]}` : null;
+}
+
 function readyStateProbe(message: Message): boolean {
   const params = (message.params ?? {}) as Record<string, unknown>;
   return (message.method === "Runtime.callFunctionOn" && params["functionDeclaration"] === READY_STATE) || (message.method === "Runtime.evaluate" && params["expression"] === READY_STATE);
@@ -113,14 +125,19 @@ export class ReplayConn {
   private readonly navigated = new Map<string, Map<string, Record<string, unknown>>>();
 
   constructor(entries: Entry[], private readonly hooks: ReplayHooks, private readonly elastic: Elastic, from: string | undefined, to: string | undefined,
-              private readonly paced = false, private readonly literal = false) {
+              private readonly paced = false, private readonly literal = false, private readonly unstableSteps: ReadonlySet<string> = new Set()) {
     this.lastEmit = performance.now();
     const outstanding = new Map<string, Set<number>>();
     const byId = new Map<number, Recorded>();
     let lastOut = -1;
     let daemonClosed = false;
+    let step = "setup";
     let previousT = entries[0]?.t ?? 0;
     entries.forEach((entry, index) => {
+      if (entry.k === "mark") {
+        step = String(entry.step === undefined ? "None" : entry.step);
+        return;
+      }
       const t = entry.t ?? previousT;
       const gap = Math.max(0, Math.min(t - previousT, DELAY_CAP_MS));
       previousT = t;
@@ -135,7 +152,12 @@ export class ReplayConn {
         if (open.size === 0 || list.length === 0) list.push(index);
         open.add(message.id);
         const group = list[list.length - 1] ?? index;
-        const recorded: Recorded = { index, id: message.id, session, form: requestForm(designed(message)), group, consumed: false, skipped: false, liveId: -1, response: null };
+        const params = (message.params ?? {}) as Record<string, unknown>;
+        const frame = typeof params["frameId"] === "string" ? params["frameId"] : null;
+        const recorded: Recorded = {
+          index, id: message.id, session, step, frame, method: message.method, form: requestForm(designed(message)), group,
+          consumed: false, skipped: false, optional: this.unstableSteps.has(step), abandoned: false, liveId: -1, response: null,
+        };
         const handle = handleOf(message);
         if (handle !== null) this.recordedHandles.add(`${session}|${handle}`);
         this.requests.push(recorded);
@@ -147,24 +169,51 @@ export class ReplayConn {
         const id = RESPONSE_ID.exec(text)?.[1] ?? parse(text)?.id?.toString();
         const respondsTo = id === undefined ? null : byId.get(Number(id)) ?? null;
         if (respondsTo) outstanding.get(respondsTo.session)?.delete(respondsTo.id);
-        const item: Outgoing = { kind: "message", text, respondsTo, after: lastOut, delay: gap, code: 0, sent: false, frameChange: respondsTo ? null : frameChangeIn(text) };
+        const item: Outgoing = {
+          kind: "message", text, respondsTo, after: lastOut, delay: gap, code: 0, sent: false,
+          frameChange: respondsTo ? null : frameChangeIn(text), navigatedFrame: respondsTo ? null : navigatedFrameIn(text),
+        };
         if (!respondsTo && loadEvidence(text)) this.loadedSessions.add(parse(text)?.sessionId ?? "");
         if (respondsTo) respondsTo.response = item;
         this.outgoing.push(item);
       } else if (entry.k === "close" && entry.by !== "browser") {
         daemonClosed = true;
       } else if (entry.k === "close" && entry.by === "browser" && !daemonClosed) {
-        this.outgoing.push({ kind: "close", text: "", respondsTo: null, after: lastOut, delay: gap, code: entry.code ?? 1006, sent: false, frameChange: null });
+        this.outgoing.push({ kind: "close", text: "", respondsTo: null, after: lastOut, delay: gap, code: entry.code ?? 1006, sent: false, frameChange: null, navigatedFrame: null });
       }
     });
+    this.markAbandonedWorlds();
+  }
+
+  private markAbandonedWorlds(): void {
+    for (let i = 0; i < this.requests.length; i += 1) {
+      const request = this.requests[i]!;
+      if (request.method !== "Page.createIsolatedWorld" || request.frame === null) continue;
+      const key = `${request.session}|${request.frame}`;
+      for (let j = i + 1; j < this.requests.length; j += 1) {
+        const later = this.requests[j]!;
+        if (later.session !== request.session) continue;
+        if (later.method === "Runtime.evaluate" || later.method === "Runtime.callFunctionOn") break;
+        if (later.method === "Page.createIsolatedWorld" && later.frame === request.frame) {
+          const navigatedBetween = this.outgoing.some((item) => item.navigatedFrame === key && item.after >= request.index && item.after < later.index);
+          if (navigatedBetween) request.abandoned = true;
+          break;
+        }
+      }
+    }
   }
 
   start(): void {
     this.pump();
   }
 
+  private skippable(request: Recorded, passedByStep?: string): boolean {
+    if (request.abandoned || this.elastic.repeats(request.form)) return true;
+    return request.optional && (passedByStep === undefined || request.step !== passedByStep);
+  }
+
   remaining(): string[] {
-    return this.requests.filter((request) => !request.consumed && !request.skipped && !this.elastic.repeats(request.form)).map((request) => request.form);
+    return this.requests.filter((request) => !request.consumed && !request.skipped && !this.skippable(request)).map((request) => request.form);
   }
 
   request(text: string): void {
@@ -212,7 +261,7 @@ export class ReplayConn {
     found.hit.consumed = true;
     found.hit.liveId = message.id;
     this.happened.set(found.hit.index, performance.now());
-    this.skipPassedProbes(found.hit.index);
+    this.skipPassedProbes(found.hit);
     this.pump();
   }
 
@@ -284,7 +333,7 @@ export class ReplayConn {
       if (earlier && at > start && (this.framesNotThereYet(hit) || (sameAnswer(earlier.response, hit.response) && !this.gatesEvents(hit)))) return { repeat: earlier };
       for (let before = start; before < at; before += 1) {
         for (const request of this.open(list[before] ?? -1)) {
-          if (!this.elastic.repeats(request.form)) continue;
+          if (!this.skippable(request, hit.step)) continue;
           request.skipped = true;
           this.happened.set(request.index, performance.now());
           this.hooks.note("skipped", request.form);
@@ -405,10 +454,10 @@ export class ReplayConn {
     this.watchStall();
   }
 
-  private skipPassedProbes(index: number): void {
+  private skipPassedProbes(hit: Recorded): void {
     for (const request of this.requests) {
-      if (request.index >= index) return;
-      if (request.consumed || request.skipped || !this.elastic.repeats(request.form)) continue;
+      if (request.index >= hit.index) return;
+      if (request.consumed || request.skipped || !this.skippable(request, hit.step)) continue;
       request.skipped = true;
       this.happened.set(request.index, performance.now());
       this.hooks.note("skipped", request.form);
@@ -418,9 +467,14 @@ export class ReplayConn {
   private skipElasticBlockers(at: number): boolean {
     const head = this.outgoing[at];
     if (!head) return false;
-    if (!this.requests.some((request) => request.consumed && request.response && !request.response.sent)) return false;
+    const waitingForReply = this.requests.some((request) => request.consumed && request.response && !request.response.sent);
+    const waitingForEvent = head.respondsTo === null;
+    if (!waitingForReply && !waitingForEvent) return false;
     const limit = Math.max(head.after, head.respondsTo?.index ?? -1);
-    const blockers = this.requests.filter((request) => request.index <= limit && !request.consumed && !request.skipped && this.elastic.repeats(request.form));
+    const unconsumed = this.requests.filter((request) => request.index <= limit && !request.consumed && !request.skipped);
+    const allow = (request: Recorded) => (waitingForReply ? this.skippable(request) : request.abandoned || readyStateProbe(parse(request.form) ?? {}));
+    if (waitingForEvent && !waitingForReply && unconsumed.some((request) => !allow(request))) return false;
+    const blockers = unconsumed.filter(allow);
     if (blockers.length === 0) return false;
     for (const request of blockers) {
       request.skipped = true;

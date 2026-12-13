@@ -54,7 +54,7 @@ export const RULES: Record<string, string> = {
   "replay-objects": "replay returns the recording’s object IDs, so request sets compare their hashes independent of which concurrent request uses an object first",
   "replay-order": "replay checks order in the tap: a request matches the recording within `lookahead` concurrency groups (elastic.json), so tasks that interleave by timing don't fail",
   "replay-repeats": "replay lets the read-only probes listed in elastic.json repeat or be skipped, since their count follows the daemon's sleeps",
-  "unstable-steps": "live mode compares only exit and stderr of the steps a scenario lists in `unstable_steps`, and none of their requests, with the reason in the scenario",
+  "unstable-steps": "live mode compares only exit and stderr of the steps a scenario lists in `unstable_steps`, and neither live nor replay compares their requests (replay still checks their answers unless also in `racy_steps` and still rejects unexpected requests, while letting their recorded requests go unsent), with the reason in the scenario",
   build: "a session's <key>.json is compared without `build`, the build stamp only the TypeScript daemon records",
   metrics: "of an answer's `metrics` only the key set is compared, never values, and without the TS-only flags and counts (tsOnlyMetrics: the ones the daemon's metrics.ts registers and Python's command_metrics, frozen in python-command-metrics.json, didn't)",
   secrets: "credential-bearing request params (continueWithAuth's username and password, Authorization/Proxy-Authorization/Cookie header values, cookie values being set) become <REDACTED>; the tap writes them redacted too, and replay matches on the redacted form",
@@ -408,9 +408,11 @@ export function run(result: RunResult, unstable: number[] | null = null, racy: n
   const keys = sessionKeys(result.files);
   const answers: JsonRecord[] = result.steps.map((step) => answer(step, subs, ids, keys));
   for (const index of unstable ?? []) {
-    const found = answers[index];
-    if (found !== undefined) answers[index] = { exit: found["exit"] ?? null, err: found["err"] ?? null, out: UNSTABLE, answers: UNSTABLE };
-    for (const part of [requests.requests, requests.request_sets, requests.sources]) if (String(index) in part) part[String(index)] = UNSTABLE;
+    if (!replay) {
+      const found = answers[index];
+      if (found !== undefined) answers[index] = { exit: found["exit"] ?? null, err: found["err"] ?? null, out: UNSTABLE, answers: UNSTABLE };
+    }
+    for (const part of [requests.requests, requests.request_sets, requests.sources]) part[String(index)] = UNSTABLE;
   }
   for (const index of racy ?? []) {
     const found = answers[index];

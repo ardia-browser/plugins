@@ -253,6 +253,7 @@ test("a seeded local telemetry copy keeps the age it had when the case was captu
   equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-19.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-11-27.jsonl");
   equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-23.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-12-01.jsonl");
   equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-19.jsonl", Date.parse("2027-03-01T23:59:59Z"), captured), "data/Telemetry/local/cli-2027-02-25.jsonl");
+  equal(agedLikeCapture("data/Telemetry/local/cli-2026-11-19.jsonl", Date.parse("2028-02-29T12:00:00Z"), captured), "data/Telemetry/local/cli-2028-02-25.jsonl");
   equal(agedLikeCapture("data/Telemetry/cli-queue.jsonl", runAt, captured), "data/Telemetry/cli-queue.jsonl");
   equal(agedLikeCapture("data/Telemetry/local/cli-2026-99-99.jsonl", runAt, captured), "data/Telemetry/local/cli-2026-99-99.jsonl");
 }, QUICK);

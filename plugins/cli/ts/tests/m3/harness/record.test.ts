@@ -277,6 +277,114 @@ describe("a TypeScript recording replays literally", () => {
     expect(notes).toContain("divergence");
     expect(remaining.some((form) => form.includes("Target.setAutoAttach"))).toBe(true);
   });
+
+  test("a request recorded in an unstable step may go unsent without failing replay, while non-unstable and unexpected requests still fail", () => {
+    const session = "S1";
+    const first = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => 1", objectId: "-1.2.1" }, sessionId: session };
+    const floating = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => document.title", objectId: "-1.2.1" }, sessionId: session };
+    const close = { method: "Target.closeTarget", params: { targetId: "T1" } };
+    const recorded: Entry[] = [
+      { k: "mark", t: 0, step: 0 },
+      { k: "out", c: 0, t: 1, m: JSON.stringify({ id: 1, ...first }) },
+      { k: "in", c: 0, t: 2, m: JSON.stringify({ id: 1, result: { result: { type: "number", value: 1 } }, sessionId: session }) },
+      { k: "mark", t: 3, step: 11 },
+      { k: "out", c: 0, t: 4, m: JSON.stringify({ id: 2, ...floating }) },
+      { k: "in", c: 0, t: 5, m: JSON.stringify({ id: 2, result: { result: { type: "string", value: "Fixture" } }, sessionId: session }) },
+      { k: "mark", t: 6, step: "teardown" },
+      { k: "out", c: 0, t: 7, m: JSON.stringify({ id: 3, ...close }) },
+      { k: "in", c: 0, t: 8, m: JSON.stringify({ id: 3, result: { success: true } }) },
+    ];
+    const run = (unstable: ReadonlySet<string>, requests: Record<string, unknown>[]) => {
+      const sent: Record<string, unknown>[] = [];
+      const failures: string[] = [];
+      const replay = new ReplayConn(recorded, {
+        batch: (work) => work(),
+        send: (text) => sent.push(JSON.parse(text) as Record<string, unknown>),
+        close: () => {},
+        note: () => {},
+        fail: (report) => failures.push(report),
+      }, { lookahead: 8, repeats: () => false }, undefined, undefined, false, true, unstable);
+      replay.start();
+      requests.forEach((request, index) => replay.request(JSON.stringify({ id: 10 + index, ...request })));
+      return { sent, failures, remaining: replay.remaining() };
+    };
+
+    const omittedUnstable = run(new Set(["11"]), [first, close]);
+    expect(omittedUnstable.failures).toEqual([]);
+    expect(omittedUnstable.remaining).toEqual([]);
+    expect(omittedUnstable.sent.map((message) => message["id"])).toEqual([10, 11]);
+
+    const omittedStrict = run(new Set(), [first, close]);
+    expect(omittedStrict.remaining.length).toBe(1);
+
+    const omittedRequired = run(new Set(["11"]), [close]);
+    expect(omittedRequired.remaining.length).toBe(1);
+
+    const wrongRequest = run(new Set(["11"]), [first, { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => location.href", objectId: "-1.2.1" }, sessionId: session }]);
+    expect(wrongRequest.failures.length).toBe(1);
+    expect(wrongRequest.failures[0]).toContain("unexpected request");
+  });
+
+  test("concurrent requests inside an unstable step do not skip each other when they swap order", () => {
+    const session = "S1";
+    const reqA = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => 'a'", objectId: "-1.2.1" }, sessionId: session };
+    const reqB = { method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => 'b'", objectId: "-1.2.1" }, sessionId: session };
+    const recorded: Entry[] = [
+      { k: "mark", t: 0, step: 3 },
+      { k: "out", c: 0, t: 1, m: JSON.stringify({ id: 1, ...reqA }) },
+      { k: "out", c: 0, t: 2, m: JSON.stringify({ id: 2, ...reqB }) },
+      { k: "in", c: 0, t: 3, m: JSON.stringify({ id: 1, result: { result: { value: "a" } }, sessionId: session }) },
+      { k: "in", c: 0, t: 4, m: JSON.stringify({ id: 2, result: { result: { value: "b" } }, sessionId: session }) },
+    ];
+    const sent: Record<string, unknown>[] = [];
+    const failures: string[] = [];
+    const replay = new ReplayConn(recorded, {
+      batch: (work) => work(),
+      send: (text) => sent.push(JSON.parse(text) as Record<string, unknown>),
+      close: () => {},
+      note: () => {},
+      fail: (report) => failures.push(report),
+    }, { lookahead: 8, repeats: () => false }, undefined, undefined, false, true, new Set(["3"]));
+    replay.start();
+    replay.request(JSON.stringify({ id: 20, ...reqB }));
+    replay.request(JSON.stringify({ id: 21, ...reqA }));
+    expect(failures).toEqual([]);
+    expect(sent.map((message) => message["id"]).sort()).toEqual([20, 21]);
+  });
+
+  test("an abandoned createIsolatedWorld before frameNavigated unblocks navigation events while the real world creation stays required", async () => {
+    const session = "S1";
+    const nav = { method: "Page.navigate", params: { url: "http://127.0.0.1:9619/a.html" }, sessionId: session };
+    const world = { method: "Page.createIsolatedWorld", params: { frameId: "F", worldName: "ardia-browse" }, sessionId: session };
+    const recorded: Entry[] = [
+      { k: "mark", t: 0, step: 0 },
+      { k: "out", c: 0, t: 1, m: JSON.stringify({ id: 1, ...nav }) },
+      { k: "in", c: 0, t: 2, m: JSON.stringify({ id: 1, result: { frameId: "F", loaderId: "L2" }, sessionId: session }) },
+      { k: "out", c: 0, t: 3, m: JSON.stringify({ id: 2, ...world }) },
+      { k: "in", c: 0, t: 4, m: JSON.stringify({ method: "Page.frameNavigated", params: { frame: { id: "F", loaderId: "L2" } }, sessionId: session }) },
+      { k: "in", c: 0, t: 5, m: JSON.stringify({ id: 2, result: { executionContextId: 1 }, sessionId: session }) },
+      { k: "out", c: 0, t: 6, m: JSON.stringify({ id: 3, ...world }) },
+      { k: "in", c: 0, t: 7, m: JSON.stringify({ id: 3, result: { executionContextId: 2 }, sessionId: session }) },
+    ];
+    const sent: Record<string, unknown>[] = [];
+    const failures: string[] = [];
+    const replay = new ReplayConn(recorded, {
+      batch: (work) => work(),
+      send: (text) => sent.push(JSON.parse(text) as Record<string, unknown>),
+      close: () => {},
+      note: () => {},
+      fail: (report) => failures.push(report),
+    }, { lookahead: 8, repeats: () => false }, undefined, undefined, false, true);
+    replay.start();
+    replay.request(JSON.stringify({ id: 10, ...nav }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(sent.some((message) => message["method"] === "Page.frameNavigated")).toBe(true);
+    expect(replay.remaining().length).toBe(1);
+    replay.request(JSON.stringify({ id: 11, ...world }));
+    expect(failures).toEqual([]);
+    expect(replay.remaining()).toEqual([]);
+    expect(sent.find((message) => message["id"] === 11)).toEqual({ id: 11, result: { executionContextId: 2 }, sessionId: session });
+  });
 });
 
 describe("publishing a recording", () => {

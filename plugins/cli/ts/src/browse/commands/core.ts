@@ -50,6 +50,10 @@ export async function waitForLoad(page: Page, loader: string | null, timeout: nu
     const current = main === null ? undefined : page.lifecycle.get(main);
     if (current && (loader === null || current.loader === loader) && current.names.has(event)) return true;
     if (event === "load" || event === "DOMContentLoaded") {
+      if (loader !== null && page.loader(main) !== loader) {
+        if (page.session === null) await page.state.reattach(page);
+        return false;
+      }
       let state: unknown;
       try {
         state = await page.call("() => document.readyState", [], { frame: main, read: true });
@@ -284,7 +288,12 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
       }
     }
     await ctx.state.reattach(page, url);
-    await page.refreshFrames(loader !== null);
+    try {
+      await page.refreshFrames(loader !== null);
+    } catch (error) {
+      if (!(error instanceof BrowseError) || error.code !== "tab_detached") throw error;
+      await ctx.state.reattach(page, url);
+    }
     if (loader !== null || page.navigations !== beforeNav || page.loader(page.mainFrame) !== beforeLoader) {
       await clearStaleFrame(false);
     }
