@@ -1,6 +1,6 @@
 ---
 name: ardia
-description: Drives the user's own Ardia browser (their open tabs, logins and cookies) from the shell with `ardia browse script` and `ardia browse`, the whole browser with `ardia call`, and native Mac apps with `ardia computer`. Use for any task on a page the user has open or a site they're signed in to, for reading web pages (one URL or many), filling forms, clicking, extracting data and screenshots, and for Ardia's site notes, userscripts, config, themes, commands, hooks and daily reports. Prefer it to agent-browser, Playwright, curl or web fetch whenever the user's browser or logins matter.
+description: Drives the user's own Ardia browser (their open tabs, logins and cookies) from the shell with `ardia browse script` and `ardia browse`, the whole browser with `ardia call`, and native Mac apps with `ardia computer`. Use when the user asks for Ardia or the task requires one of their open tabs or logins (filling forms, clicking, extracting data or taking screenshots). Also use for Ardia's site notes, userscripts, config, themes, commands, hooks and daily reports. For public pages or work a CLI or API covers, skip Ardia. Use `gh` for GitHub and curl or web fetch for public URLs.
 allowed-tools: Bash(ardia:*)
 ---
 
