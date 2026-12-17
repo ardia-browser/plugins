@@ -94,7 +94,7 @@ class ControlConn {
         this.failAll(new ControlRefused("unreachable", "the control socket is served by another user"));
         return;
       }
-      if (this.servedBy !== null && servingPid(fd) !== this.servedBy) {
+      if (this.servedBy !== null && !servedByPid(servingPid(fd), this.servedBy)) {
         this.failAll(new OtherInstance(`the control socket is served by another process than pid ${this.servedBy}`));
         return;
       }
@@ -534,6 +534,10 @@ export function connectFailure(error: Error): NotConnected {
 
 function turnedAway(error: Error): boolean {
   return ["ECONNRESET", "EPIPE"].includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+export function servedByPid(peer: number | null, pid: number, linux = LINUX): boolean {
+  return peer === pid || (linux && peer === 0);
 }
 
 function servingPid(fd: unknown): number | null {
