@@ -7,7 +7,7 @@ import { ConfigError } from "./config-files.ts";
 import { call as callControl, ControlFailure, errorCode, type Failure, Unsendable } from "./control.ts";
 import { resolveRemoteHost } from "./remote.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
-import { listAt, openAt, renamePaths } from "./libc.ts";
+import { closePath, listAt, O_DIRECTORY, openAt, openPath, renamePaths } from "./libc.ts";
 import { expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
 import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
@@ -238,7 +238,7 @@ class Copy {
         else if (kind.isFile()) this.file(child, from, to);
         else throw notReal(from, false);
       } finally {
-        fs.closeSync(child);
+        closePath(child);
       }
     }
     fs.chmodSync(target, info.mode & 0o7777);
@@ -249,7 +249,7 @@ class Copy {
 function withOpen<T>(path: string, flags: number, run: (fd: number) => T): T {
   let fd: number;
   try {
-    fd = fs.openSync(path, flags);
+    fd = openPath(path, flags);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") throw notReal(path, true);
     throw osError(error, path);
@@ -257,7 +257,7 @@ function withOpen<T>(path: string, flags: number, run: (fd: number) => T): T {
   try {
     return run(fd);
   } finally {
-    fs.closeSync(fd);
+    closePath(fd);
   }
 }
 
@@ -266,7 +266,7 @@ function copyFile(source: string, target: string): void {
 }
 
 export function copyTree(source: string, target: string): void {
-  withOpen(source, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY, (fd) => new Copy(source).dir(fd, source, target));
+  withOpen(source, fs.constants.O_RDONLY | O_DIRECTORY, (fd) => new Copy(source).dir(fd, source, target));
 }
 
 export function verifyCopy(path: string): void {
@@ -449,7 +449,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
 
 function cmdCheck(args: Args, io: Io): number {
   const given = args["target"] as string | undefined;
-  const installed = !(given && (given.includes("/") || given.endsWith(".json")));
+  const installed = !(given && (given.includes("/") || (process.platform === "win32" && given.includes("\\")) || given.endsWith(".json")));
   let targets: string[];
   if (!installed) targets = [purePath(expandUser(given as string))];
   else if (given) targets = [purePath(join(pluginsFolder(args), given))];

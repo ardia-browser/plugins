@@ -1,11 +1,12 @@
 import fs from "node:fs";
+import { basename } from "node:path";
 import http from "node:http";
 import { constants } from "node:os";
 import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
-import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
+import { codeOf, errnoOf, LINUX, uid, WINDOWS } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
-import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
+import { connectAt, openPath, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
 import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
@@ -237,10 +238,10 @@ export type ControlRecord = {
 };
 
 export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined })): ControlRecord {
-  const label = file.slice(file.lastIndexOf("/") + 1);
+  const label = basename(file);
   let fd: number;
   try {
-    fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    fd = openPath(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw new ControlMissing(missingControl(label, seen()));
@@ -252,9 +253,10 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   try {
     const info = fs.fstatSync(fd);
     if (!info.isFile()) throw new EndpointError(`${NOT_REACHABLE} (${label} isn't a regular file)`);
-    if (info.uid !== process.getuid?.()) throw new EndpointError(`${NOT_REACHABLE} (${label} belongs to another user)`);
-    if ((info.mode & 0o7777) !== 0o600) throw new EndpointError(`${NOT_REACHABLE} (${label} must be mode 0600)`);
+    if (!WINDOWS && info.uid !== process.getuid?.()) throw new EndpointError(`${NOT_REACHABLE} (${label} belongs to another user)`);
+    if (!WINDOWS && (info.mode & 0o7777) !== 0o600) throw new EndpointError(`${NOT_REACHABLE} (${label} must be mode 0600)`);
     raw = readFdUpTo(fd, MAX_CONTROL_FILE);
+    if (WINDOWS && raw.length > MAX_CONTROL_FILE) throw new EndpointError(NOT_REACHABLE);
   } finally {
     closeFd(fd);
   }
@@ -272,7 +274,7 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   if (!(pid !== undefined && pid > 1n && pid < 2n ** 31n)) throw new EndpointError(NOT_REACHABLE);
   const state = pidState(Number(pid), signal);
   if (state === "gone") throw new EndpointError(NOT_REACHABLE);
-  const probed = state === "unsignalable" && probeSocket ? servedSocket(Number(pid), announcePaths(file, LINUX, named)) : undefined;
+  const probed = state === "unsignalable" && probeSocket && !WINDOWS ? servedSocket(Number(pid), announcePaths(file, LINUX, named)) : undefined;
   if (probed !== undefined && "problem" in probed) throw new EndpointError(`${NOT_REACHABLE} (${probed.problem})`);
   const record = { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
   return probed === undefined ? record : { ...record, served: probed.served };
@@ -363,7 +365,7 @@ export async function fromControl(
     const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
-    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
+    if (error instanceof MethodUnknown || (!WINDOWS && error instanceof NotConnected && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }

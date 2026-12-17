@@ -1,16 +1,16 @@
 import { lstatSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
 import { type BrowserSeen, browserSeen, comparableDir, type DataTarget } from "./browser-process.ts";
 import { scopedSeen, type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
+import { connectLocal, controlPipePaths, isWindowsPipe, PipeSocket, type LocalSocket } from "./windows-pipe.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
-import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
+import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid, WINDOWS } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
 import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
-import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
+import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir, windowsDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -74,6 +74,7 @@ function marked(error: unknown, sent: boolean): unknown {
 }
 
 export function installedDataDir(linux: boolean = LINUX): string {
+  if (WINDOWS) return windowsDataDir();
   if (!linux) return join(home(), "Library", "Application Support", "com.ardia.browser");
   return webuiDataDir();
 }
@@ -94,6 +95,7 @@ export function dataTarget(dataDir: string | undefined): DataTarget {
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
   const named = namedDataRoot(dataDir);
+  if (WINDOWS) return controlPipePaths(named ?? installedDataDir());
   if (named !== undefined) return [join(named, SOCKET_FILE)];
   const beside = join(installedDataDir(), SOCKET_FILE);
   return LINUX ? socketOrder([join(gpuiDataDir(), SOCKET_FILE), beside]) : [beside];
@@ -164,6 +166,7 @@ export function socketTarget(path: string): DataTarget {
 }
 
 export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = scopedSeen(socketTarget(path))): void {
+  if (isWindowsPipe(path)) return;
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -186,10 +189,10 @@ export function checkSocket(path: string, candidates: readonly string[] = [path]
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<LocalSocket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
-    const socket = createConnection({ path, allowHalfOpen: true });
+    const socket = connectLocal(path, true);
     const timer = setTimeout(() => {
       socket.destroy();
       reject(unreachable(`${name} didn't accept in ${seconds(timeout)} s`));
@@ -203,7 +206,8 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       clearTimeout(timer);
       const errno = errnoOf(error);
       socket.destroy();
-      if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
+      if (isWindowsPipe(path)) reject(unreachable(error.message));
+      else if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
       else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
   });
@@ -417,8 +421,8 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
     const peer = typeof fd === "number" ? peerOf(fd) : undefined;
     if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
-    if (peer === undefined || typeof fd !== "number") throw unreachable(`${name} couldn't check who serves it`);
-    if (peer !== uid()) throw unreachable(`${name} is served by another user`);
+    if (!(socket instanceof PipeSocket) && (peer === undefined || typeof fd !== "number")) throw unreachable(`${name} couldn't check who serves it`);
+    if (!(socket instanceof PipeSocket) && peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
     await hello(connection, name, cachedCaller(), wait);
     connection.greeted();

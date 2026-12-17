@@ -48,7 +48,7 @@ test("a failed update leaves the old install exactly as it was", async () => {
   const before = tree(folder());
   const done = await install(["general"], false, false);
   assert.equal(done.status, 1);
-  assert.match(done.out[0] ?? "", /references\/config\.md is a folder; move it away first$/);
+  assert.match(done.out[0] ?? "", /references[\\/]config\.md is a folder; move it away first$/);
   assert.deepEqual(tree(folder()), before);
   assert.deepEqual(fs.readdirSync(path.dirname(folder())).sort(), ["ardia"]);
 });
@@ -57,10 +57,10 @@ test("a symlinked ancestor of the destination is never followed", async () => {
   const elsewhere = path.join(home, "elsewhere");
   fs.mkdirSync(elsewhere);
   fs.mkdirSync(path.join(home, ".agents"));
-  fs.symlinkSync(elsewhere, path.join(home, ".agents", "skills"));
+  fs.symlinkSync(elsewhere, path.join(home, ".agents", "skills"), process.platform === "win32" ? "junction" : "dir");
   const done = await install(["general"], false, false);
   assert.equal(done.status, 1);
-  assert.match(done.out[0] ?? "", /\.agents\/skills isn't a plain folder; move it away first$/);
+  assert.match(done.out[0] ?? "", /\.agents[\\/]skills isn't a plain folder; move it away first$/);
   assert.deepEqual(fs.readdirSync(elsewhere), []);
   fs.writeFileSync(path.join(elsewhere, "keep.txt"), "x");
   fs.mkdirSync(path.join(elsewhere, "ardia"));
@@ -87,7 +87,7 @@ test("--replace removes a linked folder, never its target", async () => {
   fs.mkdirSync(target);
   fs.writeFileSync(path.join(target, "SKILL.md"), "theirs\n");
   fs.mkdirSync(path.dirname(folder()), { recursive: true });
-  fs.symlinkSync(target, folder());
+  fs.symlinkSync(target, folder(), process.platform === "win32" ? "junction" : "dir");
   const done = await install(["general"], false, false, true);
   assert.equal(done.status, 0, done.out.join("\n"));
   assert.equal(fs.lstatSync(folder()).isDirectory(), true);

@@ -1,7 +1,7 @@
 import { untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError, OutcomeUnknown } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
-import { appCall, appTabMap, controlCall, ControlRefused, controlSocket, MethodUnknown, NotConnected, WINDOWS_TIMEOUT } from "./apptabs.ts";
+import { appCall, appTabMap, ControlRefused, controlSocket, MethodUnknown, NotConnected, WINDOWS_TIMEOUT } from "./apptabs.ts";
 import { DOCUMENT_CHANGED, type Page } from "./page.ts";
 import { imageSize } from "../media/marks.ts";
 import { pngSizeOf } from "../media/png.ts";
@@ -165,7 +165,7 @@ export async function tabCapabilities(state: State): Promise<TabCapabilities> {
     if (pending === undefined) {
       pending = (async () => {
         try {
-          const listed = await controlCall(file, state.caller, "methods", null, WINDOWS_TIMEOUT, null);
+          const listed = await appCall(state, "methods", null, WINDOWS_TIMEOUT, null);
           if (!Array.isArray(listed)) return null;
           const names = new Set<string>();
           for (const item of listed) {

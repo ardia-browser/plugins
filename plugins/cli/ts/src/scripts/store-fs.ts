@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
+import { closePath, O_DIRECTORY, type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
 import { errnoOf, strerror, uid } from "../paths.ts";
 import { reprText } from "../util/repr.ts";
 
 export const MAX_FILE = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
-const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY, O_RDWR } = fs.constants;
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDWR } = fs.constants;
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
@@ -61,7 +61,7 @@ export function tokenHex(): string {
 export function closeFd(fd: number | null | undefined): void {
   if (fd === null || fd === undefined) return;
   try {
-    fs.closeSync(fd);
+    closePath(fd);
   } catch {}
 }
 
@@ -86,7 +86,7 @@ export function openDir(parent: number, name: string, create: boolean): number {
     throw new OsError(errno, name);
   }
   const info = os(() => fs.fstatSync(fd));
-  if (info.uid !== uid()) {
+  if (process.platform !== "win32" && info.uid !== uid()) {
     closeFd(fd);
     throw new StoreError(`${name} belongs to another user`);
   }

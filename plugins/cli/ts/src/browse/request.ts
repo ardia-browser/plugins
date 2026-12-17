@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "node:path";
 import { buildStamp } from "../version.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
@@ -184,7 +185,8 @@ export function urlsWithSecrets(ws: string | undefined): string[] {
 }
 
 export function rootOf(endpoint: Endpoint): string {
-  return dataRoot(endpoint.dataDir);
+  const root = dataRoot(endpoint.dataDir);
+  return process.platform === "win32" ? resolvePath(root) : root;
 }
 
 export function wsKey(url: string): string {

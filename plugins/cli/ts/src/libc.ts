@@ -1,6 +1,11 @@
-import { realpathSync } from "node:fs";
+import fs, { realpathSync } from "node:fs";
+import { getSystemErrorMessage } from "node:util";
+import { closeWindows, directoryFlag, lockWindows, openWindows, renameWindows, windowsFootprint, windowsPathAt, windowsProcess } from "./windows.ts";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
+
+const WINDOWS = process.platform === "win32";
+export const O_DIRECTORY = directoryFlag;
 
 export const LIBC_FILE = "ardia-libc.so";
 export const LIBC_UNAVAILABLE = 252;
@@ -95,6 +100,7 @@ export function dlopenReason(error: unknown): string {
 }
 
 export function loadLibc(file: string = libcBeside()): void {
+  if (WINDOWS) return;
   const module = { exports: {} as Record<string, unknown> };
   try {
     process.dlopen(module, file);
@@ -141,12 +147,23 @@ export function peerUid(socket: number): number {
 }
 
 export function interruptsIgnored(): boolean {
+  if (WINDOWS) return false;
   const ignored = native().interruptsIgnored();
   if (typeof ignored === "number") throw errnoError(-ignored, "sigaction");
   return ignored;
 }
 
+export function openPath(path: string, flags: number, mode = 0o600): number {
+  return WINDOWS ? openWindows(path, flags, mode) : fs.openSync(path, flags, mode);
+}
+
+export function closePath(fd: number): void {
+  if (WINDOWS) closeWindows(fd);
+  else fs.closeSync(fd);
+}
+
 export function openAt(dir: number, name: string, flags: number, mode = 0o600): number {
+  if (WINDOWS) return openWindows(windowsPathAt(dir, name), flags, mode);
   return checked(native().openAt(dir, name, flags, mode), "openat", name);
 }
 
@@ -161,41 +178,68 @@ export function socketInfoAt(dir: number, name: string): { mode: number; uid: nu
 }
 
 export function openFileAt(dir: number, name: string, flags: number, mode = 0o600): number | null {
+  if (WINDOWS) return openAt(dir, name, flags, mode);
   const opened = native().openFileAt(dir, name, flags, mode);
   return opened === null ? null : checked(opened, "openat", name);
 }
 
 export function mkdirAt(dir: number, name: string, mode: number): void {
+  if (WINDOWS) {
+    fs.mkdirSync(windowsPathAt(dir, name));
+    return;
+  }
   checked(native().mkdirAt(dir, name, mode), "mkdirat", name);
 }
 
 export function renameAt(dir: number, from: string, to: string): void {
+  if (WINDOWS) {
+    fs.renameSync(windowsPathAt(dir, from), windowsPathAt(dir, to));
+    return;
+  }
   checked(native().renameAt(dir, from, to), "renameat", from);
 }
 
 export function renamePaths(from: string, to: string, swap: boolean): number {
+  if (WINDOWS) return swap ? constants.errno.ENOTSUP : renameWindows(from, to);
   const result = native().renamePaths(from, to, swap);
   return result < 0 ? -result : 0;
 }
 
 export function unlinkAt(dir: number, name: Name): void {
+  if (WINDOWS) {
+    fs.unlinkSync(windowsPathAt(dir, name));
+    return;
+  }
   checked(native().unlinkAt(dir, name), "unlinkat", name);
 }
 
 export function sizeAt(dir: number, name: Name): number {
+  if (WINDOWS) return fs.lstatSync(windowsPathAt(dir, name)).size;
   return checked(native().sizeAt(dir, name), "fstatat", name);
 }
 
+let windowsWatchdog: ReturnType<typeof setTimeout> | undefined;
+
 export function armWatchdog(dir: number, name: string, dev: bigint, ino: bigint, ms: number, code: number): number {
+  if (WINDOWS) {
+    if (windowsWatchdog !== undefined) return -constants.errno.EBUSY;
+    windowsWatchdog = setTimeout(() => process.exit(code), ms);
+    return 0;
+  }
   return native().armWatchdog(dir, name, dev, ino, Math.max(1, Math.min(86_400_000, Math.round(ms))), code);
 }
 
 export function disarmWatchdog(): number {
+  if (WINDOWS) {
+    clearTimeout(windowsWatchdog);
+    windowsWatchdog = undefined;
+    return 0;
+  }
   return native().disarmWatchdog();
 }
 
 export function registerGroup(group: number): number | null {
-  return loaded === undefined ? null : loaded.registerGroup(group);
+  return WINDOWS ? 0 : loaded === undefined ? null : loaded.registerGroup(group);
 }
 
 export function unregisterGroup(group: number): void {
@@ -203,14 +247,21 @@ export function unregisterGroup(group: number): void {
 }
 
 export function renameExclusiveAt(fromDir: number, from: string, toDir: number, to: string): void {
+  if (WINDOWS) {
+    const result = renamePaths(windowsPathAt(fromDir, from), windowsPathAt(toDir, to), false);
+    if (result !== 0) throw errnoError(result, "rename", to);
+    return;
+  }
   checked(native().renameExclusiveAt(fromDir, from, toDir, to), "renameatx_np", to);
 }
 
 export function nonBlocking(fd: number): void {
+  if (WINDOWS) return;
   checked(native().nonBlocking(fd), "fcntl");
 }
 
 export function listAt(dir: number): Buffer[] {
+  if (WINDOWS) return fs.readdirSync(windowsPathAt(dir), { encoding: "buffer" });
   const names = native().listAt(dir);
   if (typeof names === "number") throw errnoError(-names, "openat");
   return names;
@@ -225,22 +276,32 @@ function entryInfo(info: [number, number, bigint, bigint, number] | number, name
 }
 
 export function statAt(dir: number, name: string): EntryInfo {
-  return entryInfo(native().statAt(dir, name), name);
+  return statBytesAt(dir, name);
 }
 
 export function statBytesAt(dir: number, name: Name): EntryInfo {
+  if (WINDOWS) {
+    const info = fs.lstatSync(windowsPathAt(dir, name), { bigint: true });
+    return { mode: Number(info.mode), uid: -1, dev: info.dev, ino: info.ino, mtime: Number(info.mtimeNs) / 1e9 };
+  }
   return entryInfo(native().statAt(dir, name), name);
 }
 
 export function swapAt(dir: number, first: string, second: string): void {
+  if (WINDOWS) throw errnoError(constants.errno.ENOTSUP, "swap", second);
   checked(native().swapAt(dir, first, second), "renameatx_np", second);
 }
 
 export function removeDirAt(dir: number, name: Name): void {
+  if (WINDOWS) {
+    fs.rmdirSync(windowsPathAt(dir, name));
+    return;
+  }
   checked(native().removeDirAt(dir, name), "unlinkat", name);
 }
 
 export function flock(fd: number, exclusive: boolean, wait: boolean): boolean {
+  if (WINDOWS) return lockWindows(fd, exclusive, wait);
   const result = native().lock(fd, exclusive, wait);
   if (result === -EWOULDBLOCK && !wait) return false;
   checked(result, "flock");
@@ -248,6 +309,11 @@ export function flock(fd: number, exclusive: boolean, wait: boolean): boolean {
 }
 
 export function watchLifeline(fd: number): void {
+  if (WINDOWS && fd === 0) {
+    process.stdin.once("end", () => process.exit(0));
+    process.stdin.resume();
+    return;
+  }
   checked(native().watchLifeline(fd), "pthread_create");
 }
 
@@ -259,7 +325,7 @@ export function guardWrites(): void {
 
 export function writeSome(fd: number, bytes: Uint8Array, offset = 0): number {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const written = native().writeSome(fd, buffer, offset, guardedWrites);
+  const written = WINDOWS ? fs.writeSync(fd, buffer, offset, buffer.length - offset) : native().writeSome(fd, buffer, offset, guardedWrites);
   if (written < 0) throw errnoError(-written, "write");
   if (written === 0 && offset < buffer.length) throw errnoError(constants.errno.EIO, "write");
   return written;
@@ -282,6 +348,7 @@ export function writeWhole(fd: number, bytes: Uint8Array): void {
 }
 
 export function strerror(errno: number): string {
+  if (WINDOWS) return errno > 0 ? getSystemErrorMessage(-errno) : "Unknown error";
   const text = native().strerror(errno);
   if (typeof text === "number") throw errnoError(-text, "strerror_r");
   return text;
@@ -299,12 +366,14 @@ export function execProgram(path: string, argv: readonly string[], env: Record<s
 }
 
 export function zoneName(seconds: number): string {
+  if (WINDOWS) return new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(seconds * 1000).find((part) => part.type === "timeZoneName")?.value ?? "";
   const name = native().zoneName(seconds);
   if (typeof name === "number") throw errnoError(-name, "localtime_r");
   return name;
 }
 
 export function accountHomeOf(name: string): Buffer | null {
+  if (WINDOWS) return null;
   const home = native().accountHome(name);
   if (typeof home === "number") throw errnoError(-home, "getpwnam_r");
   return home;
@@ -313,6 +382,10 @@ export function accountHomeOf(name: string): Buffer | null {
 export type ProcessFacts = { ppid: number; path: Buffer; args: Buffer };
 
 export function processInfo(pid: number): ProcessFacts | null {
+  if (WINDOWS) {
+    const row = windowsProcess(pid);
+    return row === null ? null : { ppid: row.ppid, path: Buffer.from(row.path), args: Buffer.alloc(0) };
+  }
   const facts = native().processInfo(pid);
   if (typeof facts === "number") throw errnoError(-facts, "proc_pidinfo");
   if (facts === null) return null;
@@ -322,6 +395,7 @@ export function processInfo(pid: number): ProcessFacts | null {
 export type ProcessBasic = { ppid: number; started: string; name: string };
 
 export function processBasicInfo(pid: number): ProcessBasic | null {
+  if (WINDOWS) return windowsProcess(pid);
   const facts = native().processBasicInfo(pid);
   if (typeof facts === "number") throw errnoError(-facts, "proc_pidinfo");
   if (facts === null) return null;
@@ -329,14 +403,16 @@ export function processBasicInfo(pid: number): ProcessBasic | null {
 }
 
 export function libcLoaded(): boolean {
-  return loaded !== undefined;
+  return WINDOWS || loaded !== undefined;
 }
 
 export function confineProcess(): number {
+  if (WINDOWS) return 0;
   return checked(native().confineProcess(), "confine");
 }
 
 export function footprint(pid: number): number | null {
+  if (WINDOWS) return windowsFootprint(pid);
   const bytes = native().footprint(pid);
   return bytes < 0 ? null : bytes;
 }
