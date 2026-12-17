@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./libc-loaded.ts";
+import { fileURLToPath } from "node:url";
+import { BUILT_LIBC } from "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, type EndpointCall, EndpointError, fromControl, readControlFile, resolveInstance } from "../src/browse/endpoint.ts";
-import { ControlRefused, controlCall, MethodUnknown, NotConnected } from "../src/browse/state/apptabs.ts";
+import { ControlRefused, controlCall, MethodUnknown, NotConnected, servedByPid } from "../src/browse/state/apptabs.ts";
 
 const FILE_TOKEN = "f".repeat(32);
 const SOCKET_TOKEN = "s".repeat(43);
@@ -272,6 +274,56 @@ test("a control socket path too long for a Unix socket can't connect, so the fil
     assert.ok(Buffer.byteLength(announcePath(file)) > 104);
     await assert.rejects(controlCall(announcePath(file), null, DEVTOOLS_ENDPOINT_METHOD, null, 5, null), (error: Error) => error instanceof NotConnected);
     assert.match((await fromControl(file, null)).ws, new RegExp(`token=${FILE_TOKEN}$`));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a peer pid of 0 is a process outside this pid namespace on Linux, and never a match elsewhere", () => {
+  assert.equal(servedByPid(42, 42, true), true);
+  assert.equal(servedByPid(0, 42, true), true);
+  assert.equal(servedByPid(7, 42, true), false);
+  assert.equal(servedByPid(null, 42, true), false);
+  assert.equal(servedByPid(0, 42, false), false);
+});
+
+const NAMESPACE = ["--user", "--map-current-user", "--pid", "--fork", "--mount-proc"];
+const NAMESPACED = process.platform === "linux" && spawnSync("unshare", [...NAMESPACE, "true"], { timeout: 20_000 }).status === 0;
+
+function inNamespace(file: string, pidExists: boolean): Promise<string> {
+  const child = spawn("unshare", [...NAMESPACE, process.execPath, fileURLToPath(new URL("./fixtures/pid-namespace.ts", import.meta.url)), file, String(pidExists)], {
+    env: { ...process.env, ARDIA_TEST_LIBC: BUILT_LIBC },
+    stdio: ["ignore", "pipe", "inherit"],
+    timeout: 20_000,
+  });
+  let out = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    out += chunk.toString("utf8");
+  });
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", () => resolve(out.trim()));
+  });
+}
+
+(NAMESPACED ? test : test.skip)("inside another pid namespace the socket that answers is trusted, and a dead one isn't", async () => {
+  const root = scratch();
+  try {
+    const file = writeControl(root, { pid: 2 ** 30, token: FILE_TOKEN });
+    assert.match(await inNamespace(file, false), /^EndpointError: /);
+    const server = await serveLines(announcePath(file), (request) =>
+      request["method"] === "hello"
+        ? [JSON.stringify({ id: request["id"], result: { app: "Ardia", protocol: 4 } })]
+        : [JSON.stringify({ id: request["id"], result: { port: 9222, token: SOCKET_TOKEN, generation: 3 } })],
+    );
+    try {
+      const endpoint = `ws://127.0.0.1:9222/devtools/browser/abc-123?token=${SOCKET_TOKEN} ${announcePath(file)}`;
+      assert.equal(await inNamespace(file, false), endpoint);
+      assert.equal(await inNamespace(file, true), endpoint);
+      await assert.rejects(fromControl(file, null), EndpointError);
+    } finally {
+      server.close();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
