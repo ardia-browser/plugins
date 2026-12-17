@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { frontEnd, namespaceJson } from "../src/argparse-cli.ts";
 import { parseArgs } from "../src/argparse-env.ts";
+import { pluginHelpAtCapture } from "./plugin-help.ts";
 import { oracle } from "./oracle-fixtures.ts";
 
 const CLEARED = ["ARDIA_CONFIG_HOME", "XDG_CONFIG_HOME", "ARDIA_DATA_DIR", "ARDIA_WS", "ARDIA_PORT"];
@@ -30,6 +31,8 @@ for (const platform of ["darwin", "linux"]) {
       cases.forEach((one, index) => {
         const ours = tsResult(one);
         const theirs = results[index] as Result;
+        ours.stdout = pluginHelpAtCapture(ours.stdout);
+        ours.stderr = pluginHelpAtCapture(ours.stderr);
         if (JSON.stringify(ours) !== JSON.stringify(theirs) && failures.length < 20) {
           failures.push(`${JSON.stringify(one)}\n  python: ${JSON.stringify(theirs)}\n  ts:     ${JSON.stringify(ours)}`);
         }
