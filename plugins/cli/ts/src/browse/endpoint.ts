@@ -174,6 +174,17 @@ export function pidState(pid: number, signal: (pid: number, sig: 0) => unknown =
   }
 }
 
+const INITIAL_PID_NAMESPACE = "pid:[4026531836]";
+
+function inPidNamespace(): boolean {
+  if (!LINUX) return false;
+  try {
+    return fs.readlinkSync("/proc/self/ns/pid") !== INITIAL_PID_NAMESPACE;
+  } catch {
+    return true;
+  }
+}
+
 export type SocketProbe = (folder: string, name: string, pid: number) => void;
 
 export class SocketUntrusted extends Error {
@@ -271,7 +282,7 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   if (typeof token === "string") addSecret(token);
   if (!(pid !== undefined && pid > 1n && pid < 2n ** 31n)) throw new EndpointError(NOT_REACHABLE);
   const state = pidState(Number(pid), signal);
-  if (state === "gone" && !(LINUX && probeSocket)) throw new EndpointError(NOT_REACHABLE);
+  if (state === "gone" && !(probeSocket && inPidNamespace())) throw new EndpointError(NOT_REACHABLE);
   const probed = state !== "running" && probeSocket ? servedSocket(Number(pid), announcePaths(file, LINUX, named)) : undefined;
   if (probed !== undefined && "problem" in probed) throw new EndpointError(state === "gone" ? NOT_REACHABLE : `${NOT_REACHABLE} (${probed.problem})`);
   const record = { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
