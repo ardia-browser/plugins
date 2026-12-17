@@ -34,6 +34,7 @@ import PAGE_FOCUS_INSIDE from "./page.focus-inside.js.txt" with { type: "text" }
 import PAGEDATA_SCRIPTS from "./pagedata.scripts.js.txt" with { type: "text" };
 import PDFTEXT_JXA from "./pdftext.jxa.js.txt" with { type: "text" };
 import PDFTEXT_FETCH from "./pdftext.fetch.js.txt" with { type: "text" };
+import PASSKEYS_BLOCK from "./passkeys.block.js.txt" with { type: "text" };
 import REACT_HOOK from "./react.hook.js.txt" with { type: "text" };
 import READPAGES_MAIN_LIST from "./readpages.main-list.js.txt" with { type: "text" };
 import READPAGES_LINKS from "./readpages.links.js.txt" with { type: "text" };
@@ -83,6 +84,7 @@ export {
   PAGEDATA_SCRIPTS,
   PDFTEXT_JXA,
   PDFTEXT_FETCH,
+  PASSKEYS_BLOCK,
   REACT_HOOK,
   READPAGES_MAIN_LIST,
   READPAGES_LINKS,
