@@ -1,4 +1,5 @@
-import fs from "node:fs";
+import { constants } from "node:fs";
+import { O_DIRECTORY, openPath } from "../libc.ts";
 import { dumps, type JsonObject, parse, type Value } from "../json.ts";
 import { errnoOf, realpath, strerror } from "../paths.ts";
 import type { Build } from "./build.ts";
@@ -72,7 +73,7 @@ export class Store {
   open(create: boolean): boolean {
     let base: number;
     try {
-      base = fs.openSync(this.dataRoot, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      base = openPath(this.dataRoot, constants.O_RDONLY | O_DIRECTORY);
     } catch (error) {
       const errno = errnoOf(error);
       if (errno === ENOENT) {

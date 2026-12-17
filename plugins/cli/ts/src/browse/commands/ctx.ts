@@ -4,25 +4,32 @@ import { DEFAULT_TIMEOUT_MS } from "../limits.ts";
 import type { Options, Result } from "../daemon/render.ts";
 import type { State } from "../state/state.ts";
 
+const WINDOWS = process.platform === "win32";
+const SEPARATORS = WINDOWS ? /[\\/]/u : /\//u;
+
 function expandUser(value: string): string {
   if (!value.startsWith("~")) return value;
-  const cut = value.indexOf("/");
+  const cut = value.search(SEPARATORS);
   const user = cut < 0 ? value.slice(1) : value.slice(1, cut);
   if (user !== "") return value;
-  const home = process.env["HOME"];
-  return home === undefined ? value : home.replace(/\/+$/u, "") + (cut < 0 ? "" : value.slice(cut)) || "/";
+  const home = WINDOWS ? process.env["HOME"] || process.env["USERPROFILE"] : process.env["HOME"];
+  if (home === undefined) return value;
+  if (cut < 0) return home || path.sep;
+  return home.replace(WINDOWS ? /[\\/]+$/u : /\/+$/u, "") + value.slice(cut);
 }
 
-function joinPath(head: string, tail: string): string {
-  if (tail.startsWith("/")) return tail;
-  if (head === "" || head.endsWith("/")) return head + tail;
-  return `${head}/${tail}`;
+function pathStart(filename: string, cwd: string): [string, string[]] {
+  const { root } = path.parse(filename);
+  const current = !root ? cwd : WINDOWS ? path.resolve(cwd, root) : root;
+  return [current, filename.slice(root.length).split(SEPARATORS).reverse()];
 }
 
-export function pyResolve(filename: string): string {
-  const rest: (string | null)[] = filename.split("/").reverse();
+export function pyResolve(filename: string, cwd = process.cwd()): string {
+  const [base, parts] = pathStart(filename, path.resolve(cwd));
+  const { root } = path.parse(base);
+  const rest: (string | null)[] = [...parts, ...base.slice(root.length).split(SEPARATORS).reverse()];
   let partCount = rest.length;
-  let current = filename.startsWith("/") ? "/" : process.cwd();
+  let current = root;
   const seen = new Map<string, string | null>();
   while (partCount) {
     const name = rest.pop();
@@ -33,10 +40,10 @@ export function pyResolve(filename: string): string {
     partCount -= 1;
     if (!name || name === ".") continue;
     if (name === "..") {
-      current = current.slice(0, current.lastIndexOf("/")) || "/";
+      current = path.dirname(current);
       continue;
     }
-    const next = current === "/" ? `/${name}` : `${current}/${name}`;
+    const next = path.join(current, name);
     let target: string;
     try {
       if (!fs.lstatSync(next).isSymbolicLink()) {
@@ -53,10 +60,10 @@ export function pyResolve(filename: string): string {
       current = next;
       continue;
     }
-    if (target.startsWith("/")) current = "/";
+    const [base, parts] = pathStart(target, current);
+    current = base;
     seen.set(next, null);
     rest.push(next, null);
-    const parts = target.split("/").reverse();
     rest.push(...parts);
     partCount += parts.length;
   }
@@ -89,7 +96,7 @@ export class Ctx {
   }
 
   path(value: string): string {
-    return pyResolve(joinPath(this.cwd, expandUser(value)));
+    return pyResolve(expandUser(value), this.cwd);
   }
 }
 

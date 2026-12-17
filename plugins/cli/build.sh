@@ -30,10 +30,17 @@ build_main() {
   cp "$here/main/dist/main.js" "$dest/dist/main.js"
 }
 
+suffix=
 case $(uname -s)-$(uname -m) in
   Darwin-arm64) platform=macos-arm64 ;;
   Linux-x86_64) platform=linux-x64 ;;
   Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
+  MINGW*-*|MSYS*-*)
+    suffix=.exe
+    case ${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}} in
+      ARM64) platform=windows-arm64 ;;
+      *) platform=windows-x64 ;;
+    esac ;;
   *) echo "Unsupported host: $(uname -s) $(uname -m)" >&2; exit 64 ;;
 esac
 tarball="$out/ardia-cli-$version-$platform.tar.gz"
@@ -48,7 +55,7 @@ pack_plugin() {
 }
 
 check_versions() {
-  [ "$("$1/bin/ardia" --version)" = "ardia $version" ] || { echo "build.sh: the built ardia doesn't say $version" >&2; exit 1; }
+  [ "$("$1/bin/ardia$suffix" --version)" = "ardia $version" ] || { echo "build.sh: the built ardia doesn't say $version" >&2; exit 1; }
   [ ! -e "$1/bin/ardia-core" ] || [ "$("$1/bin/ardia-core" --version)" = "ardia $version" ] || { echo "build.sh: the built ardia-core doesn't say $version" >&2; exit 1; }
 }
 
@@ -81,7 +88,7 @@ dest="$out/cli"
 rm -rf "$dest"
 mv "$work/ardia-cli-$version" "$dest"
 rmdir "$dest/.leases"
-sed "s/^\( *\"version\": *\)\"[^\"]*\"/\1\"$version\"/" "$here/plugin.json" | grep -v '"\$schema"' >"$dest/plugin.json"
+sed "s/^\( *\"version\": *\)\"[^\"]*\"/\1\"$version\"/" "$here/plugin.json" | grep -v '"\$schema"' | sed "s|bin/ardia\"|bin/ardia$suffix\"|" >"$dest/plugin.json"
 build_main "$dest"
 if [ -n "${ARDIA_SIGN_CMD:-}" ]; then
   rm -f "$tarball" "$tarball.sha256" "$out/$packed" "$out/$packed.sha256"

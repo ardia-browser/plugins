@@ -4,8 +4,9 @@
 # By default <out> is the native C launcher (native/thin) and the Bun executable is ardia-core beside it, both
 # stamped with one build id; a launcher that doesn't compile stops the build. --bun-only (or ARDIA_BUN_ONLY=1)
 # makes <out> the Bun executable itself with no launcher and no ardia-core.
+# Windows always ships one .exe and uses the Win32 APIs through Bun FFI.
 #
-#   plugins/cli/ts/scripts/build.sh [--version <version>] [--target bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline|bun-linux-arm64]
+#   plugins/cli/ts/scripts/build.sh [--version <version>] [--target bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline|bun-linux-arm64|bun-windows-x64-baseline|bun-windows-arm64]
 #                                   [--out <file>]
 #                                   [--node-headers <dir>] [--bun-only]
 #
@@ -20,6 +21,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 version=${ARDIA_CLI_VERSION:-0.0.0.dev0}
 target=
+windows=
 out=$here/dist/ardia-ts
 headers=
 bun_only=${ARDIA_BUN_ONLY:-}
@@ -37,9 +39,22 @@ while [ $# -gt 0 ]; do
 done
 printf '%s\n' "$version" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}((-[a-z]{1,16}\.[0-9]{1,4})|(\.dev0))?$' \
   || { echo "build.sh: bad version: $version" >&2; exit 64; }
+case $(uname -s) in
+  MINGW*|MSYS*)
+    case ${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}} in
+      ARM64) target=${target:-bun-windows-arm64} ;;
+      *) target=${target:-bun-windows-x64-baseline} ;;
+    esac ;;
+esac
 case $target in
-  ''|bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline|bun-linux-arm64) ;;
-  *) echo "build.sh: the target is bun-darwin-arm64, bun-darwin-x64, bun-linux-x64-baseline or bun-linux-arm64, got $target" >&2; exit 64 ;;
+  bun-windows-x64|bun-windows-x64-baseline|bun-windows-arm64)
+    windows=1
+    bun_only=1
+    case $out in *.exe) ;; *) out=$out.exe ;; esac ;;
+esac
+case $target in
+  bun-windows-x64|bun-windows-x64-baseline|bun-windows-arm64|''|bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline|bun-linux-arm64) ;;
+  *) echo "build.sh: the target is bun-darwin-arm64, bun-darwin-x64, bun-linux-x64-baseline bun-linux-arm64 or a Windows Bun target, got $target" >&2; exit 64 ;;
 esac
 bun=$(command -v bun 2>/dev/null || true)
 [ -n "$bun" ] || bun=$HOME/.bun/bin/bun
@@ -56,6 +71,7 @@ core=$(dirname "$out")/ardia-core
 bun_out=$core
 [ -z "$bun_only" ] || bun_out=$out
 warnings="-std=c11 -Wall -Wextra -Werror"
+if [ -z "$windows" ]; then
 case $(uname -s) in
   Darwin)
     case $target in
@@ -88,6 +104,7 @@ if [ -n "$headers" ]; then
   $compiler $warnings $platform -fsyntax-only -include "$headers/node_api.h" native/ardia-libc.c
 fi
 $compiler $warnings $platform -O2 $link -o "$addon" native/ardia-libc.c
+fi
 if command -v sha256sum >/dev/null 2>&1; then digest="sha256sum"; else digest="shasum -a 256"; fi
 sources=$(find src assets vendor native -type f | LC_ALL=C sort | xargs $digest | $digest | cut -c1-12)
 build_id="$version+$sources"
@@ -104,7 +121,7 @@ perl -0777 -pi -e 'for my $name (qw(BUN_BE_BUN BUN_OPTIONS BUN_INSPECT BUN_INSPE
   die "build.sh: Bun reads $name in $count places, not 1: check the runtime-switch seal against this Bun\n" unless $count == 1;
 }' "$bun_out"
 if [ -n "$bun_only" ]; then
-  rm -f "$core"
+  [ -n "$windows" ] || rm -f "$core"
   chmod 755 "$out"
   [ "$(uname -s)" != Darwin ] || codesign --force --sign - "$out" 2>/dev/null
   echo "$out"

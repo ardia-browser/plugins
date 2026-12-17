@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { stopPoint } from "./after-update.ts";
 import { swapAt } from "./libc.ts";
-import { join } from "./paths.ts";
+import { baseName, join, WINDOWS } from "./paths.ts";
 
 export class SkillError extends Error {}
 
@@ -17,8 +17,12 @@ function lstatOrUndefined(path: string) {
 }
 
 export function anchorOf(folder: string, dirs: string[]): [string, string[]] {
+  if (WINDOWS) folder = folder.replaceAll("\\", "/");
   for (const suffix of FOLDER_SUFFIXES(dirs)) {
-    if (folder.endsWith(`/${suffix}`)) return [folder.slice(0, -suffix.length - 1) || "/", suffix.split("/")];
+    if (folder.endsWith(`/${suffix}`)) {
+      const anchor = folder.slice(0, -suffix.length - 1);
+      return [WINDOWS && /^[a-z]:$/iu.test(anchor) ? anchor + "/" : anchor || "/", suffix.split("/")];
+    }
   }
   throw new SkillError(`${folder} isn't a skills folder ardia installs into`);
 }
@@ -110,6 +114,7 @@ export function recoverAside(parent: string, name: string): void {
 }
 
 function swapped(parent: string, stageName: string, name: string): boolean {
+  if (WINDOWS) return false;
   const dir = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     swapAt(dir, stageName, name);
@@ -126,7 +131,7 @@ export function commitPack(folder: string, dirs: string[], previous: string[], f
   const parent = safeParent(folder, dirs, true);
   const found = lstatOrUndefined(folder);
   if (found !== undefined && !found.isDirectory() && !found.isSymbolicLink()) throw new SkillError(`${folder} isn't a folder; move it away first`);
-  const name = folder.slice(folder.lastIndexOf("/") + 1);
+  const name = baseName(folder);
   recoverAside(parent, name);
   const stage = mkdtempSync(join(parent, `.${name}.stage-`));
   try {
@@ -143,7 +148,7 @@ export function commitPack(folder: string, dirs: string[], previous: string[], f
     chmodSync(stage, existing !== undefined && existing.isDirectory() && !existing.isSymbolicLink() ? existing.mode & 0o7777 : 0o777 & ~process.umask());
     stopPoint();
     if (existing === undefined) renameSync(stage, folder);
-    else if (!swapped(parent, stage.slice(stage.lastIndexOf("/") + 1), name)) {
+    else if (!swapped(parent, baseName(stage), name)) {
       const old = asideOf(parent, name);
       renameSync(folder, old);
       try {

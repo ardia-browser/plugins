@@ -1,14 +1,14 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { openAt } from "./libc.ts";
+import { chmodSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closePath, O_DIRECTORY, openAt, openPath } from "./libc.ts";
 import { constants, tmpdir } from "node:os";
 import { now } from "./clock.ts";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { EndpointError, requireControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
-import { errnoOf, join, LINUX, strerror } from "./paths.ts";
+import { errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
 import { reprText, strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
@@ -28,7 +28,6 @@ const COPY_ATTEMPTS = 3;
 const SNAPSHOT_PREFIX = "ardia-history-";
 const SNAPSHOT_FILES = ["History", "History-wal", "History-journal"];
 const STALE_SNAPSHOT_MS = 60 * 60 * 1000;
-const { O_DIRECTORY } = fsConstants;
 
 export class BrowsingDataError extends Error {}
 export class OutOfTime extends BrowsingDataError {}
@@ -53,23 +52,19 @@ function checkedRoot(root: string, named: boolean): string {
   }
 }
 
-function directoryFlag(): number {
-  return O_DIRECTORY;
-}
-
 function openBeneath(root: string, parts: string[]): number | undefined {
   const path = join(root, ...parts);
   let folder: number;
   try {
-    folder = openSync(root, O_RDONLY | directoryFlag());
+    folder = openPath(root, O_RDONLY | O_DIRECTORY);
   } catch (error) {
     if (errnoOf(error) === constants.errno.ENOENT) return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   }
   try {
     for (const part of parts.slice(0, -1)) {
-      const inner = openAt(folder, part, O_RDONLY | directoryFlag() | O_NOFOLLOW, 0);
-      closeSync(folder);
+      const inner = openAt(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+      closePath(folder);
       folder = inner;
     }
     return openAt(folder, parts.at(-1) as string, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
@@ -77,7 +72,7 @@ function openBeneath(root: string, parts: string[]): number | undefined {
     if (errnoOf(error) === constants.errno.ENOENT) return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   } finally {
-    closeSync(folder);
+    closePath(folder);
   }
 }
 
@@ -99,7 +94,7 @@ function readJson(root: string, parts: string[], deadline: number, limit: number
       chunks.push(chunk.subarray(0, got));
     }
   } finally {
-    closeSync(fd);
+    closePath(fd);
   }
   const value = parse(Buffer.concat(chunks), 100_000);
   if (value === undefined) throw new BrowsingDataError(`${path} isn't valid JSON (Ardia may be writing it; try again)`);
@@ -373,10 +368,10 @@ function clear(work: string): void {
 }
 
 function ownWorkDir(work: unknown): work is string {
-  if (typeof work !== "string" || !work.startsWith(`${tmpdir()}/${SNAPSHOT_PREFIX}`) || work.slice(tmpdir().length + 1).includes("/")) return false;
+  if (typeof work !== "string" || dirname(work) !== tmpdir() || !basename(work).startsWith(SNAPSHOT_PREFIX)) return false;
   try {
     const info = lstatSync(work);
-    return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
+    return info.isDirectory() && (WINDOWS || (info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700));
   } catch {
     return false;
   }
@@ -475,7 +470,7 @@ function storable(value: unknown): Value {
 }
 
 function inCompiledProgram(): boolean {
-  return (process.argv[1] ?? "").startsWith("/$bunfs/");
+  return (process.argv[1] ?? "").includes("$bunfs");
 }
 
 function newWorkDir(): string {
@@ -516,7 +511,7 @@ export function cleanStaleSnapshots(): void {
     const path = join(base, name);
     try {
       const info = lstatSync(path);
-      if (info.isDirectory() && info.uid === process.getuid?.() && info.mtimeMs < oldest) rmSync(path, { recursive: true, force: true });
+      if (info.isDirectory() && (WINDOWS || info.uid === process.getuid?.()) && info.mtimeMs < oldest) rmSync(path, { recursive: true, force: true });
     } catch {}
   }
 }

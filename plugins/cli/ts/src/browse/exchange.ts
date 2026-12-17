@@ -1,4 +1,7 @@
 import { connect as bunConnect, type Socket } from "bun";
+import { browsePipeName, PipeSocket } from "../windows-pipe.ts";
+import { windowsPathAt } from "../windows.ts";
+import { dirname } from "node:path";
 import { close, type Dir } from "../privatefs.ts";
 import { interrupted, wakeOnInterrupt } from "../control.ts";
 import { connectAt, peerUid } from "../libc.ts";
@@ -8,7 +11,7 @@ import { formatG } from "../util/numbers.ts";
 
 export const MAX_RESPONSE = 256 * 1024 * 1024;
 const POLL_MS = 100;
-const ABSENT = new Set(["ECONNREFUSED", "ENOENT", "ETIMEDOUT"]);
+const ABSENT = new Set(["ECONNREFUSED", "ENOENT", "ETIMEDOUT", "EBUSY"]);
 export const CONNECT_WAIT_MS = 15_000;
 
 export class Interrupted extends Error {}
@@ -58,7 +61,7 @@ export class Link {
   readonly got: Received = { chunks: [], size: 0, ended: false, failure: undefined, lineEnded: false, tooLarge: false };
   limit = MAX_RESPONSE;
   waking: (() => void) | undefined;
-  socket: Socket | undefined;
+  socket: Pick<Socket, "write" | "pause" | "resume" | "ref" | "unref" | "terminate"> | undefined;
   onChunk: ((chunk: Uint8Array) => void) | undefined;
   onEnd: ((failure?: string) => void) | undefined;
   onDrained: (() => void) | undefined;
@@ -211,7 +214,48 @@ export async function linkOnFd(fd: number, peerUidOf: (fd: number) => number = p
 
 export async function connect(dir: Dir, name: string, deadline: number): Promise<Link> {
   if (interrupted()) throw new Interrupted();
+  if (process.platform === "win32") return linkOnPipe(browsePipeName(dirname(windowsPathAt(dir.fd)), name), deadline);
   return linkOnFd(connectedFd(dir, name, deadline));
+}
+
+export function linkOnPipe(path: string, deadline: number): Promise<Link> {
+  return new Promise((resolve, reject) => {
+    const link = new Link();
+    const socket = new PipeSocket(path);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Absent());
+    }, Math.max(1, deadline - performance.now()));
+    const openingError = (error: Error) => {
+      clearTimeout(timer);
+      reject(ABSENT.has(codeOf(error) ?? "") ? new Absent() : error);
+    };
+    socket.once("error", openingError);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      socket.off("error", openingError);
+      link.socket = {
+        write: (bytes) => {
+          if (socket.destroyed) return -1;
+          if (socket.writableNeedDrain) return 0;
+          const chunk = bytes as Uint8Array;
+          socket.write(chunk);
+          return chunk.byteLength;
+        },
+        pause: () => { socket.pause(); },
+        resume: () => { socket.resume(); },
+        ref: () => { socket.ref(); },
+        unref: () => { socket.unref(); },
+        terminate: () => { socket.destroy(); },
+      };
+      socket.on("data", (chunk: Buffer) => link.received(chunk));
+      socket.on("drain", () => link.drain());
+      socket.on("end", () => link.ended());
+      socket.on("close", () => link.ended());
+      socket.on("error", (error) => link.ended(codeOf(error) ?? "EIO"));
+      resolve(link);
+    });
+  });
 }
 
 export async function exchange(link: Link, line: Uint8Array, command: string, seconds: number, limit = MAX_RESPONSE): Promise<Buffer> {

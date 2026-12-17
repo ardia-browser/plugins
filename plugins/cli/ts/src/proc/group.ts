@@ -53,7 +53,7 @@ function describe(error: unknown): SpawnFailed {
 
 export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   try {
-    process.kill(-pid, signal);
+    process.kill(process.platform === "win32" ? pid : -pid, signal);
     return true;
   } catch {
     return false;
