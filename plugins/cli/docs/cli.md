@@ -2434,6 +2434,11 @@ and the process answering it runs as the user (peer credentials); otherwise it s
 recycled pid never sends its token anywhere, and the line says why: no socket, nothing accepting, a socket someone
 else owns or serves, or a refusal a sandbox or the folder's permissions may cause.
 
+On Linux a `pid` that `kill(pid, 0)` can't find gets the same socket check, since a sandbox with its own PID namespace
+(`bwrap --unshare-pid`, a container) can't see Ardia's pid. `SO_PEERCRED` reports pid 0 there for a peer outside the
+namespace, so 0 counts as the control file's process, and any other pid that differs still means another Ardia. When no
+socket passes, the file is stale and the CLI says Ardia isn't running.
+
 The token comes from the control socket, not the file (`fromControl` in `ts/src/browse/endpoint.ts`). The CLI asks
 `control.devtoolsEndpoint` (ardia-browser/ardia #3908), which answers `{port, token, generation}` only to a program the
 socket admits, so the token connection sits behind the same approval as every socket method. The file still gives the
