@@ -119,6 +119,10 @@ function usableSocket(file: string): boolean {
 
 export type Server = "expected" | "gone" | "another user" | "another process";
 
+export function servedByPid(peer: number, pid: number, linux = LINUX): boolean {
+  return peer === pid || (linux && peer === 0);
+}
+
 export function servedBy(socket: net.Socket, pid: number | null): Server {
   const fd = (socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
   if (typeof fd !== "number") return "another user";
@@ -129,7 +133,7 @@ export function servedBy(socket: net.Socket, pid: number | null): Server {
   }
   if (pid === null) return "expected";
   try {
-    return peerPid(fd) === pid ? "expected" : "another process";
+    return servedByPid(peerPid(fd), pid) ? "expected" : "another process";
   } catch (error) {
     return hungUp(error) ? "gone" : "another process";
   }
