@@ -166,6 +166,7 @@ trap 'rm -rf "$work"' EXIT
 root=$work/ardia-cli-$version
 mkdir -p "$root/bin" "$root/libexec"
 
+(cd "$cli_dir/ts" && "$bun" install --frozen-lockfile --ignore-scripts) >&2
 PATH=$(dirname "$bun"):$PATH ARDIA_BUN_ONLY= sh "$cli_dir/ts/scripts/build.sh" --version "$version" ${bun_target:+--target "$bun_target"} \
   --out "$root/bin/ardia" ${bun_only:+--bun-only} >/dev/null
 chmod 755 "$root/bin/ardia"
@@ -176,6 +177,8 @@ mkdir "$work/esbuild"
 tar -xzf "$cache/$esbuild_asset" -C "$work/esbuild" package/bin/esbuild
 cp "$work/esbuild/package/bin/esbuild" "$root/libexec/esbuild"
 chmod 755 "$root/libexec/esbuild"
+cp "$cli_dir/ts/node_modules/yauzl/LICENSE" "$root/libexec/yauzl-LICENSE"
+cp "$cli_dir/ts/node_modules/pend/LICENSE" "$root/libexec/pend-LICENSE"
 rm -rf "$work/esbuild"
 [ "$("$root/libexec/esbuild" --version)" = "$esbuild_version" ] || { echo "build.sh: the bundled esbuild doesn't run" >&2; exit 1; }
 

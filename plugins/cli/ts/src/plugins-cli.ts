@@ -9,7 +9,9 @@ import { dumps, type JsonObject, type Value } from "./json.ts";
 import { listAt, openAt, renamePaths } from "./libc.ts";
 import { expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
-import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
+import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle, pluginSchema } from "./plugin-rules.ts";
+import { reservationsOf } from "./plugin-reservations.ts";
+import { pluginSource, withPluginArchive } from "./plugin-source.ts";
 import { strOf } from "./util/repr.ts";
 import { isDict, isList, isStr, truthy } from "./util/values.ts";
 import { CliError } from "./util/exceptions.ts";
@@ -353,7 +355,34 @@ function removeQuietly(path: string): void {
 }
 
 async function cmdInstall(args: Args, io: Io): Promise<number> {
-  const source = purePath(expandUser(args["source"] as string));
+  try {
+    const source = pluginSource(args["source"] as string);
+    if (source.kind === "local") return installLocal(args, io, source.file);
+    if (source.kind === "official") {
+      const reply = await ask(args, "plugins.installOfficial", new Map([["name", source.name]]), 960);
+      if (!reply.ok) {
+        if (reply.failure.kind !== "method") return unreachableExit(reply.failure, io);
+        const message = reply.failure.code === "unknown_method"
+          ? "update Ardia to install official plugins by name, or use Settings › Plugins"
+          : reply.failure.message;
+        io.complain(`ardia plugins install: ${message}`);
+        return 1;
+      }
+      if (!isDict(reply.result) || reply.result.get("name") !== source.name) {
+        io.complain("ardia plugins install: Ardia didn't confirm the requested plugin");
+        return 1;
+      }
+      io.say(`Installed ${source.name}. Manage it in Settings › Plugins.`);
+      return 0;
+    }
+    return await withPluginArchive(source, (folder) => installLocal(args, io, folder, true));
+  } catch (error) {
+    io.complain(`ardia plugins install: ${errorText(osError(error))}`);
+    return 1;
+  }
+}
+
+async function installLocal(args: Args, io: Io, source: string, archive = false): Promise<number> {
   let manifest: JsonObject;
   try {
     manifest = readManifest(source);
@@ -369,7 +398,25 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
   const name = manifestId(manifest) as string;
   const folder = pluginsFolder(args);
   const target = join(folder, name);
-  const force = Boolean(args["force"]);
+  if (archive) {
+    const where = files.places(args["data_dir"] as string | undefined);
+    const rules = pluginSchema(where).get("x-ardia-rules");
+    if (reservationsOf(isDict(rules) ? rules : new Map()).plugins.has(name)) {
+      throw new ConfigError(`${name} is reserved for an official plugin`);
+    }
+    if (present(target) || present(join(where.data, "Plugins", name))) {
+      throw new ConfigError(`${name} is already installed. Remove it before installing an archive.`);
+    }
+    for (const grants of [join(where.data, "PluginsV3", "grants.json"), join(where.data, "plugins.json")]) {
+      if (!present(grants)) continue;
+      const plugins = files.readObject(grants).get("plugins");
+      const grant = isDict(plugins) && plugins.get(name);
+      if (grant && isDict(grant) && grant.get("enabled") === true) {
+        throw new ConfigError(`turn off ${name} in Settings before installing an archive`);
+      }
+    }
+  }
+  const force = !archive && Boolean(args["force"]);
   if (present(target) && !force) {
     io.complain(`ardia plugins install: ${name} is already installed (--force replaces it)`);
     return 1;

@@ -45,10 +45,11 @@ function paxRecords(data: Buffer): Map<string, string> {
     const space = data.indexOf(0x20, at);
     if (space < 0) break;
     const length = Number(data.subarray(at, space).toString("latin1"));
-    if (!Number.isFinite(length) || length <= 0) throw new TarError("invalid header");
+    if (!Number.isSafeInteger(length) || length <= space - at + 1 || length > data.length - at) throw new TarError("invalid header");
     const record = data.subarray(space + 1, at + length - 1).toString("utf8");
     const equals = record.indexOf("=");
-    if (equals > 0) records.set(record.slice(0, equals), record.slice(equals + 1));
+    const key = record.slice(0, equals);
+    if (equals > 0 && (key === "path" || key === "linkpath" || key === "mtime")) records.set(key, record.slice(equals + 1));
     at += length;
   }
   return records;
@@ -66,8 +67,8 @@ export function readTarGz(archive: Buffer): Member[] {
   return readTarMembers(data);
 }
 
-export function readTar(archive: Buffer): TarEntry[] {
-  return readTarMembers(archive).map((member) => ({
+export function readTar(archive: Buffer, limit?: number): TarEntry[] {
+  return readTarMembers(archive, limit).map((member) => ({
     name: member.name,
     type: isDir(member) ? "dir" : isFile(member) ? "file" : "other",
     data: member.data,
@@ -75,7 +76,7 @@ export function readTar(archive: Buffer): TarEntry[] {
   }));
 }
 
-export function readTarMembers(data: Buffer): Member[] {
+export function readTarMembers(data: Buffer, limit = Infinity): Member[] {
   const members: Member[] = [];
   let at = 0;
   let longName: string | undefined;
@@ -85,6 +86,7 @@ export function readTarMembers(data: Buffer): Member[] {
   while (at + BLOCK <= data.length) {
     const block = data.subarray(at, at + BLOCK);
     if (block.every((byte) => byte === 0)) break;
+    if (--limit < 0) throw new TarError("too many entries");
     if (!checksumOk(block)) throw new TarError(members.length === 0 ? "empty file" : "invalid header");
     const oldRegular = (block[156] as number) === 0;
     const type = String.fromCharCode(block[156] as number || 0x30);
@@ -114,10 +116,10 @@ export function readTarMembers(data: Buffer): Member[] {
       const prefix = text(block, 345, 155);
       if (prefix !== "") name = `${prefix}/${name}`;
     }
-    const merged = new Map([...globalPax, ...pax]);
-    name = merged.get("path") ?? longName ?? name;
-    const linkname = merged.get("linkpath") ?? longLink ?? text(block, 157, 100);
-    const mtimeText = merged.get("mtime");
+    const attribute = (key: string) => pax.get(key) ?? globalPax.get(key);
+    name = attribute("path") ?? longName ?? name;
+    const linkname = attribute("linkpath") ?? longLink ?? text(block, 157, 100);
+    const mtimeText = attribute("mtime");
     members.push({ name, type: oldRegular && name.endsWith("/") ? "5" : type, mode: octal(block, 100, 8), mtime: mtimeText === undefined ? octal(block, 136, 12) : Math.floor(Number(mtimeText)), size, data: Buffer.from(body), linkname });
     longName = undefined;
     longLink = undefined;
