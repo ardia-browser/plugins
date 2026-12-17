@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { hopGuard } from "../src/browse/read/netguard.ts";
-import { downloadPlugin, pluginSource, unpackPlugin } from "../src/plugin-source.ts";
+import { downloadPlugin, pluginSource, unpackPlugin, withPluginArchive } from "../src/plugin-source.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
 
@@ -120,4 +120,49 @@ test("links, traversal, broken and ambiguous archives never publish", async () =
   } finally {
     t.done();
   }
+});
+
+test("an existing directory with a colon installs offline", async () => {
+  const t = fixture();
+  try {
+    fs.renameSync(t.folder, path.join(t.root, "foo:bar"));
+    await t.install("foo:bar");
+    expect(fs.readFileSync(path.join(t.target, "plugin.json"), "utf8")).toBe(manifest);
+  } finally {
+    t.done();
+  }
+});
+
+test("cleanup failure warns without changing the install result", async () => {
+  const t = fixture();
+  const warnings: string[] = [];
+  const file = path.join(t.root, "reader.tgz");
+  const archive = new Bun.Archive({ "plugin.json": manifest }, { compress: "gzip" });
+  fs.writeFileSync(file, await archive.bytes());
+  const remove = fs.rmSync;
+  const cleanup = spyOn(fs, "rmSync").mockImplementation((...args: Parameters<typeof fs.rmSync>) => {
+    remove(...args);
+    throw new Error("cleanup failed");
+  });
+  try {
+    const status = await withPluginArchive({ kind: "archive", file }, async (folder) => {
+      fs.cpSync(folder, t.target, { recursive: true });
+      return 0;
+    }, (warning) => warnings.push(warning));
+    expect(status).toBe(0);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("ardia-plugin-");
+    expect(fs.readFileSync(path.join(t.target, "plugin.json"), "utf8")).toBe(manifest);
+  } finally {
+    cleanup.mockRestore();
+    t.done();
+  }
+});
+
+test("Ctrl-C aborts a plugin download and prevents installation", async () => {
+  const probe = path.join(import.meta.dir, "plugin-interrupt-probe.ts");
+  await expect(promisify(execFile)(process.execPath, [probe], { timeout: 10000 })).rejects.toMatchObject({
+    code: 130,
+    stderr: "ardia plugins install: interrupted\n",
+  });
 });

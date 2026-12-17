@@ -375,7 +375,11 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
       io.say(`Installed ${source.name}. Manage it in Settings › Plugins.`);
       return 0;
     }
-    return await withPluginArchive(source, (folder) => installLocal(args, io, folder, true));
+    return await withPluginArchive(
+      source,
+      (folder) => installLocal(args, io, folder, true),
+      (warning) => io.complain(`ardia plugins install: warning: ${warning}`),
+    );
   } catch (error) {
     io.complain(`ardia plugins install: ${errorText(osError(error))}`);
     return 1;

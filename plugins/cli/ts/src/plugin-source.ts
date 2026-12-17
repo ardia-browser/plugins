@@ -1,13 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { crc32, gunzipSync } from "node:zlib";
 import { fromBufferPromise } from "yauzl";
+import { untilCancelled } from "./browse/cdp/cancel.ts";
 import { hopGuard, type HopGuard } from "./browse/read/netguard.ts";
 import { ConfigError } from "./config-files.ts";
+import { interrupted, interruptSubscription } from "./control.ts";
 import { expandUser, purePath } from "./paths.ts";
 import { isPluginName, MANIFEST } from "./plugin-rules.ts";
 import { readTar } from "./tar.ts";
+import { CliError } from "./util/exceptions.ts";
+import { lexists } from "./util/os-errors.ts";
 
 const MAX_DOWNLOAD = 64 << 20;
 const MAX_EXPANDED = 200 << 20;
@@ -15,9 +20,11 @@ const MAX_ENTRIES = 4096;
 const ARCHIVE = /\.(?:zip|tar\.gz|tgz)$/iu;
 
 export function pluginSource(input: string) {
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(input)) return { kind: "url", url: downloadUrl(input) } as const;
-  if (isPluginName(input) && !input.includes("\n") && !fs.lstatSync(input, { throwIfNoEntry: false })) return { kind: "official", name: input } as const;
   const file = purePath(expandUser(input));
+  if (!lexists(file)) {
+    if (/^[a-z][a-z0-9+.-]*:/iu.test(input)) return { kind: "url", url: downloadUrl(input) } as const;
+    if (isPluginName(input) && !input.includes("\n")) return { kind: "official", name: input } as const;
+  }
   if (ARCHIVE.test(file) && fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
     return { kind: "archive", file } as const;
   }
@@ -50,17 +57,27 @@ function downloadUrl(input: string): URL {
   return url;
 }
 
+function checkInstallInterrupt(): void {
+  if (interrupted()) throw new CliError("interrupted", 130, "interrupted");
+}
+
 export async function downloadPlugin(url: URL, guard: HopGuard = hopGuard("")): Promise<Buffer> {
-  const signal = AbortSignal.timeout(60000);
+  checkInstallInterrupt();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(60000)]);
+  const subscribe = interruptSubscription();
+  subscribe(() => stop.abort());
   try {
     for (let hop = 0; hop <= 5; hop++) {
-      const pinned = await guard.check(url.href);
+      const pinned = await untilCancelled(guard.check(url.href), signal);
+      signal.throwIfAborted();
       if (!pinned) throw new ConfigError("plugin download requires a reachable public HTTPS host");
       const response = await guard.request(pinned, {
         signal, maxBytes: MAX_DOWNLOAD + 1, headers: { "User-Agent": "Ardia-CLI", "Accept-Encoding": "identity" },
       });
       if (response.status === 200) {
         const data = Buffer.from(await response.arrayBuffer());
+        signal.throwIfAborted();
         if (data.length > MAX_DOWNLOAD) throw new ConfigError("plugin download exceeds 64 MB");
         return data;
       }
@@ -73,8 +90,11 @@ export async function downloadPlugin(url: URL, guard: HopGuard = hopGuard("")): 
     }
     throw new ConfigError("too many plugin download redirects");
   } catch (error) {
+    checkInstallInterrupt();
     if (error instanceof ConfigError) throw error;
     throw new ConfigError("couldn't download the plugin over HTTPS");
+  } finally {
+    subscribe(undefined);
   }
 }
 
@@ -155,12 +175,20 @@ export async function unpackPlugin(data: Buffer, root: string): Promise<string> 
 export async function withPluginArchive(
   source: Extract<ReturnType<typeof pluginSource>, { kind: "archive" | "url" }>,
   install: (folder: string) => Promise<number>,
+  warn: (message: string) => void,
 ): Promise<number> {
   const bytes = source.kind === "url" ? await downloadPlugin(source.url) : readArchive(source.file);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-plugin-"));
   try {
-    return await install(await unpackPlugin(bytes, root));
+    const folder = await unpackPlugin(bytes, root);
+    await setImmediate();
+    checkInstallInterrupt();
+    return await install(folder);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {
+      warn(`couldn't remove the temporary plugin folder ${root}`);
+    }
   }
 }
