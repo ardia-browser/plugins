@@ -137,6 +137,15 @@ ardia browse auth login github
 Passwords go to the macOS login Keychain (so `auth` doesn't work on Linux); `--password` is refused. `login` types only on the saved https origins and
 stops if the page navigates, the frame changes or focus leaves the field. Never echo secrets yourself.
 
+## Passkey prompts
+
+A site that asks for a passkey leaves the request waiting on a prompt the session can't see or answer: a password
+manager's passkey prompt, or Chrome's sheet with a QR code for a phone. Open sign-in pages with
+`--enable block-passkeys` (or set `AGENT_BROWSER_ENABLE=block-passkeys`) and the tab refuses passkey requests at
+once, as Cancel would, so the site offers its other sign-in. `console` shows `[ardia-passkey-blocked]` for each one;
+when a passkey is the only way in, hand the tab to the person with `ardia call tabs.handoff`, in a tab opened
+without the flag.
+
 ## Exit status
 
 0 done; 1 the command failed (a stale ref, a refused command, an action whose outcome is unknown); 2 Ardia isn't

@@ -1,0 +1,40 @@
+(() => {
+  const container = navigator.credentials;
+  if (!container || window.__ardiaPasskeysBlocked) return;
+  const proto = Object.getPrototypeOf(container);
+  const original = { get: proto.get, create: proto.create };
+  const refuse = (kind, options) => {
+    const publicKey = options.publicKey || {};
+    const entry = {
+      kind,
+      mediation: options.mediation || "optional",
+      rp: publicKey.rpId || (publicKey.rp && publicKey.rp.id) || location.hostname,
+    };
+    console.warn("[ardia-passkey-blocked] " + JSON.stringify(entry));
+    return Promise.reject(new DOMException("Passkeys are blocked in this ardia browse tab", "NotAllowedError"));
+  };
+  const blocked = {
+    get(options) {
+      return options && options.publicKey ? refuse("get", options) : original.get.call(this, options);
+    },
+    create(options) {
+      return options && options.publicKey ? refuse("create", options) : original.create.call(this, options);
+    },
+  };
+  for (const target of [container, proto]) {
+    for (const name of ["get", "create"]) {
+      try {
+        Object.defineProperty(target, name, { value: blocked[name], writable: false, configurable: false });
+      } catch {}
+    }
+  }
+  const credential = window.PublicKeyCredential;
+  if (credential) {
+    for (const name of ["isConditionalMediationAvailable", "isUserVerifyingPlatformAuthenticatorAvailable"]) {
+      try {
+        Object.defineProperty(credential, name, { value: async () => false, writable: false, configurable: false });
+      } catch {}
+    }
+  }
+  Object.defineProperty(window, "__ardiaPasskeysBlocked", { value: true });
+})();
