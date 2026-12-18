@@ -324,16 +324,28 @@ export async function withOpenModes<T>(ctx: Ctx, page: Page, work: () => Promise
   }
 }
 
-const ENABLE_HOOKS: Readonly<Record<string, { source: string; tag: string }>> = {
+const ENABLE_HOOKS: Readonly<Record<string, { source: string; tag: string; applyCurrent?: boolean }>> = {
   "react-devtools": { source: REACT_HOOK, tag: "react" },
-  "block-passkeys": { source: PASSKEYS_BLOCK, tag: "passkeys" },
+  "block-passkeys": { source: PASSKEYS_BLOCK, tag: "passkeys", applyCurrent: true },
 };
+
+export function featuresForTags(tags: readonly string[]): string[] {
+  const seen = new Set(tags);
+  return Object.entries(ENABLE_HOOKS)
+    .filter(([, hook]) => seen.has(hook.tag))
+    .map(([feature]) => feature);
+}
 
 export async function applyOpenOptions(ctx: Ctx, page: Page): Promise<void> {
   for (const feature of list(ctx.options["enable"])) {
     const hook = Object.hasOwn(ENABLE_HOOKS, feature) ? ENABLE_HOOKS[feature] : undefined;
     if (!hook) throw new BrowseError(`Unknown --enable feature: ${feature} (${Object.keys(ENABLE_HOOKS).join(", ")})`);
-    if (![...page.initScripts.values()].includes(hook.tag)) await addInitScript(ctx.state, page, hook.source, hook.tag);
+    if (![...page.initScripts.values()].includes(hook.tag)) {
+      await addInitScript(ctx.state, page, hook.source, hook.tag);
+      if (hook.applyCurrent && !page.crashed && page.url && page.url !== "about:blank") {
+        await page.send("Runtime.evaluate", { expression: hook.source, returnByValue: true });
+      }
+    }
   }
   for (const file of list(ctx.options["init_scripts"])) await addInitScript(ctx.state, page, await readScript(ctx.path(file)), null);
   if (ctx.options["capture_console"]) {

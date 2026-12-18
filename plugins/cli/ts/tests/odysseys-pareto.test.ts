@@ -468,6 +468,20 @@ describe("a session's tab that Ardia closes with its window", () => {
     expect(createCount(state)).toBe(2);
   });
 
+  test("reopening a lost tab preserves --enable hooks such as block-passkeys", async () => {
+    const { world, hidden } = startup();
+    const state = world.session("s1");
+    await command(state, "open", ["--enable", "block-passkeys", "https://www.google.com/"]);
+    const original = state.pages.get("T-CLI-1");
+    expect([...(original?.initScripts.values() ?? [])]).toContain("passkeys");
+    world.closeWindow(hidden);
+    const answer = await command(state, "get", ["url"]);
+    expect(answer.text).toBe("https://www.google.com/");
+    expect(state.current).toBe("T-CLI-2");
+    const recovered = state.pages.get("T-CLI-2");
+    expect([...(recovered?.initScripts.values() ?? [])]).toContain("passkeys");
+  });
+
   test("commands that find the tab lost at the same time reopen it once and all answer from the new tab", async () => {
     const { world, hidden } = startup();
     const state = world.session("s1");

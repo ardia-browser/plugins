@@ -21,6 +21,9 @@
       return options && options.publicKey ? refuse("create", options) : original.create.call(this, options);
     },
   };
+  try {
+    Object.defineProperty(navigator, "credentials", { value: container, writable: false, configurable: false });
+  } catch {}
   for (const target of [container, proto]) {
     for (const name of ["get", "create"]) {
       try {
@@ -33,6 +36,26 @@
     for (const name of ["isConditionalMediationAvailable", "isUserVerifyingPlatformAuthenticatorAvailable"]) {
       try {
         Object.defineProperty(credential, name, { value: async () => false, writable: false, configurable: false });
+      } catch {}
+    }
+    if (typeof credential.getClientCapabilities === "function") {
+      const originalCapabilities = credential.getClientCapabilities.bind(credential);
+      try {
+        Object.defineProperty(credential, "getClientCapabilities", {
+          value: async () => {
+            const caps = await originalCapabilities().catch(() => ({}));
+            return {
+              ...caps,
+              conditionalCreate: false,
+              conditionalGet: false,
+              hybridTransport: false,
+              passkeyPlatformAuthenticator: false,
+              userVerifyingPlatformAuthenticator: false,
+            };
+          },
+          writable: false,
+          configurable: false,
+        });
       } catch {}
     }
   }

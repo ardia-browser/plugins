@@ -19,7 +19,7 @@ import { register } from "./index.ts";
 import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
-import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
+import { applyOpenOptions, effectiveMediaFeatures, featuresForTags, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
 import { formatG } from "../../util/numbers.ts";
 import { codePointCount } from "../../util/codepoints.ts";
 import { hostnameOf, urlsplit } from "../../util/url.ts";
@@ -320,11 +320,12 @@ async function createProfileTarget(state: State, profile: string): Promise<{ tar
   }
 }
 
-async function reopenLostTab(state: State, url: string | null): Promise<string> {
+async function reopenLostTab(state: State, url: string | null, initTags?: readonly string[]): Promise<string> {
   let createdId: string | null = null;
+  const enable = initTags && initTags.length > 0 ? featuresForTags(initTags) : [];
   try {
     const page = await newTab(
-      new Ctx(state, {}, process.cwd(), {}, null, "open"),
+      new Ctx(state, enable.length > 0 ? { enable } : {}, process.cwd(), {}, null, "open"),
       url,
       null,
       false,
@@ -402,7 +403,7 @@ export async function newTab(
   if (!state.targetInfos.has(targetId)) state.targetInfos.set(targetId, { targetId, url: "about:blank", title: "", type: "page" });
   if (profile === null) {
     if (state.extensionPageBeside(targetId)) await state.noteTabWindow(targetId);
-    state.reopenLost ??= (lostUrl) => reopenLostTab(state, lostUrl);
+    state.reopenLost ??= (lostUrl, initTags) => reopenLostTab(state, lostUrl, initTags);
   }
   state.pairOpenedLater(targetId);
   state.tabId(targetId);

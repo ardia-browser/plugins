@@ -103,6 +103,7 @@ export type LostTab = {
   borrowed: boolean;
   window?: number | null;
   url?: string;
+  initTags?: readonly string[] | undefined;
 };
 export type Listener = (page: Page | null, method: string, params: Json, session?: string | null) => void;
 export type Probe = [boolean, boolean];
@@ -326,7 +327,7 @@ export class State extends Refs implements temptabs.TempTabState {
   attached: string | null = null;
   lostTab: LostTab | null = null;
   readonly tabWindows = new Map<string, number>();
-  reopenLost: ((url: string | null) => Promise<string>) | null = null;
+  reopenLost: ((url: string | null, initTags?: readonly string[]) => Promise<string>) | null = null;
   private reopening: Promise<string | null> | null = null;
   notice: string | null = null;
   pinnedTarget: string | null = null;
@@ -541,6 +542,7 @@ export class State extends Refs implements temptabs.TempTabState {
         borrowed: this.attached === targetId,
         window,
         url: lastUrl,
+        initTags: page?.initScripts ? [...page.initScripts.values()] : undefined,
       };
       this.current = null;
     }
@@ -1136,7 +1138,7 @@ export class State extends Refs implements temptabs.TempTabState {
     const why = `→ Ardia closed the window that held this session's tab${gone} (a window it keeps for itself, like the one its ad blocker starts in)`;
     let targetId: string;
     try {
-      targetId = await reopen(url);
+      targetId = await reopen(url, lost.initTags);
     } catch (error) {
       const opened = this.current;
       if (opened === null) this.lostTab ??= lost;

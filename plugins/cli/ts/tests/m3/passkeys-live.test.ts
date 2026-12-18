@@ -9,7 +9,7 @@ import { PROGRAM } from "./daemon-helpers.ts";
 setDefaultTimeout(60_000);
 
 const CHROME = process.env["ARDIA_M3_CHROME"];
-const PORT = Number(process.env["ARDIA_M3_PORT_BASE"] ?? "9400") + 23;
+const PORT = Number(process.env["ARDIA_M3_PORT_BASE"] ?? "9400") + 11;
 const SIGN_IN = `<!doctype html><meta charset="utf-8"><title>Sign in</title><button id="passkey">Sign in with a passkey</button>`;
 
 const REQUEST_GET = `navigator.credentials.get({ signal: AbortSignal.timeout(1500), publicKey: { challenge: new Uint8Array(32), rpId: "localhost", timeout: 60000 } }).then(() => "resolved", (error) => error.name + ": " + error.message)`;
@@ -32,7 +32,8 @@ function answers(): Promise<boolean> {
 }
 
 function browse(session: string, env: Record<string, string>, ...args: string[]): { status: number | null; out: string; err: string } {
-  const merged = { ...process.env, HOME: path.join(root, "home"), ARDIA_DATA_DIR: path.join(root, "data"), ARDIA_TELEMETRY: "off", ...env };
+  const merged: Record<string, string | undefined> = { ...process.env, HOME: path.join(root, "home"), ARDIA_DATA_DIR: path.join(root, "data"), ARDIA_TELEMETRY: "off", ...env };
+  if (!Object.hasOwn(env, "AGENT_BROWSER_ENABLE")) delete merged["AGENT_BROWSER_ENABLE"];
   const done = spawnSync(PROGRAM, ["browse", "--port", String(PORT), "--session", session, ...args], { env: merged, cwd: root, encoding: "utf8", timeout: 45_000 });
   return { status: done.status, out: done.stdout, err: done.stderr };
 }
@@ -56,7 +57,7 @@ describe.skipIf(!CHROME)("open --enable block-passkeys against headless Chrome",
   }, 60_000);
 
   afterAll(() => {
-    if (root) for (const session of ["plain", "blocked", "fromenv"]) browse(session, {}, "close");
+    if (root) for (const session of ["plain", "blocked", "fromenv", "existing"]) browse(session, {}, "close");
     if (chrome?.pid) {
       try {
         process.kill(-chrome.pid, "SIGKILL");
@@ -86,18 +87,35 @@ describe.skipIf(!CHROME)("open --enable block-passkeys against headless Chrome",
   });
 
   test("a later wrapper, as a password manager extension installs, can't take the requests back", () => {
-    const wrapped = browse("blocked", {}, "eval", `(() => { try { navigator.credentials.get = () => Promise.resolve("taken"); } catch {} try { Object.getPrototypeOf(navigator.credentials).get = () => Promise.resolve("taken"); } catch {} return ${REQUEST_GET}; })()`);
+    const wrapped = browse(
+      "blocked",
+      {},
+      "eval",
+      `(() => { try { Object.defineProperty(navigator, "credentials", { value: { get: () => Promise.resolve("taken"), create: () => Promise.resolve("taken") } }); } catch {} try { navigator.credentials.get = () => Promise.resolve("taken"); } catch {} try { Object.getPrototypeOf(navigator.credentials).get = () => Promise.resolve("taken"); } catch {} return ${REQUEST_GET}; })()`,
+    );
     expect(wrapped.out).toContain("NotAllowedError");
     expect(wrapped.out).not.toContain("taken");
   });
 
   test("sites are told no passkey UI is available, and requests without publicKey still reach the browser", () => {
-    const told = browse("blocked", {}, "eval", `Promise.all([PublicKeyCredential.isConditionalMediationAvailable(), PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()]).then(String)`);
-    expect(told.out).toContain("false,false");
+    const told = browse(
+      "blocked",
+      {},
+      "eval",
+      `Promise.all([PublicKeyCredential.isConditionalMediationAvailable(), PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(), typeof PublicKeyCredential.getClientCapabilities === "function" ? PublicKeyCredential.getClientCapabilities().then((caps) => [caps.conditionalCreate, caps.conditionalGet, caps.hybridTransport, caps.passkeyPlatformAuthenticator, caps.userVerifyingPlatformAuthenticator].join(",")) : "false,false,false,false,false"]).then(String)`,
+    );
+    expect(told.out).toContain("false,false,false,false,false,false,false");
     const password = browse("blocked", {}, "eval", `navigator.credentials.get({ password: true, mediation: "silent" }).then((found) => "passed: " + found, (error) => error.name + ": " + error.message)`);
     expect(password.status).toBe(0);
     expect(password.out).not.toContain("Passkeys are blocked");
     expect(browse("blocked", {}, "console").out).not.toContain('"kind":"get","mediation":"silent"');
+  });
+
+  test("open --enable block-passkeys without a URL applies to the already-loaded document", () => {
+    expect(browse("existing", {}, "open", page).status).toBe(0);
+    expect(browse("existing", {}, "eval", "String(window.__ardiaPasskeysBlocked)").out).toContain('"undefined"');
+    expect(browse("existing", {}, "open", "--enable", "block-passkeys").status).toBe(0);
+    expect(browse("existing", {}, "eval", REQUEST_GET).out).toContain("NotAllowedError: Passkeys are blocked in this ardia browse tab");
   });
 
   test("the flag survives navigation and AGENT_BROWSER_ENABLE turns it on for a session", () => {
