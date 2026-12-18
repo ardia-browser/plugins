@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
-import { dirname } from "node:path";
-import { envSet, home, join, LINUX, purePath } from "./paths.ts";
+import { win32, dirname } from "node:path";
+import { envSet, home, join, LINUX, purePath, WINDOWS } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
 
 export function webuiDataDir(): string {
@@ -15,9 +15,14 @@ export function gpuiDataDir(): string {
   return join(xdg !== undefined ? purePath(xdg) : join(home(), ".local", "share"), "ardia-gpui");
 }
 
+export function windowsDataDir(local = envSet("LOCALAPPDATA"), userHome = home()): string {
+  return win32.join(local || win32.join(userHome, "AppData", "Local"), "Ardia");
+}
+
 export const CONTROL_FILE = "ArdiaControl.json";
 
-export function controlFilePath(root: string, linux = LINUX, named = false): string {
+export function controlFilePath(root: string, linux = LINUX, named = false, windows = WINDOWS): string {
+  if (windows) return win32.join(root, named ? "Chromium" : "User Data", CONTROL_FILE);
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
   const nested = join(current, "Chromium", CONTROL_FILE);
   if (!linux) return nested;

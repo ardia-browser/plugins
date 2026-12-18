@@ -3,7 +3,7 @@ import { createHash, randomInt } from "node:crypto";
 import { existsSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { readPrivateJson, writePrivateJson } from "./paths.ts";
 import { constants } from "node:os";
-import { codeOf, errnoOf, join, uid } from "../paths.ts";
+import { codeOf, errnoOf, join, uid, WINDOWS } from "../paths.ts";
 import { close, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
 import { osCrash } from "../crash.ts";
@@ -31,7 +31,7 @@ function rootRefusal(root: string): BrowseError | undefined {
     throw osFailure(error);
   }
   if (info.isSymbolicLink() || !info.isDirectory()) return new BrowseError(`${root} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
-  if (info.uid !== uid()) return new BrowseError(`${root} belongs to another user`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && info.uid !== uid()) return new BrowseError(`${root} belongs to another user`, 1, undefined, "unsafe_path");
   return undefined;
 }
 
@@ -45,8 +45,8 @@ function browseRefusal(root: string): BrowseError | undefined {
   }
   if (info.isSymbolicLink()) return new BrowseError(`${DIR_NAME} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
   if (!info.isDirectory()) return new BrowseError(`${DIR_NAME} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
-  if (info.uid !== uid()) return new BrowseError(`${DIR_NAME} belongs to another user`, 1, undefined, "unsafe_path");
-  if ((info.mode & 0o077) !== 0) return new BrowseError(`${DIR_NAME} must be private (mode 0700)`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && info.uid !== uid()) return new BrowseError(`${DIR_NAME} belongs to another user`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && (info.mode & 0o077) !== 0) return new BrowseError(`${DIR_NAME} must be private (mode 0700)`, 1, undefined, "unsafe_path");
   return undefined;
 }
 
@@ -63,6 +63,7 @@ export function openBrowseDir(root: string): Dir {
 }
 
 export function checkSocket(dir: Dir, name: string): void {
+  if (WINDOWS) return;
   let info: { mode: number; uid: number };
   try {
     info = socketInfoAt(dir.fd, name);
@@ -72,8 +73,8 @@ export function checkSocket(dir: Dir, name: string): void {
   }
   let why: string | undefined;
   if ((info.mode & S_IFMT) !== S_IFSOCK) why = `${name} isn't a socket`;
-  else if (info.uid !== uid()) why = `${name} belongs to another user`;
-  else if ((info.mode & 0o077) !== 0) why = `${name} must be mode 0600`;
+  else if (!WINDOWS && info.uid !== uid()) why = `${name} belongs to another user`;
+  else if (!WINDOWS && (info.mode & 0o077) !== 0) why = `${name} must be mode 0600`;
   if (why !== undefined) throw new BrowseError(`Refusing the session socket: ${why}`, 1, undefined, "socket_refused");
 }
 
@@ -136,18 +137,18 @@ function procRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-function nativeRows(): Map<number, ProcessRow> | null {
-  if (process.platform !== "darwin" || !libcLoaded()) return null;
+function nativeRows(lookup: typeof processBasicInfo): Map<number, ProcessRow> | null {
+  if ((!WINDOWS && process.platform !== "darwin") || !libcLoaded()) return null;
   const rows = new Map<number, ProcessRow>();
   let pid = process.ppid;
   for (let step = 0; step < MAX_WALK && pid > 1; step += 1) {
-    let basic: { ppid: number; started: string; name: string } | null;
+    let basic: ReturnType<typeof processBasicInfo>;
     try {
-      basic = processBasicInfo(pid);
+      basic = lookup(pid);
     } catch {
-      return null;
+      basic = null;
     }
-    if (basic === null) return null;
+    if (basic === null) return WINDOWS ? rows : null;
     rows.set(pid, { pid, ppid: basic.ppid, started: basic.started, name: basic.name });
     if (basic.ppid === pid) break;
     pid = basic.ppid;
@@ -155,18 +156,19 @@ function nativeRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-export function processRows(): Map<number, ProcessRow> {
+export function processRows(lookup = processBasicInfo): Map<number, ProcessRow> {
   const fromProc = procRows();
   if (fromProc !== null) return fromProc;
-  const fromNative = nativeRows();
+  const fromNative = nativeRows(lookup);
   if (fromNative !== null) return fromNative;
+  if (WINDOWS) return new Map();
   const done = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,lstart=,comm="], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
   return done.error === undefined && typeof done.stdout === "string" ? parsePs(done.stdout) : new Map();
 }
 
 export function baseName(name: string): string {
-  const tail = name.split("/").pop() ?? name;
-  return tail.replace(/^-/u, "");
+  const tail = name.split(WINDOWS ? /[\\/]/u : "/").pop() ?? name;
+  return (WINDOWS ? tail.replace(/\.exe$/iu, "") : tail).replace(/^-/u, "");
 }
 
 export function isWrapper(name: string): boolean {

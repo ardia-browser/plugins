@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
+import { dirname } from "node:path";
 import { dumps, type JsonObject } from "../../json.ts";
 import { EndpointError, envEndpoint } from "../endpoint.ts";
 import { closeFd, entryInfo, lockHeld, O_CREAT, O_RDONLY, O_WRONLY, openPrivateFile } from "../paths.ts";
@@ -54,10 +55,11 @@ export function spawnDaemon(dir: number, key: string, config: JsonObject, progra
   const prepared = daemonEnvironment(config);
   prepared.config.delete("ready_fd");
   const log = openPrivateFile(`${key}.log`, dir, O_WRONLY | O_CREAT, 0o600, true);
+  const windows = process.platform === "win32";
   let child: ChildProcess;
   try {
     fs.ftruncateSync(log, 0);
-    child = spawn(program, ["daemon"], { stdio: ["pipe", log, log], detached: true, cwd: "/", env: prepared.env });
+    child = spawn(program, ["daemon"], { stdio: ["pipe", log, log], detached: true, cwd: windows ? dirname(program) : "/", windowsHide: true, env: prepared.env });
   } finally {
     closeFd(log);
   }
@@ -135,7 +137,7 @@ export function abandonStart(spawned: Spawned): void {
   const pid = spawned.child.pid;
   if (pid === undefined || spawned.exited()) return;
   try {
-    process.kill(-pid, "SIGKILL");
+    process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
   } catch {
     try {
       process.kill(pid, "SIGKILL");

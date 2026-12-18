@@ -1,20 +1,16 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
-import { errnoOf, strerror, uid } from "../paths.ts";
+import { closePath, O_DIRECTORY, type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
+import { codeOf, errnoOf, strerror, uid } from "../paths.ts";
 import { reprText } from "../util/repr.ts";
 
 export const MAX_FILE = 64 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
-const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY, O_RDWR } = fs.constants;
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDWR } = fs.constants;
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 const S_IFREG = 0o100000;
-const ENOENT = 2;
-const EEXIST = 17;
-const ELOOP = process.platform === "linux" ? 40 : 62;
-const ENOTDIR = 20;
 
 export class StoreError extends Error {
   override readonly name = "StoreError";
@@ -61,7 +57,7 @@ export function tokenHex(): string {
 export function closeFd(fd: number | null | undefined): void {
   if (fd === null || fd === undefined) return;
   try {
-    fs.closeSync(fd);
+    closePath(fd);
   } catch {}
 }
 
@@ -74,19 +70,19 @@ export function openDir(parent: number, name: string, create: boolean): number {
     try {
       mkdirAt(parent, name, 0o700);
     } catch (error) {
-      if (errnoOf(error) !== EEXIST) throw new OsError(errnoOf(error), name);
+      if (codeOf(error) !== "EEXIST") throw new OsError(errnoOf(error), name);
     }
   }
   let fd: number;
   try {
     fd = openAt(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   } catch (error) {
-    const errno = errnoOf(error);
-    if (errno === ELOOP || errno === ENOTDIR) throw new StoreError(`${name} is a symbolic link or not a folder; the ardia command only uses real folders`);
-    throw new OsError(errno, name);
+    const code = codeOf(error);
+    if (code === "ELOOP" || code === "ENOTDIR") throw new StoreError(`${name} is a symbolic link or not a folder; the ardia command only uses real folders`);
+    throw new OsError(errnoOf(error), name);
   }
   const info = os(() => fs.fstatSync(fd));
-  if (info.uid !== uid()) {
+  if (process.platform !== "win32" && info.uid !== uid()) {
     closeFd(fd);
     throw new StoreError(`${name} belongs to another user`);
   }
@@ -98,10 +94,10 @@ export function readFile(dir: number, name: string): Buffer | null {
   try {
     fd = openAt(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
-    const errno = errnoOf(error);
-    if (errno === ENOENT) return null;
-    if (errno === ELOOP) throw new StoreError(`${name} is a symbolic link`);
-    throw new OsError(errno, name);
+    const code = codeOf(error);
+    if (code === "ENOENT") return null;
+    if (code === "ELOOP") throw new StoreError(`${name} is a symbolic link`);
+    throw new OsError(errnoOf(error), name);
   }
   try {
     if ((os(() => fs.fstatSync(fd)).mode & S_IFMT) !== S_IFREG) throw new StoreError(`${name} isn't a regular file`);
@@ -154,7 +150,7 @@ export function exists(dir: number, name: string): boolean {
     statAt(dir, name);
     return true;
   } catch (error) {
-    if (errnoOf(error) === ENOENT) return false;
+    if (codeOf(error) === "ENOENT") return false;
     throw new OsError(errnoOf(error), name);
   }
 }
@@ -197,7 +193,7 @@ export function removeTree(dir: number, name: string): void {
   try {
     info = statAt(dir, name);
   } catch (error) {
-    if (errnoOf(error) === ENOENT) return;
+    if (codeOf(error) === "ENOENT") return;
     throw new OsError(errnoOf(error), name);
   }
   if (isDir(info.mode)) {
@@ -218,6 +214,26 @@ export function swap(dir: number, first: string, second: string): void {
   } catch (error) {
     throw new OsError(errnoOf(error), second);
   }
+}
+
+export function replaceDir(dir: number, staged: string, current: string): string {
+  if (process.platform !== "win32") {
+    swap(dir, staged, current);
+    return staged;
+  }
+  const aside = `.${current}-old-${tokenHex()}`;
+  renameIn(dir, current, aside);
+  try {
+    renameIn(dir, staged, current);
+  } catch (error) {
+    try {
+      renameIn(dir, aside, current);
+    } catch (rollback) {
+      throw new AggregateError([error, rollback], "couldn't restore " + current + " from " + aside);
+    }
+    throw error;
+  }
+  return aside;
 }
 
 export function stagingDir(parent: number, prefix: string): [string, number] {

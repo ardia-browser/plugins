@@ -1,5 +1,6 @@
 import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { isWindowsPipe } from "../windows-pipe.ts";
 import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
@@ -11,7 +12,7 @@ import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
 import { BrowseError, cancelledAfterSend, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
-import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
+import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, linkOnPipe, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
 import { autoSessionsOn, claimAutoSession } from "../browse/serve.ts";
@@ -377,6 +378,14 @@ class PersistentDaemonConn {
 }
 
 export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid): Promise<Link> {
+  if (isWindowsPipe(path)) {
+    try {
+      return await linkOnPipe(path, performance.now() + CONNECT_WAIT_MS);
+    } catch (error) {
+      const detail = error instanceof Absent ? "no daemon pipe is listening" : error instanceof Error ? error.message : String(error);
+      throw new BrowseError("Can't reach the daemon at " + path + ": " + detail, 1, "daemon_unreachable");
+    }
+  }
   let info;
   try {
     info = lstatSync(path);

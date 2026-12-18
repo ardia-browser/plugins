@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/cli-release.yml"
+      - "plugins/cli/ts/src/**"
+      - "plugins/cli/ts/tests/windows-runtime.test.ts"
       - ".github/release/**"
       - "plugins/cli/build.sh"
       - "plugins/cli/scripts/**"
@@ -67,6 +69,13 @@ jobs:
             os: ubuntu-24.04
           - platform: linux-arm64
             os: ubuntu-24.04-arm
+          - platform: windows-x64
+            os: windows-2025
+          - platform: windows-arm64
+            os: windows-11-arm
+    defaults:
+      run:
+        shell: bash
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -85,6 +94,13 @@ jobs:
         with:
           path: ~/.cache/ardia-cli-build
           key: ardia-cli-build-${{ matrix.platform }}-${{ hashFiles('plugins/cli/scripts/build.sh') }}
+      - name: Windows runtime tests
+        if: runner.os == 'Windows'
+        working-directory: plugins/cli/ts
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run typecheck
+          bun test tests/windows-runtime.test.ts
       - name: Build
         run: ARDIA_PLUGIN_VERSION="$VERSION" plugins/cli/build.sh "$RUNNER_TEMP/out"
       - name: Check
@@ -285,11 +301,16 @@ jobs:
         with:
           name: cli-macos-arm64-signed
           path: ${{ runner.temp }}/assets
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-windows-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
       - name: Release
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/assets"
-          for platform in macos-arm64 linux-x64 linux-arm64; do
+          for platform in macos-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
             for file in "cli-plugin-$VERSION-$platform.tar.gz" "ardia-cli-$VERSION-$platform.tar.gz"; do
               test -f "$assets/$file" && test -f "$assets/$file.sha256" || { echo "::error::$file or its checksum is missing"; exit 1; }
             done
@@ -298,6 +319,6 @@ jobs:
           (cd "$assets" && sha256sum install.sh > install.sh.sha256 && sha256sum -c ./*.sha256)
           gh release view "cli-v$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && { echo "::error::cli-v$VERSION is already released"; exit 1; }
           gh release create "cli-v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Command Line $VERSION" \
-            --notes "The ardia command $VERSION. Its macOS Mach-Os are Developer ID-signed and notarized. Ardia pins it in apps/browser/official-plugins.json (scripts/release/official-plugins.py pin cli $VERSION); install.sh installs it by hand with --version $VERSION --sha256 <the tarball's .sha256>." \
+            --notes "The ardia command $VERSION. Its macOS Mach-Os are Developer ID-signed and notarized. Ardia pins it in apps/browser/official-plugins.json (scripts/release/official-plugins.py pin cli $VERSION); on macOS and Linux, install.sh installs it by hand with --version $VERSION --sha256 <the tarball's .sha256>, and on Windows extract ardia-cli-$VERSION-windows-<arch>.tar.gz (verified with its .sha256) and run ardia-cli-$VERSION/bin/ardia.exe." \
             "$assets"/*
           echo "Released cli-v$VERSION: pin it in ardia with scripts/release/official-plugins.py pin cli $VERSION" >> "$GITHUB_STEP_SUMMARY"
