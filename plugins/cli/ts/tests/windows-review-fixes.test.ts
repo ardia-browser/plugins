@@ -1,0 +1,276 @@
+import { expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { Found } from "../src/browse/args.ts";
+import { pyResolve } from "../src/browse/commands/ctx.ts";
+import { linkOnPipe } from "../src/browse/exchange.ts";
+import { launcherOf, processRows } from "../src/browse/session.ts";
+import { history } from "../src/browsing.ts";
+import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
+import { SessionDaemon } from "../src/mcp/index.ts";
+import { spawnGroup } from "../src/proc/group.ts";
+import type { Build } from "../src/scripts/build.ts";
+import { Store } from "../src/scripts/store.ts";
+import { newMeta } from "../src/scripts/userscript.ts";
+import { controlFilePath } from "../src/socket-folder.ts";
+import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
+import { WindowsJob } from "../src/windows.ts";
+
+const windows = test.skipIf(process.platform !== "win32");
+
+windows("packaged Windows history passes its remaining budget to the history child", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-history-child-"));
+  const control = controlFilePath(root, false, true);
+  const profile = join(dirname(control), "Default");
+  const modulePath = process.argv[1];
+  const calls: [string, readonly string[], childProcess.SpawnSyncOptions][] = [];
+  const spawn = spyOn(childProcess, "spawnSync").mockImplementation((executable: string, args: readonly string[], options: childProcess.SpawnSyncOptions) => {
+    calls.push([executable, args, options]);
+    return { pid: 1, output: [], status: 0, signal: null, stdout: Buffer.from('{"rows":[]}'), stderr: Buffer.alloc(0) };
+  });
+  try {
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(control, JSON.stringify({ pid: process.pid, browser: "/devtools/browser/test", port: 9222, generation: 1 }));
+    writeFileSync(join(profile, "History"), "the parent must not open this invalid database");
+    for (const path of ["B:/~BUN/root/ardia.exe", "/B:/~BUN/root/ardia.exe", "B:\\~BUN\\root\\ardia.exe"]) {
+      process.argv[1] = path;
+      expect(history(root, { days: 1, limit: undefined, profile: undefined, domains: false }, true)).toEqual([]);
+    }
+    expect(calls).toHaveLength(3);
+    for (const [executable, args, options] of calls) {
+      const request = JSON.parse(String(options.input));
+      expect(executable).toBe(process.execPath);
+      expect(args).toEqual([HISTORY_ARGUMENT]);
+      expect(request.folder).toBe(profile);
+      expect(request.budget_ms).toBeGreaterThan(0);
+      expect(request.budget_ms).toBeLessThanOrEqual(20_000);
+      expect(options.timeout).toBe(request.budget_ms);
+    }
+  } finally {
+    spawn.mockRestore();
+    if (modulePath === undefined) delete process.argv[1];
+    else process.argv[1] = modulePath;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function script(root: string, name: string, js: string): Build {
+  const path = join(root, name + ".js");
+  writeFileSync(path, js);
+  const meta = newMeta(name);
+  meta.matches = ["https://example.com/*"];
+  return { path, meta, js, source: js, sourcemap: null, warnings: [] };
+}
+
+windows("Windows script store installs, adds, updates and removes with another script installed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-update-"));
+  const store = new Store(root);
+  try {
+    expect(store.open(true)).toBe(true);
+    await store.lock(() => false);
+    expect(store.apply(script(root, "one", "first"))[1]).toBe(1n);
+    expect(store.apply(script(root, "two", "second"))[1]).toBe(2n);
+    expect(store.apply(script(root, "one", "updated"))[1]).toBe(3n);
+    expect(store.apply(undefined, "two")[1]).toBe(4n);
+    expect(store.installed().map((entry) => entry.get("id"))).toEqual(["one"]);
+    expect(readFileSync(join(store.path, "scripts", "one", "script.js"), "utf8")).toBe("updated");
+    const extension = join(store.path, "extension");
+    expect(readdirSync(join(extension, "js"))).toEqual(["one.js"]);
+    expect(readFileSync(join(extension, "js", "one.js"), "utf8")).toBe("updated");
+    expect(store.generation()).toBe(4n);
+    expect(store.extensionGeneration()).toBe(4n);
+    expect(readdirSync(join(store.path, "scripts"))).toEqual(["one"]);
+    expect(readdirSync(store.path).filter((name) => name.startsWith(".") && name !== ".lock")).toEqual([]);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("Windows script store restores both old directories after a staged rename fails", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-rollback-"));
+  class FailingStore extends Store {
+    failPublish = false;
+
+    override publishExtension(staged: string | null): string | null {
+      if (this.failPublish && staged !== null) rmSync(join(this.path, staged), { recursive: true });
+      return super.publishExtension(staged);
+    }
+  }
+  const store = new FailingStore(root);
+  try {
+    store.open(true);
+    await store.lock(() => false);
+    store.apply(script(root, "one", "old"));
+    expect(() => store.commitRecord("missing-stage", "one", false)).toThrow("missing-stage");
+    expect(readFileSync(join(store.path, "scripts", "one", "script.js"), "utf8")).toBe("old");
+    store.failPublish = true;
+    expect(() => store.apply(script(root, "one", "new"))).toThrow();
+    expect(readFileSync(join(store.path, "scripts", "one", "script.js"), "utf8")).toBe("old");
+    expect(readFileSync(join(store.path, "extension", "js", "one.js"), "utf8")).toBe("old");
+    expect(store.generation()).toBe(1n);
+    expect(store.extensionGeneration()).toBe(1n);
+    expect(readdirSync(join(store.path, "scripts"))).toEqual(["one"]);
+    expect(readdirSync(store.path).filter((name) => name.startsWith(".") && name !== ".lock")).toEqual([]);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("Windows session discovery retains the launcher when a higher ancestor is absent or throws", () => {
+  const launcher = { pid: process.ppid, ppid: process.ppid + 1, started: "123", name: "editor.exe" };
+  const ancestor = { pid: launcher.ppid, ppid: 1, started: "100", name: "terminal.exe" };
+  const complete = processRows((pid) => pid === launcher.pid ? launcher : ancestor);
+  expect([...complete.values()]).toEqual([launcher, ancestor]);
+  for (const fail of [() => null, () => { throw new Error("ancestor exited"); }]) {
+    const partial = processRows((pid) => pid === launcher.pid ? launcher : fail());
+    expect([...partial.values()]).toEqual([launcher]);
+    expect(launcherOf(partial, launcher.pid)).toEqual(launcher);
+  }
+});
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function assertTreeStops(leaderExits: boolean): Promise<void> {
+  const code = `
+    for await (const start of process.stdin) break;
+    const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "ignore"],
+      detached: true,
+    });
+    child.unref();
+    console.log(child.pid);
+    if (${leaderExits}) process.exit(0);
+    setInterval(() => {}, 1000);
+  `;
+  const group = await spawnGroup([process.execPath, "-e", code], { stdin: "pipe", stdout: "pipe" });
+  const lines = createInterface({ input: group.child.stdout! });
+  let descendant: number | undefined;
+  try {
+    const ready = once(lines, "line");
+    group.child.stdin!.end("start\n");
+    const [line] = await ready;
+    descendant = Number(line);
+    expect(Number.isSafeInteger(descendant) && descendant > 0).toBe(true);
+    if (leaderExits) expect(await group.closed).toBe(0);
+    else expect(running(group.pid)).toBe(true);
+    expect(running(descendant)).toBe(true);
+    expect(group.groupAlive()).toBe(true);
+    await group.terminate(1, 1);
+    const deadline = performance.now() + 2000;
+    while ((running(group.pid) || running(descendant)) && performance.now() < deadline) await Bun.sleep(10);
+    expect(running(group.pid)).toBe(false);
+    expect(running(descendant)).toBe(false);
+  } finally {
+    lines.close();
+    await group.terminate();
+    if (descendant !== undefined && Number.isSafeInteger(descendant) && descendant > 0 && running(descendant)) process.kill(descendant, "SIGKILL");
+  }
+}
+
+windows("Windows Job Object terminates the helper and its live descendant", async () => {
+  await assertTreeStops(false);
+}, 10_000);
+
+windows("Windows Job Object retains and terminates descendants after the leader exits", async () => {
+  await assertTreeStops(true);
+}, 10_000);
+
+windows("Windows taskkill fallback terminates the real tree when job assignment is denied", async () => {
+  const assign = spyOn(WindowsJob.prototype, "assign").mockImplementation(() => false);
+  try {
+    await assertTreeStops(false);
+  } finally {
+    assign.mockRestore();
+  }
+}, 10_000);
+
+windows("named-pipe frames remain queued until the overlapped write completes, then drain exactly once", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-browse-flush-" + randomUUID();
+  const { promise, resolve, reject } = Promise.withResolvers<PipeSocket>();
+  const server = new WindowsPipeServer(pipe, resolve, reject);
+  const link = await linkOnPipe(pipe, performance.now() + 1000);
+  const peer = await promise;
+  try {
+    const body = Buffer.alloc(1024 * 1024, 97);
+    const tail = Buffer.from("second\n");
+    const flushes: string[] = [];
+    const { promise: flushed, resolve: finish } = Promise.withResolvers<void>();
+    link.onDrained = () => {
+      if (link.queuedBytes === 0) finish();
+    };
+    const first = link.sendFrame(body, () => flushes.push("first"));
+    const second = link.sendFrame(tail, () => flushes.push("second"));
+    link.drain();
+    expect(first.state).toBe("flushing");
+    expect(first.withdraw()).toBe(false);
+    expect(second.state).toBe("never-started");
+    expect(link.queuedBytes).toBe(body.length + tail.length);
+    await Bun.sleep(30);
+    expect(flushes).toEqual([]);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const { promise: received, resolve: complete } = Promise.withResolvers<void>();
+    peer.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= body.length + tail.length) complete();
+    });
+    await Promise.all([flushed, received]);
+    expect([first.state, second.state]).toEqual(["fully-sent", "fully-sent"]);
+    expect(link.queuedBytes).toBe(0);
+    expect(flushes).toEqual(["first", "second"]);
+    expect(Buffer.concat(chunks).equals(Buffer.concat([body, tail]))).toBe(true);
+  } finally {
+    link.destroy();
+    peer.destroy();
+    server.close();
+  }
+});
+
+windows("an absent explicit MCP pipe reports daemon_unreachable and names the pipe", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-mcp-missing-" + randomUUID();
+  const daemon = new SessionDaemon(new Found(), pipe);
+  try {
+    const answer = await daemon.run({ argv: ["ping"], stdin: null, json: false, full: false, maxOutput: null });
+    expect(answer.exit).toBe(1);
+    expect(answer.code).toBe("daemon_unreachable");
+    expect(answer.err).toContain(pipe);
+    expect(answer.err).toContain("no daemon pipe is listening");
+  } finally {
+    daemon.close();
+  }
+});
+
+test("relative browse paths resolve a symlink in cwd before walking its parent", () => {
+  const made = mkdtempSync(join(tmpdir(), "ardia-cwd-symlink-"));
+  const root = pyResolve(made);
+  try {
+    const base = join(root, "base");
+    const target = join(root, "target");
+    const inner = join(target, "inner");
+    mkdirSync(base);
+    mkdirSync(inner, { recursive: true });
+    const link = join(base, "link");
+    symlinkSync(inner, link, process.platform === "win32" ? "junction" : "dir");
+    const cwd = link + sep + "..";
+    expect(pyResolve("x", cwd)).toBe(join(target, "x"));
+    if (process.platform === "win32") expect(pyResolve(root.slice(0, 2) + "x", cwd)).toBe(join(target, "x"));
+  } finally {
+    rmSync(made, { recursive: true, force: true });
+  }
+});

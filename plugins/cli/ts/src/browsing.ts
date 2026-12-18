@@ -1,14 +1,15 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { closePath, O_DIRECTORY, openAt, openPath } from "./libc.ts";
-import { constants, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { now } from "./clock.ts";
 import { basename, dirname } from "node:path";
 import { EndpointError, requireControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
+import { isCompiledPath } from "./install.ts";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
-import { errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
+import { codeOf, errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
 import { reprText, strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
@@ -58,7 +59,7 @@ function openBeneath(root: string, parts: string[]): number | undefined {
   try {
     folder = openPath(root, O_RDONLY | O_DIRECTORY);
   } catch (error) {
-    if (errnoOf(error) === constants.errno.ENOENT) return undefined;
+    if (codeOf(error) === "ENOENT") return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   }
   try {
@@ -69,7 +70,7 @@ function openBeneath(root: string, parts: string[]): number | undefined {
     }
     return openAt(folder, parts.at(-1) as string, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
   } catch (error) {
-    if (errnoOf(error) === constants.errno.ENOENT) return undefined;
+    if (codeOf(error) === "ENOENT") return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   } finally {
     closePath(folder);
@@ -407,7 +408,7 @@ function snapshot(history: string, work: string, deadline: number): string {
         try {
           if (lstatSync(history + suffix).isFile()) copyRegular(history + suffix, target + suffix);
         } catch (error) {
-          if (errnoOf(error) !== constants.errno.ENOENT) throw error;
+          if (codeOf(error) !== "ENOENT") throw error;
         }
       }
       check(target);
@@ -469,10 +470,6 @@ function storable(value: unknown): Value {
   return null;
 }
 
-function inCompiledProgram(): boolean {
-  return (process.argv[1] ?? "").includes("$bunfs");
-}
-
 function newWorkDir(): string {
   const work = mkdtempSync(join(tmpdir(), SNAPSHOT_PREFIX));
   chmodSync(work, 0o700);
@@ -482,7 +479,7 @@ function newWorkDir(): string {
 function readProfileBounded(folder: string, cutoff: bigint, deadline: number): Value[][] {
   const work = newWorkDir();
   try {
-    if (!inCompiledProgram()) return readProfile(folder, work, cutoff, deadline);
+    if (!isCompiledPath(process.argv[1] ?? "")) return readProfile(folder, work, cutoff, deadline);
     const remaining = Math.max(1, Math.ceil((deadline - monotonic()) * 1000));
     const input = dumps(object([["folder", folder], ["work", work], ["cutoff", cutoff], ["budget_ms", BigInt(remaining)]]), "compact");
     const child = spawnSync(process.execPath, [HISTORY_ARGUMENT], { input, timeout: remaining, killSignal: "SIGKILL", maxBuffer: 1 << 30 });

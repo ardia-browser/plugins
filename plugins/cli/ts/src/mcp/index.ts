@@ -393,7 +393,14 @@ class PersistentDaemonConn {
 }
 
 export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid): Promise<Link> {
-  if (isWindowsPipe(path)) return linkOnPipe(path, performance.now() + CONNECT_WAIT_MS);
+  if (isWindowsPipe(path)) {
+    try {
+      return await linkOnPipe(path, performance.now() + CONNECT_WAIT_MS);
+    } catch (error) {
+      const detail = error instanceof Absent ? "no daemon pipe is listening" : error instanceof Error ? error.message : String(error);
+      throw new BrowseError("Can't reach the daemon at " + path + ": " + detail, 1, "daemon_unreachable");
+    }
+  }
   let info;
   try {
     info = lstatSync(path);
