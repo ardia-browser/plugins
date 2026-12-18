@@ -1,7 +1,10 @@
 # Ardia plugins
 
-Small add-ons for [Ardia](https://ardia.dev). A plugin is a `plugin.json` whose settings go into your
+Small add-ons for [Ardia](https://ardia.dev). Most plugins here are a `plugin.json` whose settings go into your
 `~/.config/ardia/config.json`, written by the `ardia` command. Ardia applies them at once, with no restart.
+
+A folder plugin, like `arc-ify`, is copied into `~/.config/ardia/plugins/<name>` instead. It's a `"manifest": 3` plugin:
+you turn it on in **Settings › Plugins › Plugin Access**, and removing it puts back what it changed.
 
 ## Before you start
 
@@ -13,6 +16,7 @@ Install the `ardia` command: in Ardia, open **Settings**, search for **command l
 |---|---|---|
 | [`cli`](plugins/cli) | The `ardia` command: drive Ardia, read pages and run its commands from your terminal or an agent. Built into Ardia: install it in one click from **Settings › Plugins**. | Ardia on macOS |
 | [`compact-command-bar`](plugins/compact-command-bar/plugin.json) | ⌘T stops listing your pinned tabs and Top Apps, and shows at most 5 open tabs before you type. Typing still finds every tab. | Ardia 0.2.46-nightly.4 |
+| [`arc-ify`](plugins/arc-ify) | Arc's look and feel: inset page card, Arc's sidebar sizes and colours, ⌘T Command Bar, the Library past your first profile. A theme, settings and options that run no code; switch single options off on its card, or turn it off in Settings › Plugins › Plugin Access to undo every change. | Ardia with manifest 3 options |
 
 ## Install
 

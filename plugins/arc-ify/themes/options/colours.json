@@ -1,0 +1,66 @@
+{
+  "layout": {
+    "spacePalette": "derived",
+    "spaceTint": "full"
+  },
+  "spacePresets": [
+    {
+      "name": "Sand",
+      "color": "#F2EAE4",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Pink",
+      "color": "#F29BBB",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Plum",
+      "color": "#A6729D",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Coral",
+      "color": "#F25E6B",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Orange",
+      "color": "#EF8B62",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Yellow",
+      "color": "#F2D66D",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Mint",
+      "color": "#73E59C",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Sky",
+      "color": "#7EB8D6",
+      "intensity": 0.8,
+      "grain": 0
+    },
+    {
+      "name": "Slate",
+      "color": "#666786",
+      "intensity": 0.8,
+      "grain": 0
+    }
+  ],
+  "spaceDefaults": {
+    "intensity": 0.8,
+    "grain": 0
+  }
+}
