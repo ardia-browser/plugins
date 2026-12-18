@@ -8,7 +8,8 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Found } from "../src/browse/args.ts";
 import { pyResolve } from "../src/browse/commands/ctx.ts";
-import { linkOnPipe } from "../src/browse/exchange.ts";
+import { BrowseError } from "../src/browse/errors.ts";
+import { Absent, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
 import { history } from "../src/browsing.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
@@ -19,7 +20,7 @@ import { Store } from "../src/scripts/store.ts";
 import { newMeta } from "../src/scripts/userscript.ts";
 import { controlFilePath } from "../src/socket-folder.ts";
 import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
-import { WindowsJob } from "../src/windows.ts";
+import { INVALID_HANDLE, ownerOnlyPipe, WindowsJob } from "../src/windows.ts";
 
 const windows = test.skipIf(process.platform !== "win32");
 
@@ -256,9 +257,10 @@ windows("an absent explicit MCP pipe reports daemon_unreachable and names the pi
   }
 });
 
-test("relative browse paths resolve a symlink in cwd before walking its parent", () => {
+test("relative browse paths resolve a symlink in absolute and relative cwd before walking its parent", () => {
   const made = mkdtempSync(join(tmpdir(), "ardia-cwd-symlink-"));
   const root = pyResolve(made);
+  const previous = process.cwd();
   try {
     const base = join(root, "base");
     const target = join(root, "target");
@@ -270,7 +272,63 @@ test("relative browse paths resolve a symlink in cwd before walking its parent",
     const cwd = link + sep + "..";
     expect(pyResolve("x", cwd)).toBe(join(target, "x"));
     if (process.platform === "win32") expect(pyResolve(root.slice(0, 2) + "x", cwd)).toBe(join(target, "x"));
+    process.chdir(root);
+    const relativeCwd = join("base", "link") + sep + "..";
+    expect(pyResolve("x", relativeCwd)).toBe(join(target, "x"));
+    if (process.platform === "win32") expect(pyResolve("x", root.slice(0, 2) + relativeCwd)).toBe(join(target, "x"));
   } finally {
+    process.chdir(previous);
     rmSync(made, { recursive: true, force: true });
+  }
+});
+
+windows("linkOnPipe retries busy pipes until an instance frees up instead of reporting Absent", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-browse-busy-retry-" + randomUUID();
+  const firstHandle = ownerOnlyPipe(pipe, true);
+  expect(firstHandle).not.toBe(INVALID_HANDLE);
+  const firstServer = new PipeSocket(firstHandle);
+  const firstAccept = firstServer.accept();
+  const firstClient = new PipeSocket(pipe);
+  let secondServer: PipeSocket | undefined;
+  let secondLink: Awaited<ReturnType<typeof linkOnPipe>> | undefined;
+  try {
+    await Promise.all([firstAccept, once(firstClient, "connect")]);
+    const retry = linkOnPipe(pipe, performance.now() + 1500);
+    await Bun.sleep(40);
+    const secondHandle = ownerOnlyPipe(pipe, false);
+    expect(secondHandle).not.toBe(INVALID_HANDLE);
+    secondServer = new PipeSocket(secondHandle);
+    const secondAccept = secondServer.accept();
+    [secondLink] = await Promise.all([retry, secondAccept]);
+    expect(secondLink.socket).toBeDefined();
+  } finally {
+    secondLink?.destroy();
+    secondServer?.destroy();
+    firstClient.destroy();
+    firstServer.destroy();
+  }
+});
+
+windows("linkOnPipe surfaces daemon_unreachable instead of Absent when a live pipe stays busy past deadline", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-browse-busy-timeout-" + randomUUID();
+  const handle = ownerOnlyPipe(pipe, true);
+  expect(handle).not.toBe(INVALID_HANDLE);
+  const server = new PipeSocket(handle);
+  const accept = server.accept();
+  const client = new PipeSocket(pipe);
+  try {
+    await Promise.all([accept, once(client, "connect")]);
+    let caught: unknown;
+    try {
+      await linkOnPipe(pipe, performance.now() + 80);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(BrowseError);
+    expect(caught).not.toBeInstanceOf(Absent);
+    expect((caught as BrowseError).fallback).toBe("daemon_unreachable");
+  } finally {
+    client.destroy();
+    server.destroy();
   }
 });

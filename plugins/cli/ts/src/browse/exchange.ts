@@ -11,7 +11,7 @@ import { formatG } from "../util/numbers.ts";
 
 export const MAX_RESPONSE = 256 * 1024 * 1024;
 const POLL_MS = 100;
-const ABSENT = new Set(["ECONNREFUSED", "ENOENT", "ETIMEDOUT", "EBUSY"]);
+const ABSENT = new Set(["ECONNREFUSED", "ENOENT", "ETIMEDOUT"]);
 export const CONNECT_WAIT_MS = 15_000;
 
 export class Interrupted extends Error {}
@@ -242,20 +242,16 @@ export async function connect(dir: Dir, name: string, deadline: number): Promise
   return linkOnFd(connectedFd(dir, name, deadline));
 }
 
-export function linkOnPipe(path: string, deadline: number): Promise<Link> {
+function openPipeAttempt(path: string, deadline: number): Promise<Link> {
   return new Promise((resolve, reject) => {
     const link = new Link();
     const socket = new PipeSocket(path);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Absent());
-    }, Math.max(1, deadline - performance.now()));
     const openingError = (error: Error) => {
       clearTimeout(timer);
-      reject(ABSENT.has(codeOf(error) ?? "") ? new Absent() : error);
+      socket.off("connect", onConnect);
+      reject(error);
     };
-    socket.once("error", openingError);
-    socket.once("connect", () => {
+    const onConnect = () => {
       clearTimeout(timer);
       socket.off("error", openingError);
       link.socket = {
@@ -277,8 +273,44 @@ export function linkOnPipe(path: string, deadline: number): Promise<Link> {
       socket.on("close", () => link.ended());
       socket.on("error", (error) => link.ended(codeOf(error) ?? "EIO"));
       resolve(link);
-    });
+    };
+    const timer = setTimeout(() => {
+      socket.off("error", openingError);
+      socket.off("connect", onConnect);
+      socket.destroy();
+      reject(new Absent());
+    }, Math.max(1, deadline - performance.now()));
+    socket.once("error", openingError);
+    socket.once("connect", onConnect);
   });
+}
+
+export async function linkOnPipe(path: string, deadline: number): Promise<Link> {
+  let delay = 5;
+  let busy: Error | undefined;
+  for (;;) {
+    if (interrupted()) throw new Interrupted();
+    try {
+      return await openPipeAttempt(path, deadline);
+    } catch (error) {
+      if (error instanceof Absent) {
+        if (busy !== undefined) throw unreachable(`the ardia browse daemon pipe stayed busy (${busy.message})`);
+        throw error;
+      }
+      const code = codeOf(error) ?? "";
+      if (code === "EBUSY") {
+        busy = error instanceof Error ? error : new Error(String(error));
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw unreachable(`the ardia browse daemon pipe stayed busy (${busy.message})`);
+        await wait(undefined, Math.min(deadline, performance.now() + delay));
+        if (interrupted()) throw new Interrupted();
+        delay = Math.min(delay * 2, 50);
+        continue;
+      }
+      if (ABSENT.has(code)) throw new Absent();
+      throw error;
+    }
+  }
 }
 
 export async function exchange(link: Link, line: Uint8Array, command: string, seconds: number, limit = MAX_RESPONSE): Promise<Buffer> {
