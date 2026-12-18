@@ -319,6 +319,6 @@ jobs:
           (cd "$assets" && sha256sum install.sh > install.sh.sha256 && sha256sum -c ./*.sha256)
           gh release view "cli-v$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && { echo "::error::cli-v$VERSION is already released"; exit 1; }
           gh release create "cli-v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Command Line $VERSION" \
-            --notes "The ardia command $VERSION. Its macOS Mach-Os are Developer ID-signed and notarized. Ardia pins it in apps/browser/official-plugins.json (scripts/release/official-plugins.py pin cli $VERSION); install.sh installs it by hand with --version $VERSION --sha256 <the tarball's .sha256>." \
+            --notes "The ardia command $VERSION. Its macOS Mach-Os are Developer ID-signed and notarized. Ardia pins it in apps/browser/official-plugins.json (scripts/release/official-plugins.py pin cli $VERSION); on macOS and Linux, install.sh installs it by hand with --version $VERSION --sha256 <the tarball's .sha256>, and on Windows extract ardia-cli-$VERSION-windows-<arch>.tar.gz (verified with its .sha256) and run ardia-cli-$VERSION/bin/ardia.exe." \
             "$assets"/*
           echo "Released cli-v$VERSION: pin it in ardia with scripts/release/official-plugins.py pin cli $VERSION" >> "$GITHUB_STEP_SUMMARY"

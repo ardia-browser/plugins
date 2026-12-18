@@ -25,11 +25,24 @@ function pathStart(filename: string, cwd: string): [string, string[]] {
   return [current, filename.slice(root.length).split(SEPARATORS).reverse()];
 }
 
-export function pyResolve(filename: string, cwd = process.cwd()): string {
+function appendRaw(base: string, tail: string): string {
+  if (!tail) return base;
+  return (WINDOWS ? /[\\/]$/u : /\/$/u).test(base) ? base + tail : base + path.sep + tail;
+}
+
+function absoluteCwd(cwd: string): string {
   const cwdRoot = path.parse(cwd).root;
-  const absolute = path.isAbsolute(cwd)
-    ? WINDOWS && cwdRoot.length === 1 ? path.resolve(cwdRoot) + cwd.slice(1) : cwd
-    : path.resolve(cwd);
+  if (path.isAbsolute(cwd)) {
+    return WINDOWS && cwdRoot.length === 1 ? appendRaw(path.resolve(cwdRoot), cwd.slice(1)) : cwd;
+  }
+  if (WINDOWS && cwdRoot.length === 2 && /^[a-z]:$/iu.test(cwdRoot)) {
+    return appendRaw(path.resolve(cwdRoot), cwd.slice(2));
+  }
+  return appendRaw(process.cwd(), cwd);
+}
+
+export function pyResolve(filename: string, cwd = process.cwd()): string {
+  const absolute = absoluteCwd(cwd);
   const [base, parts] = pathStart(filename, absolute);
   const { root } = path.parse(base);
   const rest: (string | null)[] = [...parts, ...base.slice(root.length).split(SEPARATORS).reverse()];
