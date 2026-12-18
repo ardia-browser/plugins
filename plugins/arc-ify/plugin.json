@@ -1,0 +1,94 @@
+{
+  "manifest": 3,
+  "id": "arc-ify",
+  "name": "Arc-ify",
+  "version": "1.2.0",
+  "description": "Arc's sidebar look and feel: an inset page card with a soft shadow, Arc's sidebar sizes and colours, the Command Bar on ⌘T, and the Library past your first profile.",
+  "contributes": {
+    "themes": [
+      {
+        "id": "arc-ify",
+        "title": "Arc-ify",
+        "path": "themes/arc-ify.json",
+        "default": true
+      }
+    ],
+    "settings": {
+      "tabLayout": "sidebar",
+      "addressBar": "sidebar",
+      "sidebarWidth": 228,
+      "pageFrame": 10,
+      "elementOutlines": false,
+      "interfaceStyle": "classic",
+      "selectedTopApp": "fill",
+      "showTabHoverMenu": false
+    },
+    "options": [
+      {
+        "id": "favorites",
+        "title": "Favorites grow to fill",
+        "description": "Favorite tiles share each row evenly.",
+        "theme": "themes/options/favorites.json"
+      },
+      {
+        "id": "hover-controls",
+        "title": "Controls on hover only",
+        "description": "Close buttons and address field controls show when you point at them.",
+        "theme": "themes/options/hover-controls.json"
+      },
+      {
+        "id": "space-icons",
+        "title": "Coloured space icons",
+        "theme": "themes/options/space-icons.json"
+      },
+      {
+        "id": "colours",
+        "title": "Space colours",
+        "description": "Space colour presets and the colours drawn from them.",
+        "theme": "themes/options/colours.json"
+      },
+      {
+        "id": "arrow-cursor",
+        "title": "Arrow cursor",
+        "description": "Buttons keep the arrow instead of the pointing hand.",
+        "theme": "themes/options/arrow-cursor.json"
+      },
+      {
+        "id": "command-bar",
+        "title": "Command Bar",
+        "description": "⌘T opens a centred Command Bar.",
+        "theme": "themes/options/command-bar.json",
+        "settings": {
+          "newTabOpens": "commandBar",
+          "commandBarPlacement": "centred"
+        }
+      },
+      {
+        "id": "sidebar-library",
+        "title": "Library in the sidebar",
+        "description": "Swipe past your first profile to reach it.",
+        "settings": {
+          "sidebarLibrary": true
+        }
+      },
+      {
+        "id": "dark-sidebar",
+        "title": "Light sidebar in Dark Mode",
+        "theme": "themes/options/dark-sidebar.json"
+      },
+      {
+        "id": "migration-banner",
+        "title": "Migration banner",
+        "description": "Shows how many days are left to migrate Arf data.",
+        "default": false,
+        "theme": "themes/options/migration-banner.json"
+      },
+      {
+        "id": "peek",
+        "title": "Peek and small windows",
+        "description": "Peek and small window sizes and colours.",
+        "theme": "themes/options/peek.json"
+      }
+    ]
+  }
+}
