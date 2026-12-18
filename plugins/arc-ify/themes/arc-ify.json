@@ -184,6 +184,7 @@
     "fieldHost": "quiet",
     "spaceDivider": "solid",
     "windowMaterial": "vibrant",
-    "tabTooltip": "rename"
+    "tabTooltip": "rename",
+    "toolbarSwipe": "spaces"
   }
 }
