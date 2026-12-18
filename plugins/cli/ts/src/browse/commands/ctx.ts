@@ -20,12 +20,17 @@ function expandUser(value: string): string {
 
 function pathStart(filename: string, cwd: string): [string, string[]] {
   const { root } = path.parse(filename);
-  const current = !root ? cwd : WINDOWS ? path.resolve(cwd, root) : root;
+  const sameDrive = WINDOWS && /^[a-z]:$/iu.test(root) && cwd.slice(0, 2).toLowerCase() === root.toLowerCase();
+  const current = !root || sameDrive ? cwd : WINDOWS ? path.resolve(cwd, root) : root;
   return [current, filename.slice(root.length).split(SEPARATORS).reverse()];
 }
 
 export function pyResolve(filename: string, cwd = process.cwd()): string {
-  const [base, parts] = pathStart(filename, path.resolve(cwd));
+  const cwdRoot = path.parse(cwd).root;
+  const absolute = path.isAbsolute(cwd)
+    ? WINDOWS && cwdRoot.length === 1 ? path.resolve(cwdRoot) + cwd.slice(1) : cwd
+    : path.resolve(cwd);
+  const [base, parts] = pathStart(filename, absolute);
   const { root } = path.parse(base);
   const rest: (string | null)[] = [...parts, ...base.slice(root.length).split(SEPARATORS).reverse()];
   let partCount = rest.length;

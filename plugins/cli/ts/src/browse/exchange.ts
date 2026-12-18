@@ -20,6 +20,10 @@ export class Absent extends Error {}
 
 type Received = { chunks: Uint8Array[]; size: number; ended: boolean; failure: string | undefined; lineEnded: boolean; tooLarge: boolean };
 
+type LinkSocket = Omit<Pick<Socket, "write" | "pause" | "resume" | "ref" | "unref" | "terminate">, "write"> & {
+  write(bytes: Uint8Array): number | null;
+};
+
 type FdSocketHandlers = {
   data(socket: Socket, chunk: Uint8Array): void;
   drain(socket: Socket): void;
@@ -29,7 +33,7 @@ type FdSocketHandlers = {
 };
 const connectSocket = bunConnect as unknown as (options: { fd: number; allowHalfOpen: boolean; socket: FdSocketHandlers }) => Promise<Socket>;
 
-export type FrameState = "never-started" | "partial" | "fully-sent";
+export type FrameState = "never-started" | "partial" | "flushing" | "fully-sent";
 
 const SENT = new Uint8Array(0);
 
@@ -61,7 +65,7 @@ export class Link {
   readonly got: Received = { chunks: [], size: 0, ended: false, failure: undefined, lineEnded: false, tooLarge: false };
   limit = MAX_RESPONSE;
   waking: (() => void) | undefined;
-  socket: Pick<Socket, "write" | "pause" | "resume" | "ref" | "unref" | "terminate"> | undefined;
+  socket: LinkSocket | undefined;
   onChunk: ((chunk: Uint8Array) => void) | undefined;
   onEnd: ((failure?: string) => void) | undefined;
   onDrained: (() => void) | undefined;
@@ -123,7 +127,12 @@ export class Link {
     if (socket === undefined) return;
     while (this.writeQueue.length > 0) {
       const head = this.writeQueue[0] as OutgoingFrame;
+      if (head.state === "flushing") return;
       const wrote = socket.write(head.bytes);
+      if (wrote === null) {
+        head.state = "flushing";
+        return;
+      }
       if (wrote < 0) {
         this.ended("EPIPE");
         return;
@@ -134,13 +143,28 @@ export class Link {
         if (wrote > 0) this.onDrained?.();
         return;
       }
-      head.state = "fully-sent";
-      head.bytes = SENT;
-      this.writeQueue.shift();
-      head.flushed?.();
+      this.finishWrite(head);
     }
     this.wake();
     this.onDrained?.();
+  }
+
+  acknowledgeWrite(error?: Error | null): void {
+    const head = this.writeQueue[0];
+    if (head?.state !== "flushing") return;
+    if (error) {
+      this.ended(codeOf(error) ?? "EIO");
+      return;
+    }
+    this.finishWrite(head);
+    this.drain();
+  }
+
+  private finishWrite(frame: OutgoingFrame): void {
+    frame.state = "fully-sent";
+    frame.bytes = SENT;
+    this.writeQueue.shift();
+    frame.flushed?.();
   }
 
   pause(): void {
@@ -238,9 +262,8 @@ export function linkOnPipe(path: string, deadline: number): Promise<Link> {
         write: (bytes) => {
           if (socket.destroyed) return -1;
           if (socket.writableNeedDrain) return 0;
-          const chunk = bytes as Uint8Array;
-          socket.write(chunk);
-          return chunk.byteLength;
+          socket.write(bytes, (error) => link.acknowledgeWrite(error));
+          return null;
         },
         pause: () => { socket.pause(); },
         resume: () => { socket.resume(); },

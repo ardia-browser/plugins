@@ -137,18 +137,18 @@ function procRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-function nativeRows(): Map<number, ProcessRow> | null {
+function nativeRows(lookup: typeof processBasicInfo): Map<number, ProcessRow> | null {
   if ((!WINDOWS && process.platform !== "darwin") || !libcLoaded()) return null;
   const rows = new Map<number, ProcessRow>();
   let pid = process.ppid;
   for (let step = 0; step < MAX_WALK && pid > 1; step += 1) {
-    let basic: { ppid: number; started: string; name: string } | null;
+    let basic: ReturnType<typeof processBasicInfo>;
     try {
-      basic = processBasicInfo(pid);
+      basic = lookup(pid);
     } catch {
-      return null;
+      basic = null;
     }
-    if (basic === null) return null;
+    if (basic === null) return WINDOWS ? rows : null;
     rows.set(pid, { pid, ppid: basic.ppid, started: basic.started, name: basic.name });
     if (basic.ppid === pid) break;
     pid = basic.ppid;
@@ -156,10 +156,10 @@ function nativeRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-export function processRows(): Map<number, ProcessRow> {
+export function processRows(lookup = processBasicInfo): Map<number, ProcessRow> {
   const fromProc = procRows();
   if (fromProc !== null) return fromProc;
-  const fromNative = nativeRows();
+  const fromNative = nativeRows(lookup);
   if (fromNative !== null) return fromNative;
   if (WINDOWS) return new Map();
   const done = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,lstart=,comm="], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });

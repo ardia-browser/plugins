@@ -20,6 +20,11 @@ function loadKernel() {
     MoveFileExW: { args: ["ptr", "ptr", "u32"], returns: "bool" },
     LockFileEx: { args: ["u64", "u32", "u32", "u32", "u32", "ptr"], returns: "bool" },
     OpenProcess: { args: ["u32", "bool", "u32"], returns: "u64" },
+    CreateJobObjectW: { args: ["ptr", "ptr"], returns: "u64" },
+    SetInformationJobObject: { args: ["u64", "i32", "ptr", "u32"], returns: "bool" },
+    AssignProcessToJobObject: { args: ["u64", "u64"], returns: "bool" },
+    QueryInformationJobObject: { args: ["u64", "i32", "ptr", "u32", "ptr"], returns: "bool" },
+    TerminateJobObject: { args: ["u64", "u32"], returns: "bool" },
     QueryFullProcessImageNameW: { args: ["u64", "u32", "ptr", "ptr"], returns: "bool" },
     K32GetProcessMemoryInfo: { args: ["u64", "ptr", "u32"], returns: "bool" },
     GetProcessTimes: { args: ["u64", "ptr", "ptr", "ptr", "ptr"], returns: "bool" },
@@ -52,6 +57,54 @@ let kernel: ReturnType<typeof loadKernel> | undefined;
 let security: ReturnType<typeof loadSecurity> | undefined;
 export function win32Api() {
   return kernel ??= loadKernel();
+}
+
+const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+const PROCESS_TERMINATE = 0x0001;
+const PROCESS_SET_QUOTA = 0x0100;
+
+export class WindowsJob {
+  private constructor(private readonly handle: bigint) {}
+
+  static create(): WindowsJob | undefined {
+    const api = win32Api();
+    const handle = api.CreateJobObjectW(null, null);
+    if (handle === 0n) return undefined;
+    const limits = Buffer.alloc(144);
+    limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
+    if (api.SetInformationJobObject(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ptr(limits), limits.length)) {
+      return new WindowsJob(handle);
+    }
+    api.CloseHandle(handle);
+    return undefined;
+  }
+
+  assign(pid: number): boolean {
+    const api = win32Api();
+    const child = api.OpenProcess(PROCESS_TERMINATE | PROCESS_SET_QUOTA, false, pid);
+    if (child === 0n) return false;
+    try {
+      return api.AssignProcessToJobObject(this.handle, child);
+    } finally {
+      api.CloseHandle(child);
+    }
+  }
+
+  alive(): boolean {
+    const counts = Buffer.alloc(48);
+    return win32Api().QueryInformationJobObject(this.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, ptr(counts), counts.length, null)
+      && counts.readUInt32LE(40) > 0;
+  }
+
+  terminate(): boolean {
+    return win32Api().TerminateJobObject(this.handle, 1);
+  }
+
+  close(): void {
+    win32Api().CloseHandle(this.handle);
+  }
 }
 
 export function wide(value: string): Buffer {
