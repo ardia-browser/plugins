@@ -1,5 +1,5 @@
 import { accessSync, chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { rollbackOnStop, stopPoint } from "../after-update.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
 import { flock } from "../libc.ts";
@@ -339,6 +339,16 @@ export function trustedLauncher(): string | null {
 }
 
 export function ardiaCommand(): string {
+  const override = envSet("ARDIA_CLI_LAUNCHER");
+  if (override !== undefined) {
+    try {
+      if (isAbsolute(override) && isRegular(override)) {
+        accessSync(override, constants.X_OK);
+        return override;
+      }
+    } catch {}
+    throw new Refused(`ARDIA_CLI_LAUNCHER must be an absolute path to an executable file, not ${override}`, "launcher_missing");
+  }
   const launcher = trustedLauncher();
   if (launcher === null) {
     throw new Refused(

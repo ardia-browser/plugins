@@ -2726,7 +2726,9 @@ committed record whose path and CDHash match.
 
 The shim runs `$ARDIA_CLI_HOME/current/bin/ardia` when that resolves inside `$ARDIA_CLI_HOME`, else the launcher of
 the installation that is running (`<root>/bin/ardia`). It never takes whatever `ardia` is first
-on PATH: with neither, setup and `mcp-config` refuse and say why.
+on PATH: with neither, setup and `mcp-config` refuse and say why. Package managers that replace the installation on
+update can set `ARDIA_CLI_LAUNCHER` to an absolute path of a stable executable, such as a profile symlink, which the
+shim and `mcp-config` use as written.
 
 ### Running it
 

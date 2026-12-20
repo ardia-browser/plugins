@@ -204,6 +204,19 @@ test("mcp-config refuses without a trusted launcher and names it when there is o
   fs.writeFileSync(launcher, "");
   assert.equal(mcpConfig("codex"), `codex mcp add cua-driver -- ${launcher} computer mcp`);
   assert.equal(mcpConfig("claude-code"), `claude mcp add-json --scope user cua-driver '{"command": "${launcher}", "args": ["computer", "mcp"]}'`);
+  const stable = path.join(box.root, "profile", "bin", "ardia");
+  fs.mkdirSync(path.dirname(stable), { recursive: true });
+  fs.symlinkSync(launcher, stable);
+  try {
+    process.env.ARDIA_CLI_LAUNCHER = stable;
+    assert.throws(() => mcpConfig("codex"), (error: unknown) => error instanceof Refused && error.code === "launcher_missing");
+    fs.chmodSync(launcher, 0o755);
+    assert.equal(mcpConfig("codex"), `codex mcp add cua-driver -- ${stable} computer mcp`);
+    process.env.ARDIA_CLI_LAUNCHER = "ardia";
+    assert.throws(() => mcpConfig("codex"), (error: unknown) => error instanceof Refused && error.message.startsWith("ARDIA_CLI_LAUNCHER must be an absolute path"));
+  } finally {
+    delete process.env.ARDIA_CLI_LAUNCHER;
+  }
 });
 
 test("only the driver's files come out of its archive, and links or escapes are refused", () => {
