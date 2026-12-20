@@ -69,6 +69,9 @@ jobs:
           - os: macos-15
             cache: ~/Library/Caches/ardia-cli-build
             platform: macos-arm64
+          - os: macos-13
+            cache: ~/Library/Caches/ardia-cli-build
+            platform: macos-x64
           - os: ubuntu-24.04
             cache: ~/.cache/ardia-cli-build
             platform: linux-x64

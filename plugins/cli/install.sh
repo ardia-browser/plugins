@@ -8,7 +8,7 @@
 # --sha256 DIGEST    the tarball's digest; required for a download (the app passes the one pinned in its signed bundle).
 # --uninstall        remove the installed CLI and its ardia link.
 #
-# Runs on macOS (Apple silicon) and Linux (x86_64 or aarch64). Installs into $ARDIA_CLI_HOME/<version> (default
+# Runs on macOS (Apple silicon or Intel) and Linux (x86_64 or aarch64). Installs into $ARDIA_CLI_HOME/<version> (default
 # ~/Library/Application Support/Ardia/CLI on macOS, ${XDG_DATA_HOME:-~/.local/share}/ardia/cli on Linux), points its
 # `current` link there and links ${ARDIA_CLI_BIN_DIR:-~/.local/bin}/ardia to current/bin/ardia. When the default bin
 # dir isn't on the login shell's PATH, it adds one PATH line to its login file, once: on macOS ~/.zprofile
@@ -252,9 +252,10 @@ fi
 
 case $(uname -s)-$(uname -m) in
   Darwin-arm64) asset_platform=macos-arm64 ;;
+  Darwin-x86_64) asset_platform=macos-x64 ;;
   Linux-x86_64) asset_platform=linux-x64 ;;
   Linux-aarch64|Linux-arm64) asset_platform=linux-arm64 ;;
-  *) fail "the ardia CLI runs on Apple silicon macOS or x86_64 and aarch64 Linux, not $(uname -s) $(uname -m)" ;;
+  *) fail "the ardia CLI runs on Apple silicon and Intel macOS, or x86_64 and aarch64 Linux, not $(uname -s) $(uname -m)" ;;
 esac
 asset_suffix=-$asset_platform.tar.gz
 
