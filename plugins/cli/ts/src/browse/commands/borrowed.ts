@@ -196,6 +196,7 @@ export const OPEN_FLAGS: Flags = {
   "--headers": "value",
   "--label": "value",
   "--profile": "value",
+  "--container": "value",
   "--show": "bool",
   "--read": "bool",
   "--with-snapshot": "bool",

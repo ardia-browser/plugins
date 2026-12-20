@@ -34,7 +34,7 @@ const WITHIN_COMMANDS = new Set([
   "click", "dblclick", "hover", "focus", "fill", "type", "check", "uncheck", "select", "find", "fill-otp", "edit-cell",
 ]);
 export const VALUE_FLAGS_TAKEN: ReadonlySet<string> = new Set([
-  "--baseline", "--block", "--body", "--button", "--capability", "--categories", "--cdp-session", "--column", "--commit", "--concurrency", "--condition", "--content", "--content-type", "--count",
+  "--baseline", "--block", "--body", "--button", "--capability", "--categories", "--cdp-session", "--column", "--commit", "--concurrency", "--condition", "--container", "--content", "--content-type", "--count",
   "--credential-provider", "--curl", "--delay", "--depth", "--description", "--domain", "--duration", "--enable", "--eval", "--expires", "--field",
   "--fields", "--file", "--filter", "--fixture", "--flags", "--fn", "--format", "--from", "--headers", "--idle", "--index", "--init-script", "--item", "--keep", "--kind", "--label", "--limit",
   "--links", "--llms", "--load", "--match", "--max-chars", "--method", "--name", "--nth", "--origin", "--out", "--output", "--param", "--params",

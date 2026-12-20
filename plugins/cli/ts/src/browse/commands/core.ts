@@ -296,6 +296,7 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
     }
     if (loader !== null || page.navigations !== beforeNav || page.loader(page.mainFrame) !== beforeLoader) {
       await clearStaleFrame(false);
+      if (page.awake) await page.keepAwake();
     }
   } catch (error) {
     if (!(error instanceof ConnectionLost)) await clearStaleFrame(true);
@@ -307,8 +308,8 @@ export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
   return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
 }
 
-async function createProfileTarget(state: State, profile: string): Promise<{ targetId: string; appTabId: string }> {
-  const appTabId = await openProfileTab(state, profile);
+async function createProfileTarget(state: State, profile: string | null, container: string | null = null): Promise<{ targetId: string; appTabId: string }> {
+  const appTabId = await openProfileTab(state, profile, container);
   try {
     await state.refreshTargets();
     const found = await appTabTarget(state, appTabId, { waitSeconds: 4.0 });
@@ -355,6 +356,7 @@ export async function newTab(
   created: ((targetId: string) => void) | null = null,
   activate = true,
   profile: string | null = null,
+  container: string | null = null,
 ): Promise<Page> {
   const state = ctx.state;
   await state.connect();
@@ -362,8 +364,8 @@ export async function newTab(
   if (label && holder !== undefined && !state.targetInfos.has(holder)) state.labels.delete(label);
   if (label && state.labels.has(label)) throw new BrowseError(`The label ${label} is already used by another tab`);
   let targetId: string;
-  if (profile !== null) {
-    const opened = await createProfileTarget(state, profile);
+  if (profile !== null || container !== null) {
+    const opened = await createProfileTarget(state, profile, container);
     targetId = opened.targetId;
     state.appTabs.set(targetId, opened.appTabId);
   } else {
@@ -400,7 +402,7 @@ export async function newTab(
   state.created.add(targetId);
   state.registry.noteOpened(state.instance, targetId);
   if (!state.targetInfos.has(targetId)) state.targetInfos.set(targetId, { targetId, url: "about:blank", title: "", type: "page" });
-  if (profile === null) {
+  if (profile === null && container === null) {
     if (state.extensionPageBeside(targetId)) await state.noteTabWindow(targetId);
     state.reopenLost ??= (lostUrl) => reopenLostTab(state, lostUrl);
   }
@@ -555,7 +557,10 @@ export async function showTab(ctx: Ctx, given: Page, handOff = true): Promise<Pa
     }
     if (!(await page.hidden()) && (await tabShown(ctx.state, page)) !== false) {
       shownSince = shownSince ?? now();
-      if (now() - shownSince >= SHOWN_HOLD) return page;
+      if (now() - shownSince >= SHOWN_HOLD) {
+        await page.releaseAwake();
+        return page;
+      }
     } else {
       shownSince = null;
       nudge = Math.min(nudge, now() + 0.2);
@@ -580,6 +585,7 @@ export const OPEN_HERE_SCOPED = "open --here only runs outside a tab handle, on 
 export const OPEN_HERE_OFFSCREEN = "open --here --show would take the tab you picked out of its off-screen viewport; drop --show";
 
 export const PROFILE_NEEDS_NAME = "--profile needs the name of an Ardia profile";
+export const CONTAINER_NEEDS_NAME = "--container needs the name or id of an Ardia container";
 
 function hasScopedSetup(ctx: Ctx, options: Parsed): boolean {
   const values = [
@@ -593,8 +599,11 @@ export async function cmdOpen(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, OPEN_FLAGS);
   const scoped = targetScope.getStore() ?? null;
   if (options["profile"] === "") throw new Usage(PROFILE_NEEDS_NAME);
+  if (options["container"] === "") throw new Usage(CONTAINER_NEEDS_NAME);
   if (options["profile"] && options["here"]) throw new Usage("open --here navigates the tab you picked with `tab active`, so it can't take --profile");
+  if (options["container"] && options["here"]) throw new Usage("open --here navigates the tab you picked with `tab active`, so it can't take --container");
   if (scoped !== null && options["profile"]) throw new Usage("open --profile opens a new tab in that profile and can't run on an existing tab handle");
+  if (scoped !== null && options["container"]) throw new Usage("open --container opens a new tab in that container and can't run on an existing tab handle");
   if (scoped !== null && options["here"]) throw new Usage(OPEN_HERE_SCOPED);
   if (scoped !== null && !options["here"]) {
     const state = ctx.state;
@@ -630,13 +639,14 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     flag("open_here", true);
   }
   const profile = (options["profile"] as string | undefined) ?? null;
+  const container = (options["container"] as string | undefined) ?? null;
   const active = scoped ?? state.current;
   if (here === null && scoped === null && active && !state.opened.has(active)) await state.readoptOpenedTabs();
   const borrowed =
     here === null && active && (active === state.attached || (scoped === null && state.targetInfos.has(active) && !state.opened.has(active)))
       ? active
       : null;
-  const freshTab = profile !== null || (here === null && scoped === null && !(state.current && state.targetInfos.has(state.current) && !borrowed));
+  const freshTab = profile !== null || container !== null || (here === null && scoped === null && !(state.current && state.targetInfos.has(state.current) && !borrowed));
   let cameFrom = "about:blank";
   let priorView: View | null = null;
   let replacedFrom: [Set<string>, string] | null = null;
@@ -655,6 +665,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       null,
       true,
       profile,
+      container,
     );
   } else {
     const targetId = here ?? scoped;
@@ -718,7 +729,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
   }
   const title = await pageTitle(page);
   if (replacedFrom !== null) state.noteOpenReplaced(page, replacedFrom[0], replacedFrom[1], title || page.url);
-  const data: Record<string, unknown> = { url: page.url, title, ...(profile ? { profile } : {}) };
+  const data: Record<string, unknown> = { url: page.url, title, ...(profile ? { profile } : {}), ...(container ? { container } : {}) };
   let text = `✓ ${title}\n  ${page.url}${offscreenNote(state)}`;
   if (ctx.options["lean"] && !pageModes(page).lean) {
     const off = leanOffNotice(page);

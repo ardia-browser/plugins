@@ -789,7 +789,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     if (!PURE_READ_AFTER.has(cmd)) return true;
     if (cmd === "tab") {
       try {
-        const [tabOpts, tabArgs] = parse(argv, { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool" });
+        const [tabOpts, tabArgs] = parse(argv, { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--container": "value", "--lean": "bool", "--instant-motion": "bool" });
         const action = tabArgs[0] ?? "list";
         return action === "new" || action === "close" || action === "active" || wantsShow(ctx, { ...lineOpts, ...tabOpts });
       } catch {

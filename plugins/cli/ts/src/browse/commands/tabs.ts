@@ -8,7 +8,7 @@ import { appTabMap } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
-import { newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
+import { CONTAINER_NEEDS_NAME, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, parse } from "./parse.ts";
@@ -76,11 +76,14 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
 }
 
 export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool" });
+  const [options, args] = parse(argv, { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--container": "value", "--lean": "bool", "--instant-motion": "bool" });
   const action = args[0] ?? "list";
   const profile = (options["profile"] as string | undefined) ?? null;
+  const container = (options["container"] as string | undefined) ?? null;
   if (profile === "") throw new Usage(PROFILE_NEEDS_NAME);
+  if (container === "") throw new Usage(CONTAINER_NEEDS_NAME);
   if (profile !== null && action !== "new") throw new Usage("tab --profile only applies to `tab new`");
+  if (container !== null && action !== "new") throw new Usage("tab --container only applies to `tab new`");
   if (action !== "new" && (options["lean"] || options["instant_motion"])) {
     throw new Usage("--lean and --instant-motion only apply to `tab new`");
   }
@@ -117,9 +120,10 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
         },
         activate,
         profile,
+        container,
       );
       state.tabOpened(page.targetId);
-      const data: Record<string, unknown> = { tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}) };
+      const data: Record<string, unknown> = { tabId: state.tabId(page.targetId), targetId: page.targetId, url: page.url, ...(profile ? { profile } : {}), ...(container ? { container } : {}) };
       let text = page.url || "about:blank";
       if (options["lean"] && !pageModes(page).lean) {
         const off = leanOffNotice(page);

@@ -333,17 +333,42 @@ export class Page {
     this.unansweredAt = 0;
   }
 
-  async keepAwake(): Promise<void> {
+  private ownsTabForFocus(): boolean {
+    return this.state.opened.has(this.targetId) && this.state.attached !== this.targetId;
+  }
+
+  private canEmulateFocus(): boolean {
     const endpoint = this.state.endpoint;
-    if (endpoint === null || !endpoint.explicit) return;
+    if (endpoint === null) return false;
+    return endpoint.explicit || this.ownsTabForFocus();
+  }
+
+  async keepAwake(): Promise<void> {
+    if (!this.canEmulateFocus()) return;
     try {
       await this.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     } catch (error) {
-      if (ignorable(error)) return;
+      if (error instanceof Gated) return;
+      if (ignorable(error)) {
+        if (error instanceof OutcomeUnknown || error instanceof CdpTimeout) this.awake = true;
+        return;
+      }
       throw error;
     }
     this.awake = true;
     flag("tab_kept_awake", true);
+  }
+
+  async releaseAwake(): Promise<void> {
+    if (!this.awake) return;
+    this.awake = false;
+    if (this.session === null) return;
+    try {
+      await this.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    } catch (error) {
+      if (ignorable(error) || error instanceof Gated || quiet(error)) return;
+      throw error;
+    }
   }
 
   async restoreSetup(): Promise<void> {
@@ -775,6 +800,13 @@ export class Page {
 
   async takesInput(): Promise<boolean> {
     if (!(await this.hidden())) return true;
+    if (this.state.endpoint !== null && !this.state.endpoint.explicit && this.ownsTabForFocus()) {
+      await this.keepAwake();
+      if (!(await this.hidden())) {
+        this.state.backgroundLive = true;
+        return true;
+      }
+    }
     const deadline = monotonic() + LIVE_WAIT;
     while (monotonic() < deadline) {
       await sleep(0.05);
@@ -900,6 +932,13 @@ export class Page {
           this.url = this.frames.get(frameId)?.url ?? "";
           this.navigations += 1;
           this.state.noteNavigated(this.targetId, this.url);
+          if (this.awake && this.canEmulateFocus() && this.session !== null) {
+            this.send("Emulation.setFocusEmulationEnabled", { enabled: true }, {
+              guard: () => {
+                if (!this.awake) throw new Cancelled();
+              },
+            }).catch(() => {});
+          }
         }
       }
     } else if (method === "Page.navigatedWithinDocument") {

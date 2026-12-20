@@ -316,8 +316,8 @@ describe("--profile needs a name and is documented", () => {
   });
 
   test("open and tab help name --profile, and it isn't listed as an unsupported launch option", () => {
-    expect(commandHelp("open")).toContain("[--profile name]");
-    expect(commandHelp("tab")).toContain("new [--label name] [--profile name] [--background] [--lean] [--instant-motion] [url]");
+    expect(commandHelp("open")).toContain("[--profile name] [--container name]");
+    expect(commandHelp("tab")).toContain("new [--label name] [--profile name] [--container name] [--background] [--lean] [--instant-motion] [url]");
     expect(OVERVIEW).not.toMatch(/launch options \([^)]*--profile/u);
   });
 });

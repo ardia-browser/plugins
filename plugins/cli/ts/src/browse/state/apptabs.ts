@@ -779,9 +779,13 @@ function openedAppTab(reply: unknown): string | null {
   return Array.isArray(tabs) && typeof tabs[0] === "string" && tabs[0] ? tabs[0] : null;
 }
 
-export async function openProfileTab(state: AppTabState, profile: string): Promise<string> {
+export async function openProfileTab(state: AppTabState, profile: string | null, container: string | null = null): Promise<string> {
   let reply: unknown;
-  const opening = appCall(state, "apply", { ops: [{ op: "open", urls: ["about:blank"], profile, activate: false }] }, WINDOWS_TIMEOUT * 2, null);
+  const openOp: Record<string, unknown> = { op: "open", urls: ["about:blank"], activate: false };
+  if (profile !== null) openOp["profile"] = profile;
+  if (container !== null) openOp["container"] = container;
+  const opening = appCall(state, "apply", { ops: [openOp] }, WINDOWS_TIMEOUT * 2, null);
+  const flagName = container !== null && profile === null ? "--container" : "--profile";
   try {
     reply = await untilCancelled(opening);
   } catch (error) {
@@ -796,17 +800,21 @@ export async function openProfileTab(state: AppTabState, profile: string): Promi
     }
     if (error instanceof ControlRefused) {
       if (error.code === "unreachable" || error.code === "not_connected") {
-        throw new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
+        throw new BrowseError(`${flagName} needs a running Ardia with control enabled (not available over plain --port/--ws)`, null, "policy_refused");
       }
       if (error.code === "unknown_method") {
-        throw new BrowseError("This Ardia doesn't support opening tabs by profile yet; update Ardia", null, "ardia_too_old");
+        const target = container !== null && profile === null ? "container" : "profile";
+        throw new BrowseError(`This Ardia doesn't support opening tabs by ${target} yet; update Ardia`, null, "ardia_too_old");
       }
       throw new BrowseError(error.message, null, error.code === "refused" ? "policy_refused" : "not_found");
     }
     throw error;
   }
   const appTabId = openedAppTab(reply);
-  if (appTabId === null) throw new BrowseError(`Ardia didn't return a tab id when opening in profile ${profile}`, null, "failed");
+  if (appTabId === null) {
+    const place = [profile ? `profile ${profile}` : null, container ? `container ${container}` : null].filter(Boolean).join(" ");
+    throw new BrowseError(`Ardia didn't return a tab id when opening in ${place || "Ardia"}`, null, "failed");
+  }
   await appCall(state, "apply", { ops: [{ op: "tab.wake", tabs: [appTabId] }] }, WINDOWS_TIMEOUT).catch(() => null);
   return appTabId;
 }
