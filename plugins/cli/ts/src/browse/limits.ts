@@ -1,4 +1,4 @@
-import { own } from "./engine/command.ts";
+import { canonical, own } from "./engine/command.ts";
 import { trimSpace } from "../util/space.ts";
 import { decimalDigits } from "../util/numbers.ts";
 
@@ -62,7 +62,7 @@ function atLeast(floor: number, value: number): number {
 }
 
 export function bareUnit(name: string): BareUnit {
-  return BARE_SECONDS.has(name) ? "s" : "ms";
+  return BARE_SECONDS.has(canonical(name)) ? "s" : "ms";
 }
 
 export function givenTimeout(argv: readonly string[], seconds: Seconds = secondsOf, bare: BareUnit = "ms"): number | undefined {
@@ -77,7 +77,7 @@ export function givenTimeout(argv: readonly string[], seconds: Seconds = seconds
 }
 
 export function commandLimit(name: string, argv: readonly string[], timeout: number, rules: LimitRules = DAEMON_RULES): number {
-  return Math.min(unboundedCommandLimit(name, argv, timeout, rules.seconds), rules.ceiling);
+  return Math.min(unboundedCommandLimit(canonical(name), argv, timeout, rules.seconds), rules.ceiling);
 }
 
 function unboundedCommandLimit(name: string, argv: readonly string[], timeout: number, seconds: Seconds): number {
@@ -91,7 +91,8 @@ function unboundedCommandLimit(name: string, argv: readonly string[], timeout: n
   return atLeast(own(LONG_COMMANDS, name) ?? COMMAND_LIMIT, (given || 0) + LIMIT_MARGIN);
 }
 
-export function queueWait(name: string, argv: readonly string[], base = QUEUE_WAIT, patient = false, rules: LimitRules = DAEMON_RULES): number {
+export function queueWait(given: string, argv: readonly string[], base = QUEUE_WAIT, patient = false, rules: LimitRules = DAEMON_RULES): number {
+  const name = canonical(given);
   if (patient) return atLeast(base, commandLimit(name, argv, DEFAULT_TIMEOUT_MS / 1000, rules) - LIMIT_MARGIN);
   if (name !== "script") return base;
   return atLeast(base, givenTimeout(argv, rules.seconds, bareUnit(name)) || SCRIPT_DEFAULT);
