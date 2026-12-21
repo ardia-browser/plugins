@@ -526,9 +526,9 @@ export function parseAgentEnv(text: string, runtime: string): Env | undefined {
   return out.WAYLAND_DISPLAY === undefined ? undefined : out;
 }
 
-function ownSocket(path: string): boolean {
+function ownSocket(path: string, followLinks = false): boolean {
   try {
-    const info = lstatSync(path);
+    const info = followLinks ? statSync(path) : lstatSync(path);
     return info.isSocket() && info.uid === uid();
   } catch {
     return false;
@@ -582,7 +582,7 @@ export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefine
 
 export function requirePlasmaSocket(env: Env): void {
   const socket = waylandSocketOf(env);
-  if (!socket || !isAbsolute(socket) || !ownSocket(socket) || daemonTools.probe(socket, WAYLAND_PROBE_MS).state !== "present") {
+  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || daemonTools.probe(socket, WAYLAND_PROBE_MS).state !== "present") {
     throw new Refused("couldn't connect to the Plasma Wayland socket. Check that Desktop Mode is running and run ardia computer setup again, or use --route agent-display for sway", "desktop_not_found");
   }
 }

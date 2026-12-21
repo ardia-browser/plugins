@@ -136,7 +136,7 @@ function lastLogLine(path: string): string {
   }
 }
 
-export const DAEMON_ENV_KEYS = ["DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK"];
+export const DAEMON_ENV_KEYS = ["DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND"];
 
 export type DaemonIdentity = { pid: number; uid: number; exe: string | undefined; env: Record<string, string> | undefined };
 
@@ -277,12 +277,14 @@ export function daemonMatches(found: DaemonIdentity, binary: string, env: Record
   if (!ownedBy(found, binary) || found.env === undefined) return false;
   const theirs = found.env;
   if (waylandSocketOf(theirs) !== waylandSocketOf(env) || (theirs.WAYLAND_DISPLAY === undefined) !== (env.WAYLAND_DISPLAY === undefined)) return false;
+  if (!DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key])) return false;
   if (env.WAYLAND_DISPLAY) {
     const running = waylandDriverMode(theirs);
     const requested = waylandDriverMode(env);
+    if (running === "kde" && requested === "kde") return true;
     if (running !== undefined && requested !== undefined && running !== requested) return false;
   }
-  return DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key]);
+  return theirs.SWAYSOCK === env.SWAYSOCK;
 }
 
 async function reaped(isGone: () => boolean): Promise<void> {

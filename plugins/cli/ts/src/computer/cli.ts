@@ -180,7 +180,7 @@ async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<
 
 async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
   const saveBeforeReconcile = readRoute()?.route !== "agent-display";
-  if (saveBeforeReconcile) saveRoute(route);
+  if (saveBeforeReconcile) saveRoute(route, recordedDaemon());
   let kept: DaemonIdentity | undefined;
   try {
     if (binary === undefined) {

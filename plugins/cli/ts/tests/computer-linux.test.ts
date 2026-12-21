@@ -261,6 +261,36 @@ async function plasmaBox() {
   return b;
 }
 
+test("Plasma accepts a symlink to a live owned socket and rejects a dangling link", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-alias";
+  const alias = path.join(b.runtime, "wayland-alias");
+  fs.symlinkSync("wayland-0", alias);
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.kind, "wayland");
+  fs.unlinkSync(alias);
+  fs.symlinkSync("missing", alias);
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "desktop_not_found");
+}, SLOW_MS);
+
+test("Plasma ignores stale Sway socket differences on the same display", async () => {
+  const b = await plasmaBox();
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.SWAYSOCK = "/old";
+  assert.equal(await run(b, ["setup"]), 0);
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  process.env.FAKE_STOP_FAIL = "1";
+  process.env.SWAYSOCK = "/other";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  delete process.env.SWAYSOCK;
+  assert.equal(await run(b, call), 0, b.err.join(""));
+  assert.equal(serves(b), 1);
+}, SLOW_MS);
+
 test("stale Plasma metadata over SSH preserves the Sway route and running daemon", async () => {
   const b = box();
   await agentSetup(b);
@@ -938,6 +968,8 @@ test("a service is reused only with our uid, our verified binary and the route's
   assert.equal(daemonMatches(found({ exe: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, WAYLAND_DISPLAY: "wayland-0" } }), linuxBinary(), AGENT_ENV), false);
+  const sway = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "sway", SWAYSOCK: "/old" };
+  assert.equal(daemonMatches(found({ env: sway }), linuxBinary(), { ...sway, SWAYSOCK: "/other" }), false);
   const plasma = found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" } });
   for (const name of ["vendor:Kde", "KDE:Plasma", " kde "]) {
     assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), name);
@@ -1159,6 +1191,25 @@ test("r2 4 the driver gets the validated runtime dir, and a service on another r
   const env = { ...AGENT_ENV, XDG_RUNTIME_DIR: b.runtime };
   assert.equal(daemonMatches({ pid: 7, uid: UID, exe: ours, env: { ...env, XDG_RUNTIME_DIR: other } }, linuxBinary(), env), false);
   assert.equal(daemonMatches({ pid: 7, uid: UID, exe: ours, env }, linuxBinary(), env), true);
+}, SLOW_MS);
+
+test("retrying a legacy desktop switch preserves the Sway listener until display off", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const pid = who().pid;
+  const file = path.join(b.cli, "cua-driver", "linux-route.json");
+  const state = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...state, route: "desktop", kind: "wayland" }));
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  fs.rmSync(path.join(b.runtime, "ardia-agent-display.env"));
+  delete process.env.FAKE_STOP_FAIL;
+  assert.equal(await run(b, ["display", "off"]), 0, b.err.join(""));
+  assert.ok(!alive(pid));
 }, SLOW_MS);
 
 test("r2 5 display off stops the agent display's service by its recorded identity when the env file is gone", async () => {
