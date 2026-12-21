@@ -387,6 +387,24 @@ test("Sway socket metadata keeps local and SSH calls on one daemon", async () =>
   assert.equal(serves(b), 1);
 }, SLOW_MS);
 
+test("SSH setup never borrows shell compositor metadata for an unlabeled manager display", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\n";
+  process.env.KDE_FULL_SESSION = "true";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.route, "agent-display");
+  for (const key of ["XDG_CURRENT_DESKTOP", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+    process.env[key] = "KDE";
+    assert.equal((await detectRoute()).route, "agent-display", key);
+    delete process.env[key];
+  }
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+  assert.equal(who().env.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+}, SLOW_MS);
+
 test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or a capture grant", async () => {
   const b = await plasmaBox();
   linuxTools.sway = path.join(b.root, "no-sway");
@@ -644,7 +662,7 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
   assert.equal(path.dirname(lifecycleLockPath()), path.join(b.root, "locks"));
   fs.rmSync(path.join(b.root, "systemctl.log"));
   assert.equal(await run(b, ["setup"]), 0);
-  assert.deepEqual(lines(b.out).slice(3), ["running ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7)", ...tail]);
+  assert.deepEqual(lines(b.out).slice(3), ["running ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7). Any Plasma environment changes take effect on the next start.", ...tail]);
   assert.ok(!b.log("systemctl").some((line) => line.includes("start")));
   assert.deepEqual(b.err, []);
 }, SLOW_MS);
@@ -661,10 +679,13 @@ test("upgrading the Plasma environment exclusions keeps a live Sway session", as
   fs.writeFileSync(unit, previous);
   const digest = sha(config + "\0" + previous);
   fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: digest }));
+  process.env.FAKE_RELOAD_FAIL = "1";
+  assert.equal(await run(b, ["display", "on"]), 1);
+  delete process.env.FAKE_RELOAD_FAIL;
   for (const args of [["setup", "--route", "agent-display"], ["display", "on"]]) {
     assert.equal(await run(b, args), 0, b.err.join(""));
     assert.match(b.out.join(""), /running ardia-agent-display.service/);
-    if (args[0] === "setup") assert.match(b.out.join(""), /Plasma.*next start/);
+    assert.match(b.out.join(""), /Plasma.*next start/);
     assert.equal(fs.readFileSync(unit, "utf8"), previous);
     assert.equal(JSON.parse(fs.readFileSync(route, "utf8")).display, digest);
     assert.equal(fs.readFileSync(dropIn, "utf8"), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
@@ -683,8 +704,11 @@ test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode"
   box();
   fs.mkdirSync(path.dirname(linuxBinary()), { recursive: true });
   fs.writeFileSync(linuxBinary(), "");
-  for (const name of ["GNOME", "sway", "Hyprland", "COSMIC", "niri", "KDE"]) {
+  for (const name of ["GNOME", "sway", "Hyprland", "COSMIC", "Cinnamon", "niri", "KDE"]) {
     const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
+    for (const key of ["HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+      assert.ok(daemonMatches(found, linuxBinary(), { ...found.env, [key]: "stale" }), name + " " + key);
+    }
     const mixed = { ...found, env: { ...found.env, XDG_CURRENT_DESKTOP: name + ":KDE" } };
     assert.ok(daemonMatches(mixed, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE:" + name + ":KDE" }));
     const prefix = name === "GNOME" ? "ubuntu" : "vendor";

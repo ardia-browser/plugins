@@ -156,6 +156,7 @@ export function sessionOf(env: Env, systemdEnvironment: string | undefined): Env
   const found = parseEnvironment(systemdEnvironment);
   if (!hasDisplay(found)) return env;
   const out = { ...env };
+  for (const key of DESKTOP_ONLY_KEYS) delete out[key];
   for (const key of SESSION_KEYS) if (found[key] !== undefined) out[key] = found[key] as string;
   return out;
 }
@@ -667,7 +668,7 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   await needUserSystemd(env);
   const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
   const unitChanged = writeAtomically(unitPath(), unit);
-  const environmentChanged = writeAtomically(plasmaDropIn(), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
+  writeAtomically(plasmaDropIn(), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
   await systemctlOk(["daemon-reload"], env);
   const loaded = displayHash();
   await systemctlOk(["enable", UNIT], env);
@@ -683,8 +684,7 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
     speak(`started ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
     return agent;
   }
-  if (environmentChanged) speak("Sway is still running. Plasma environment changes take effect on its next start.");
-  speak(`running ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${snapshot.WAYLAND_DISPLAY})`);
+  speak(`running ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${snapshot.WAYLAND_DISPLAY}). Any Plasma environment changes take effect on the next start.`);
   return snapshot;
 }
 

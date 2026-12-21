@@ -2916,7 +2916,8 @@ before trying again. Only the person at the desktop can approve the request.
 #### Linux session and agent display
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
-session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
+session), it reads `systemctl --user show-environment`. When the user manager supplies the display, ardia takes
+desktop labels and compositor hints from that source alone. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
@@ -3018,8 +3019,9 @@ first fails with `daemon_start_failed`: the message's `exited (N)` is the child'
 until it's gone before releasing the lock. A service already listening is used only on a positive match: its peer
 credentials give a pid owned by the user (checked again against `/proc/<pid>`), `/proc/<pid>/exe` is the verified
 binary, its Wayland socket (its `XDG_RUNTIME_DIR` joined with its `WAYLAND_DISPLAY`) is the route's, and its
-`DISPLAY`, `SWAYSOCK` and `CUA_DRIVER_RS_ENABLE_WAYLAND` (from `/proc/<pid>/environ`, read as UTF-8) are the route's.
-On Wayland, `XDG_CURRENT_DESKTOP` must also match because the driver uses it to select compositor features.
+`DISPLAY` and `CUA_DRIVER_RS_ENABLE_WAYLAND` (from `/proc/<pid>/environ`, read as UTF-8) match the route.
+On Wayland, ardia compares recognized compositor modes when both sides identify one. Recognized desktop names
+take precedence over socket hints. `SWAYSOCK` must match unless both sides identify Plasma on Wayland.
 A service that doesn't match is stopped with `cua-driver stop --expected-pid <pid>`, so ardia never stops one it didn't
 identify, and started again; one ardia can't identify, or that doesn't stop, fails with `daemon_mismatch`. A plain
 `serve` runs the service as a child rather than exec'ing it, holding the lifecycle lock until the bind is verified as

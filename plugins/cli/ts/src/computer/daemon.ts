@@ -259,13 +259,8 @@ export function isPlasma(env: Record<string, string>): boolean {
 const WLROOTS = new Set(["sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
 
 export function wlrootsName(env: Record<string, string>): string | undefined {
-  const named = desktops(env).find((name) => WLROOTS.has(name));
-  if (named !== undefined) return named;
-  if (isPlasma(env)) return undefined;
-  if (env.SWAYSOCK) return "sway";
-  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
-  if (env.NIRI_SOCKET) return "niri";
-  return undefined;
+  const mode = waylandDriverMode(env);
+  return mode !== undefined && WLROOTS.has(mode) ? mode : undefined;
 }
 
 export function isGnome(env: Record<string, string>): boolean {
@@ -273,13 +268,16 @@ export function isGnome(env: Record<string, string>): boolean {
 }
 
 function waylandDriverMode(env: Record<string, string>): string | undefined {
-  const compositor = wlrootsName(env);
-  if (compositor !== undefined) return compositor;
+  const names = desktops(env);
+  const named = names.find((name) => WLROOTS.has(name));
+  if (named !== undefined) return named;
   if (isPlasma(env)) return "kde";
   if (isGnome(env)) return "gnome";
-  const names = desktops(env);
   if (names.includes("cosmic")) return "cosmic";
   if (names.includes("cinnamon") || names.includes("x-cinnamon")) return "cinnamon";
+  if (env.SWAYSOCK) return "sway";
+  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
+  if (env.NIRI_SOCKET) return "niri";
   return undefined;
 }
 
