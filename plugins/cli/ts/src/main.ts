@@ -150,6 +150,19 @@ async function runThinRecord(): Promise<number> {
   return 0;
 }
 
+const GLOBAL_VALUE_FLAGS = new Set([
+  "--port",
+  "--ws",
+  "--data-dir",
+  "--timeout",
+  "--session",
+  "--host",
+  "--max-output",
+  "--profile",
+  "--output",
+  "-o",
+]);
+
 function takeCallerFlags(argv: string[]): { argv: string[]; agent?: string; title?: string } {
   const out: string[] = [];
   let agent: string | undefined;
@@ -181,6 +194,11 @@ function takeCallerFlags(argv: string[]): { argv: string[]; agent?: string; titl
       if (token.startsWith("--title=")) {
         title = token.slice("--title=".length);
         index += 1;
+        continue;
+      }
+      if (GLOBAL_VALUE_FLAGS.has(token) && index + 1 < argv.length) {
+        out.push(token, argv[index + 1] as string);
+        index += 2;
         continue;
       }
       if (!token.startsWith("-")) seenCommand = true;

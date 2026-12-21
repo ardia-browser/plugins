@@ -211,7 +211,12 @@ export function procArgs(raw: Buffer): string[] {
 }
 
 function macProcess(pid: number): Process | undefined {
-  const facts = processInfo(pid);
+  let facts: ReturnType<typeof processInfo>;
+  try {
+    facts = processInfo(pid);
+  } catch {
+    return undefined;
+  }
   if (facts === null) return undefined;
   return { pid, ppid: facts.ppid, path: LOSSY.decode(facts.path), argv: procArgs(facts.args) };
 }

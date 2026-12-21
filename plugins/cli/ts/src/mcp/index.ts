@@ -774,9 +774,9 @@ export class SessionDaemon implements Daemon {
   }
 
   async run(request: DaemonRequest, signal?: AbortSignal, quickMs?: number): Promise<DaemonAnswer> {
-    const callerSnapshot = callerWithOverride(request.caller);
     try {
       if (signal?.aborted) return failed("cancelled", "interrupted", 130);
+      const callerSnapshot = callerWithOverride(request.caller);
       const notice = await this.register(Date.now(), signal);
       if (signal?.aborted) return failed("cancelled", "interrupted", 130);
       if (notice) {
