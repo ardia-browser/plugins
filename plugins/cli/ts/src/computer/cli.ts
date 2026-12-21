@@ -219,7 +219,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
           env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)), runtimeDir());
         } else {
           env = desktopEnv(session, route.kind);
-          if (route.kind === "wayland" && isPlasma(env)) requirePlasmaSocket(env);
+          if (route.kind !== "x11" && isPlasma(env)) requirePlasmaSocket(env);
           if (route.kind === "gnome_helper") {
             io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
             await installGnomeHelper(env, (line) => io.out(line));

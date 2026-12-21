@@ -2914,9 +2914,11 @@ session), it reads `systemctl --user show-environment`, which holds the graphica
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
-Both `setup` and `display on` select a route. On first setup, ardia saves the selected route once the display
-is ready. If the background service cannot be reconciled, setup reports an error but direct MCP clients can
-still control the selected display, including your personal desktop if selected.
+Both `setup` and `display on` select a route. On first setup, ardia saves the route before checking the
+background service. It waits for the agent display or checks the Plasma Wayland socket, but does not probe
+every desktop. For example, an X11 route can be saved even if no server answers at `DISPLAY`.
+If the background service cannot be reconciled, setup reports an error but direct MCP clients can still
+use the saved route, including your personal desktop if selected.
 
 When switching from the desktop to the agent display, ardia saves the isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
 Sway and managed calls fail until the service can be replaced. Existing clients may still control the desktop.

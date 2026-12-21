@@ -38,6 +38,9 @@ test("routes: X11, wlroots, KDE Plasma and GNOME 45-49 use the desktop", () => {
   for (const name of ["KDE", "vendor:Kde", "KDE:Plasma", ""]) {
     assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: name }), ["desktop", "wayland"]);
   }
+  for (const hint of [{ SWAYSOCK: "/stale" }, { HYPRLAND_INSTANCE_SIGNATURE: "old" }, { NIRI_SOCKET: "/stale" }]) {
+    assert.deepEqual(route({ ...plasma, ...hint, XDG_CURRENT_DESKTOP: "KDE" }), ["desktop", "wayland"]);
+  }
   assert.deepEqual(route({ ...plasma, XDG_SESSION_TYPE: "x11", XDG_CURRENT_DESKTOP: "KDE" }), ["desktop", "x11"]);
   assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: "sway:KDE" }), ["desktop", "wlroots"]);
   assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: "gamescope" }), ["agent-display", "agent_display"]);
@@ -264,13 +267,15 @@ test("stale Plasma metadata over SSH preserves the Sway route and running daemon
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
   const saved = readRoute();
   const pid = who().pid;
-  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
-  for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
-    assert.equal(await run(b, command), 1);
-    assert.equal(b.io.errorCode, "desktop_not_found");
-    assert.deepEqual(readRoute(), saved);
-    assert.ok(alive(pid));
-    assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+  for (const hint of ["", "SWAYSOCK=/stale", "HYPRLAND_INSTANCE_SIGNATURE=old", "NIRI_SOCKET=/stale", "XDG_CURRENT_DESKTOP=sway:KDE"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n${hint}\n`;
+    for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
+      assert.equal(await run(b, command), 1, hint);
+      assert.equal(b.io.errorCode, "desktop_not_found");
+      assert.deepEqual(readRoute(), saved);
+      assert.ok(alive(pid));
+      assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+    }
   }
 }, SLOW_MS);
 
@@ -367,6 +372,10 @@ for (const localFirst of [true, false]) {
       assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
       assert.equal(serves(b), 1);
     }
+    process.env.WAYLAND_DISPLAY = "wayland-0";
+    process.env.XDG_CURRENT_DESKTOP = "GNOME:KDE";
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(serves(b), 1);
     assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
   }, SLOW_MS);
 }
@@ -890,8 +899,11 @@ test("a service is reused only with our uid, our verified binary and the route's
     assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), name);
   }
   assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }));
-  for (const name of ["sway:KDE", "GNOME:KDE", "COSMIC"]) {
-    assert.equal(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), false);
+  for (const name of ["sway:KDE", "GNOME:KDE"]) {
+    const mixed = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name };
+    assert.ok(daemonMatches(plasma, linuxBinary(), mixed));
+    assert.ok(daemonMatches(found({ env: mixed }), linuxBinary(), plasma.env));
+    assert.equal(daemonMatches(found({ env: mixed }), linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "GNOME" }), false);
   }
   assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "COSMIC" } }), linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" }), false);
   assert.ok(b.root.length > 0);

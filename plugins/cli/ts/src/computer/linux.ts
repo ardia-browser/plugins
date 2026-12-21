@@ -205,7 +205,7 @@ export function sessionType(env: Env): "wayland" | "x11" | undefined {
 export function wlrootsName(env: Env): string | undefined {
   const named = desktops(env).find((name) => WLROOTS.includes(name));
   if (named !== undefined) return named;
-  return waylandCompositorHint(env);
+  return isPlasma(env) ? undefined : waylandCompositorHint(env);
 }
 
 export function isGnome(env: Env): boolean {
