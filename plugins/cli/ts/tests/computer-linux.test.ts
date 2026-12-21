@@ -387,6 +387,38 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
   assert.deepEqual(b.err, []);
 }, SLOW_MS);
 
+test("upgrading the Plasma environment exclusions keeps a live Sway session", async () => {
+  const b = box();
+  await agentSetup(b);
+  const unit = path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service");
+  const config = fs.readFileSync(path.join(b.cli, "cua-driver", "agent-display", "sway.conf"), "utf8");
+  const route = path.join(b.cli, "cua-driver", "linux-route.json");
+  const current = fs.readFileSync(unit, "utf8");
+  const previous = current.replace(" KDE_FULL_SESSION XDG_MENU_PREFIX", "");
+  assert.notEqual(current, previous);
+  fs.writeFileSync(unit, previous);
+  fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: sha(config + "\0" + previous) }));
+  for (const args of [["setup", "--route", "agent-display"], ["display", "on"]]) {
+    assert.equal(await run(b, args), 0, b.err.join(""));
+    assert.equal(fs.readFileSync(unit, "utf8"), current);
+    assert.ok(!b.log("systemctl").some((line) => line.includes("start")), b.log("systemctl").join(" / "));
+  }
+  assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 0);
+  assert.ok(b.log("systemctl").includes("--user restart ardia-agent-display.service"));
+}, SLOW_MS);
+
+test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode", () => {
+  box();
+  fs.mkdirSync(path.dirname(linuxBinary()), { recursive: true });
+  fs.writeFileSync(linuxBinary(), "");
+  for (const name of ["GNOME", "sway", "Hyprland", "COSMIC", "niri", "KDE"]) {
+    const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
+    const prefix = name === "GNOME" ? "ubuntu" : "vendor";
+    assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
+    assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name === "KDE" ? "GNOME" : "KDE" }), false);
+  }
+}, SLOW_MS);
+
 test("a runtime dir that isn't ours and private is refused", async () => {
   const b = box();
   await agentSetup(b);

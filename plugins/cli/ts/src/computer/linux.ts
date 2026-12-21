@@ -318,9 +318,13 @@ export function recordedDaemon(): DaemonRecord | undefined {
   return { pid: found.pid, exe: found.exe, socket: found.socket, wayland: typeof found.wayland === "string" ? found.wayland : null };
 }
 
+function displayDigest(config: string | Buffer, unit: string | Buffer): string {
+  return createHash("sha256").update(config).update("\0").update(unit).digest("hex");
+}
+
 function displayHash(): string | undefined {
   try {
-    return createHash("sha256").update(readFileSync(swayConfigPath())).update("\0").update(readFileSync(unitPath())).digest("hex");
+    return displayDigest(readFileSync(swayConfigPath()), readFileSync(unitPath()));
   } catch {
     return undefined;
   }
@@ -675,7 +679,8 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
     throw new Refused(`${sway} or ${swayConfigPath()} has control characters, which a systemd unit can't hold`, "agent_display_failed");
   }
   await needUserSystemd(env);
-  const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
+  const config = swayConfig(size);
+  const configChanged = writeAtomically(swayConfigPath(), config);
   const unitChanged = writeAtomically(unitPath(), unit);
   await systemctlOk(["daemon-reload"], env);
   const loaded = displayHash();
@@ -685,7 +690,9 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   if (current?.state === "busy") throw busy(current.why);
   const snapshot = current?.state === "ready" ? current.agent : undefined;
   const startedWith = readState().display;
-  if (configChanged || unitChanged || snapshot === undefined || startedWith !== loaded) {
+  const previousUnit = unit.replace("GNOME_SETUP_DISPLAY KDE_FULL_SESSION XDG_MENU_PREFIX\n", "GNOME_SETUP_DISPLAY\n");
+  const environmentUpgrade = previousUnit !== unit && startedWith === displayDigest(config, previousUnit) && loaded === displayDigest(config, unit);
+  if (configChanged || snapshot === undefined || (!environmentUpgrade && (unitChanged || startedWith !== loaded))) {
     await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
     const agent = await waitForAgentEnv(env);
     recordStartedDisplay(loaded);

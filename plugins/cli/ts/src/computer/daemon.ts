@@ -247,13 +247,14 @@ export function waylandSocketOf(env: Record<string, string>): string | undefined
   return env.XDG_RUNTIME_DIR === undefined ? name : join(env.XDG_RUNTIME_DIR, name);
 }
 
-function waylandDesktop(env: Record<string, string>): string | undefined {
+const DESKTOP_MODES = new Set(["kde", "gnome", "cosmic", "x-cinnamon", "cinnamon", "sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
+
+function waylandDesktop(env: Record<string, string>): string {
   const label = env.XDG_CURRENT_DESKTOP;
-  if (!label?.trim()) return env.KDE_FULL_SESSION === "true" ? "KDE" : undefined;
-  const names = label.split(":").map((name) => name.trim().toLowerCase());
-  if (!names.includes("kde")) return label;
-  const otherModes = ["gnome", "cosmic", "x-cinnamon", "cinnamon", "sway", "labwc", "hyprland", "river", "wayfire", "niri"];
-  return names.some((name) => otherModes.includes(name) || name.startsWith("gnome-")) ? label : "KDE";
+  if (!label?.trim()) return env.KDE_FULL_SESSION === "true" ? "kde" : "";
+  const names = label.toLowerCase().split(":").map((name) => name.trim());
+  const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
+  return modes.length === 0 ? "other" : [...new Set(modes)].join(":");
 }
 
 export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {

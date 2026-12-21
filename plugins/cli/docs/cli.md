@@ -2955,7 +2955,8 @@ nothing. `ardia computer display`:
   `daemon-reload` and `enable`, starts the service (or restarts it, when either file changed or differs from what sway
   last started with, recorded as a hash in the route file after each start, so a restart that failed is retried), waits
   up to 10 s for the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the
-  route at it;
+  route at it. If the only upgrade is removing `KDE_FULL_SESSION` and `XDG_MENU_PREFIX` from the service environment,
+  a healthy sway session keeps running. The exclusions take effect on the next start.
 - `off` stops the driver's service when ardia identified it on that display (by its Wayland socket, or by the pid, binary
   and socket ardia recorded when it last verified the service, for when the env file is gone), through the verified
   driver, then runs `disable --now` and removes the unit and config. A stop that fails (`cua-driver stop` exits
