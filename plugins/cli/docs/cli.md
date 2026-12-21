@@ -2957,6 +2957,9 @@ nothing. `ardia computer display`:
   up to 10 s for the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the
   route at it. If the only upgrade is removing `KDE_FULL_SESSION` and `XDG_MENU_PREFIX` from the service environment,
   a healthy sway session keeps running. The exclusions take effect on the next start.
+  **Downgrading the CLI** alone leaves sway running. Save work in the agent display before running
+  `ardia computer display on` or `ardia computer setup --route agent-display` with an older CLI.
+  It rewrites the updated unit and restarts sway even at the same size, disconnecting open windows.
 - `off` stops the driver's service when ardia identified it on that display (by its Wayland socket, or by the pid, binary
   and socket ardia recorded when it last verified the service, for when the env file is gone), through the verified
   driver, then runs `disable --now` and removes the unit and config. A stop that fails (`cua-driver stop` exits

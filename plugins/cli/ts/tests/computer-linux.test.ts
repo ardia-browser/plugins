@@ -275,6 +275,22 @@ test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or 
   assert.equal((await detectRoute()).why, "KDE Plasma on Wayland");
 }, SLOW_MS);
 
+for (const localFirst of [true, false]) {
+  test(`Plasma local and SSH calls keep the same daemon with an unlabeled local socket (local first: ${localFirst})`, async () => {
+    const b = box();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    process.env.FAKE_STOP_FAIL = "1";
+    for (const local of [localFirst, !localFirst, localFirst]) {
+      if (local) process.env.WAYLAND_DISPLAY = "wayland-0";
+      else delete process.env.WAYLAND_DISPLAY;
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+    }
+    assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+  }, SLOW_MS);
+}
+
 test("a Plasma foreground timeout points to the portal without replaying the input", async () => {
   const b = box();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
@@ -415,6 +431,7 @@ test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode"
     const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
     const prefix = name === "GNOME" ? "ubuntu" : "vendor";
     assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
+    assert.equal(daemonMatches(found, linuxBinary(), AGENT_ENV), name === "KDE");
     assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name === "KDE" ? "GNOME" : "KDE" }), false);
   }
 }, SLOW_MS);
