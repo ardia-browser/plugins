@@ -65,6 +65,12 @@ parity cases: each `ardia` call in `ts/tests/parity/cases` checked against its c
 Both need the built `ts/dist/ardia-ts`. No test needs Python. `ts/assets/plugin.schema.json` is ardia's published
 `docs/plugin.schema.json`; CI compares it with ardia main and fails when they differ, so copy it over.
 
+On x86-64 Linux, run `scripts/kwin-smoke.sh` after building the CLI to exercise KDE Plasma on Wayland.
+It needs KWin 6, KDialog, AT-SPI, D-Bus, gdbus, jq and a software OpenGL renderer. It uses a temporary home,
+private session and accessibility buses, and KWin's virtual output. Setup verifies a copy of the cached driver
+or downloads the pinned version. The test types into a KDialog text field and clicks OK through AT-SPI, then checks
+the value KDialog returned. It does this first with capture off and again with opt-in window screenshots.
+
 A test that feeds a child a fixed input passes it as `stdin: Buffer.from(...)` to `Bun.spawn` (or `input` to
 `spawnSync`), never `proc.stdin.write(...)` then `proc.stdin.end()`. Bun 1.3's FileSink keeps small writes in a
 userspace buffer, reports them as written, and `end()` can close the pipe before they reach it, so the child reads an

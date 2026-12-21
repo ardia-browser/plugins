@@ -251,6 +251,7 @@ export function daemonMatches(found: DaemonIdentity, binary: string, env: Record
   if (!ownedBy(found, binary) || found.env === undefined) return false;
   const theirs = found.env;
   if (waylandSocketOf(theirs) !== waylandSocketOf(env) || (theirs.WAYLAND_DISPLAY === undefined) !== (env.WAYLAND_DISPLAY === undefined)) return false;
+  if (env.WAYLAND_DISPLAY && theirs.XDG_CURRENT_DESKTOP !== env.XDG_CURRENT_DESKTOP) return false;
   return DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key]);
 }
 
