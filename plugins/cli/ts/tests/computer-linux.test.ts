@@ -265,12 +265,35 @@ test("stale Plasma metadata over SSH preserves the Sway route and running daemon
   const saved = readRoute();
   const pid = who().pid;
   process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
-  assert.equal(await run(b, ["setup"]), 1);
-  assert.equal(b.io.errorCode, "desktop_not_found");
-  assert.deepEqual(readRoute(), saved);
-  assert.ok(alive(pid));
-  assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+  for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
+    assert.equal(await run(b, command), 1);
+    assert.equal(b.io.errorCode, "desktop_not_found");
+    assert.deepEqual(readRoute(), saved);
+    assert.ok(alive(pid));
+    assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+  }
 }, SLOW_MS);
+
+for (const plasma of [true, false]) {
+  test(`first desktop setup keeps direct MCP available with an unidentified listener (Plasma: ${plasma})`, async () => {
+    const b = plasma ? await plasmaBox() : box();
+    if (plasma) {
+      process.env.WAYLAND_DISPLAY = "wayland-0";
+      process.env.XDG_CURRENT_DESKTOP = "KDE";
+    } else process.env.DISPLAY = ":0";
+    const server = net.createServer((connection) => connection.end());
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(tools.socket as string, resolve));
+    assert.equal(await run(b, plasma ? ["setup", "--route", "desktop"] : ["setup"]), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "desktop");
+    assert.match(b.err.join(""), /Saved route: desktop/);
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.[plasma ? "WAYLAND_DISPLAY" : "DISPLAY"], plasma ? "wayland-0" : ":0");
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+  }, SLOW_MS);
+}
 
 test("Sway socket metadata keeps local and SSH calls on one daemon", async () => {
   const b = box();
@@ -538,6 +561,9 @@ test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode"
     const prefix = name === "GNOME" ? "ubuntu" : "vendor";
     assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
     assert.ok(daemonMatches(found, linuxBinary(), AGENT_ENV));
+    const unknown = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "vendor" };
+    assert.ok(daemonMatches(found, linuxBinary(), unknown));
+    assert.ok(daemonMatches({ ...found, env: unknown }, linuxBinary(), found.env));
     assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }), name === "KDE");
     assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name === "KDE" ? "GNOME" : "KDE" }), false);
   }

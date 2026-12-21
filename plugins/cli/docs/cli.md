@@ -2867,7 +2867,7 @@ helper's files are checked again right before `install.sh` runs.
 Run `ardia computer setup` in Desktop Mode on SteamOS or in another Plasma session. Older versions that suggest
 installing sway can use `ardia computer setup --route desktop`. Use `--route agent-display` for a separate sway session.
 
-Automatic setup checks that the Plasma Wayland socket accepts connections before switching displays. If the socket is unavailable, setup leaves the saved route and driver service alone.
+Both automatic setup and `setup --route desktop` check that the Plasma Wayland socket accepts connections before switching displays. If the socket is unavailable, setup leaves the saved route and driver service alone.
 
 Run `ardia computer call list_windows '{}'` to find the target. For apps that expose accessible controls, pass the
 returned `pid` and `window_id` to `get_window_state` with `include_screenshot:false`. To click or type, use an
@@ -2914,8 +2914,11 @@ session), it reads `systemctl --user show-environment`, which holds the graphica
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
-Both `setup` and `display on` select a route. On first activation or when switching from the desktop, ardia saves the
-isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
+Both `setup` and `display on` select a route. On first setup, ardia saves the selected route once the display
+is ready. If the background service cannot be reconciled, setup reports an error but direct MCP clients can
+still control the selected display, including your personal desktop if selected.
+
+When switching from the desktop to the agent display, ardia saves the isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
 Sway and managed calls fail until the service can be replaced. Existing clients may still control the desktop.
 A failed switch back to the desktop keeps the isolated route.
 

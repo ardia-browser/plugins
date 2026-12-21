@@ -179,8 +179,9 @@ async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<
 }
 
 async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
-  const isolating = route.route === "agent-display" && readRoute()?.route !== "agent-display";
-  if (isolating) saveRoute(route);
+  const previous = readRoute();
+  const saveBeforeReconcile = previous === undefined || (route.route === "agent-display" && previous.route === "desktop");
+  if (saveBeforeReconcile) saveRoute(route);
   let kept: DaemonIdentity | undefined;
   try {
     if (binary === undefined) {
@@ -194,7 +195,8 @@ async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: 
       if (settled.outcome === "kept") kept = settled.found;
     }
   } catch (error) {
-    if (isolating) io.err("Saved route: agent-display. Existing clients and the previous service may still control your desktop. Check ardia computer display status.");
+    if (saveBeforeReconcile && route.route === "desktop") io.err("Saved route: desktop. New direct MCP clients can control your desktop even though the background service is unavailable.");
+    if (saveBeforeReconcile && route.route === "agent-display") io.err("Saved route: agent-display. Existing clients and the previous service may still control your desktop. Check ardia computer display status.");
     throw error;
   }
   saveRoute(route, daemonRecord(route, kept));
@@ -217,7 +219,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
           env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)), runtimeDir());
         } else {
           env = desktopEnv(session, route.kind);
-          if (route.chosen === "detected" && route.kind === "wayland" && isPlasma(env)) requirePlasmaSocket(env);
+          if (route.kind === "wayland" && isPlasma(env)) requirePlasmaSocket(env);
           if (route.kind === "gnome_helper") {
             io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
             await installGnomeHelper(env, (line) => io.out(line));

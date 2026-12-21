@@ -257,11 +257,11 @@ export function waylandCompositorHint(env: Record<string, string>): string | und
 }
 
 function waylandDriverMode(env: Record<string, string>): string | undefined {
-  const label = env.XDG_CURRENT_DESKTOP;
-  if (!label?.trim()) return waylandCompositorHint(env) ?? (env.KDE_FULL_SESSION === "true" ? "kde" : undefined);
+  const label = env.XDG_CURRENT_DESKTOP ?? "";
   const names = label.toLowerCase().split(":").map((name) => name.trim());
   const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
-  return modes.length === 0 ? waylandCompositorHint(env) ?? "other" : [...new Set(modes)].sort().join(":");
+  if (modes.length === 0) return waylandCompositorHint(env) ?? (env.KDE_FULL_SESSION === "true" ? "kde" : undefined);
+  return [...new Set(modes)].sort().join(":");
 }
 
 export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
