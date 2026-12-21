@@ -4,7 +4,7 @@ import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
 import { uid } from "../paths.ts";
-import { cachedCaller, setCallerOverride } from "../caller.ts";
+import { callerWithOverride, setCallerOverride } from "../caller.ts";
 import { call as callControl } from "../control.ts";
 import { shareable } from "../telemetry.ts";
 import { cliVersion } from "../version.ts";
@@ -497,7 +497,12 @@ export class SessionDaemon implements Daemon {
     }
   }
 
-  private payload(request: DaemonRequest, keepAlive = false, reqId?: number): { line: Buffer; timeout: Value } {
+  private payload(
+    request: DaemonRequest,
+    keepAlive = false,
+    reqId?: number,
+    callerSnapshot: JsonObject = callerWithOverride(request.caller),
+  ): { line: Buffer; timeout: Value } {
     const { entries, timeout: defaultTimeout } = optionsFrom(this.found);
     let timeout: Value = defaultTimeout;
     const givenTimeout = this.found.value("timeout");
@@ -532,7 +537,7 @@ export class SessionDaemon implements Daemon {
         ["env", agentEnv()],
         ["stdin", request.stdin === null ? null : stripLoneSurrogates(request.stdin)],
         ["telemetry", shareable()],
-        ["caller", cachedCaller()],
+        ["caller", callerSnapshot],
       ];
       if (keepAlive && reqId !== undefined) pairs.push(["keep_alive", true], ["req_id", BigInt(reqId)]);
       return { line: Buffer.from(`${dumps(object(pairs), "spaced")}\n`, "utf8"), timeout };
@@ -545,8 +550,7 @@ export class SessionDaemon implements Daemon {
     plainOptions["_session"] = this.session;
     const envObj: Record<string, unknown> = {};
     for (const [key, value] of agentEnv()) envObj[key] = value;
-    const callerRaw = cachedCaller();
-    const callerObj = callerRaw instanceof Map ? Object.fromEntries(callerRaw) : callerRaw;
+    const callerObj = callerSnapshot instanceof Map ? Object.fromEntries(callerSnapshot) : callerSnapshot;
     const body: Record<string, unknown> = {
       argv: request.argv,
       options: plainOptions,
@@ -770,6 +774,7 @@ export class SessionDaemon implements Daemon {
   }
 
   async run(request: DaemonRequest, signal?: AbortSignal, quickMs?: number): Promise<DaemonAnswer> {
+    const callerSnapshot = callerWithOverride(request.caller);
     try {
       if (signal?.aborted) return failed("cancelled", "interrupted", 130);
       const notice = await this.register(Date.now(), signal);
@@ -784,7 +789,7 @@ export class SessionDaemon implements Daemon {
       const isProbe = this.keepAlive === "unknown";
       const usePersistent = this.keepAlive !== "no";
       const reqId = usePersistent ? this.nextReqId++ : undefined;
-      const { line, timeout } = this.payload(request, usePersistent, reqId);
+      const { line, timeout } = this.payload(request, usePersistent, reqId, callerSnapshot);
       if (line.length - 1 > MAX_REQUEST_BYTES) return failed("The request is over 16 MB", "request_too_large");
       const deadline = answerDeadline(request.argv, timeout);
       const seconds = quickMs !== undefined ? quickMs / 1000 : typeof deadline === "number" ? deadline : FALLBACK_DEADLINE_S;
@@ -807,14 +812,14 @@ export class SessionDaemon implements Daemon {
             const { answer, reused } = await runOnce(reqId, line);
             if (reused && answer.code === "session_closing" && !signal?.aborted && !mutatingCommand(request.argv[0] ?? "")) {
               const retryId = this.nextReqId++;
-              const retryPayload = this.payload(request, true, retryId);
+              const retryPayload = this.payload(request, true, retryId, callerSnapshot);
               return (await runOnce(retryId, retryPayload.line)).answer;
             }
             return answer;
           } catch (error) {
             if (error instanceof ReusedBeforeWriteError && !signal?.aborted) {
               const retryId = this.nextReqId++;
-              const retryPayload = this.payload(request, true, retryId);
+              const retryPayload = this.payload(request, true, retryId, callerSnapshot);
               return (await runOnce(retryId, retryPayload.line)).answer;
             }
             if (error instanceof ReusedBeforeWriteError) throw gone(request.argv[0] ?? "");
@@ -949,7 +954,6 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
     version: cliVersion(),
     readOnly: parsed.readOnly,
     replIdleTimeoutMs,
-    onCaller: (next) => setCallerOverride(next),
     log: (line) => stderr(`${line}\n`),
   });
   let shutdownReason = "stdin-end";

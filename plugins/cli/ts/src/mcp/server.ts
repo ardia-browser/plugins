@@ -303,18 +303,26 @@ export class McpServer {
         }
       } else {
         const call = name === READ_TOOL ? readCall(args) : actCall(args);
-        if (call.agent !== undefined || call.title !== undefined) {
-          this.onCaller({ agent: call.agent, title: call.title });
+        const caller = call.agent !== undefined || call.title !== undefined ? { agent: call.agent, title: call.title } : undefined;
+        if (caller !== undefined) {
+          this.onCaller(caller);
         }
         const picks = mayPickTab(call.command, call.args, call.stdin);
         if (picks) this.forgetPick();
         try {
           const generation = this.pickGeneration;
           screenshot = SCREENSHOT_COMMANDS.has(call.command);
-          const request = { argv: [call.command, ...call.args], stdin: call.stdin, json: false, full: call.full, maxOutput: call.maxOutput };
+          const request: DaemonRequest = {
+            argv: [call.command, ...call.args],
+            stdin: call.stdin,
+            json: false,
+            full: call.full,
+            maxOutput: call.maxOutput,
+            ...(caller !== undefined ? { caller } : {}),
+          };
           answer = await this.daemon.run(request, signal);
           if (answer.exit !== 0 && answer.code === "no_session_tab" && call.command !== "open" && call.command !== "tab" && call.command !== "script" && call.command !== "batch") {
-            const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0 }, signal, CONTEXT_PROBE_MS);
+            const picked = await this.daemon.run({ argv: ["tab", "active"], stdin: null, json: true, full: false, maxOutput: 0, ...(caller !== undefined ? { caller } : {}) }, signal, CONTEXT_PROBE_MS);
             if (picked.exit === 0) {
               const tabId = parseActiveTab(picked)?.id || null;
               if (this.pickGeneration === generation) this.autoPicked = tabId;
@@ -352,8 +360,9 @@ export class McpServer {
 
   private async runRepl(args: Record<string, unknown>, signal: AbortSignal): Promise<DaemonAnswer> {
     const call = replCall(args);
-    if (call.agent !== undefined || call.title !== undefined) {
-      this.onCaller({ agent: call.agent, title: call.title });
+    const caller = call.agent !== undefined || call.title !== undefined ? { agent: call.agent, title: call.title } : undefined;
+    if (caller !== undefined) {
+      this.onCaller(caller);
     }
     const now = this.now();
     const idleExpired = this.lastReplAt !== null && this.replIdleTimeoutMs > 0 && now - this.lastReplAt >= this.replIdleTimeoutMs;
@@ -364,7 +373,17 @@ export class McpServer {
     if (effective.container !== undefined) preambleLines.push(`state.container = ${JSON.stringify(effective.container)};`);
     const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
     const send = (repl: boolean) =>
-      this.daemon.run({ argv: replArgv(effective, repl), stdin: source, json: false, full: effective.full, maxOutput: effective.full ? 0 : null }, signal);
+      this.daemon.run(
+        {
+          argv: replArgv(effective, repl),
+          stdin: source,
+          json: false,
+          full: effective.full,
+          maxOutput: effective.full ? 0 : null,
+          ...(caller !== undefined ? { caller } : {}),
+        },
+        signal,
+      );
     let answer: DaemonAnswer;
     if (!this.replSupported) {
       answer = await send(false);

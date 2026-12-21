@@ -3,12 +3,18 @@ import { BOUNDARY_CLOSE, BOUNDARY_OPEN, safeHead, skeleton, stripLoneSurrogates,
 import { INVALID_PARAMS, RpcError } from "./protocol.ts";
 import { canonical } from "../browse/engine/command.ts";
 
+export type CallerAttribution = {
+  agent?: string | undefined;
+  title?: string | undefined;
+};
+
 export type DaemonRequest = {
   argv: string[];
   stdin: string | null;
   json: boolean;
   full: boolean;
   maxOutput: number | null;
+  caller?: CallerAttribution | undefined;
 };
 
 export type Size = { width: number; height: number };
@@ -347,7 +353,6 @@ const READ_ONLY_COMMANDS = new Set([
   "here",
   "snapshot",
   "read",
-  "read-urls",
   "form",
   "query",
   "check-layout",
@@ -369,10 +374,12 @@ const READ_ONLY_COMMANDS = new Set([
 const READ_ONLY_NETWORK_SUBCOMMANDS = new Set(["requests", "request"]);
 
 const READ_ONLY_FORBIDDEN_FLAGS = new Set(["--clear", "--abort", "--reload", "--out", "--screenshot-dir"]);
+const READ_ONLY_READ_FORBIDDEN_FLAGS = new Set(["--tabs", "--js", "--links", "--stdin", "--fetch", "--http"]);
 
 const READ_ONLY_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   screenshot: new Set(["--screenshot-format", "--screenshot-quality", "--threshold", "--scale", "--region", "--selector", "-s", "--tab"]),
   a11y: new Set(["--selector", "-s", "--tags", "--tab"]),
+  read: new Set(["--selector", "-s", "--max-chars", "--match", "--fields", "--where", "--block", "--limit", "--llms", "--filter", "--timeout", "--links", "--tab"]),
 };
 
 function positionalArgs(args: readonly string[], valueFlags: ReadonlySet<string>): string[] {
@@ -415,6 +422,20 @@ export function readCall(args: Record<string, unknown>): ActCall {
   }
   if (cmd === "a11y" && positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["a11y"]!).length > 0) {
     throw new RpcError(INVALID_PARAMS, "a11y URL navigation is not permitted in --read-only mode");
+  }
+  if (cmd === "read" || cmd === "text") {
+    if (call.stdin !== null) {
+      throw new RpcError(INVALID_PARAMS, `${cmd} with stdin URLs is not permitted in --read-only mode`);
+    }
+    if (positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["read"]!).length > 0) {
+      throw new RpcError(INVALID_PARAMS, `${cmd} URL arguments are not permitted in --read-only mode`);
+    }
+    for (const arg of call.args) {
+      const flag = arg.includes("=") ? (arg.split("=", 1)[0] as string) : arg;
+      if (READ_ONLY_READ_FORBIDDEN_FLAGS.has(flag)) {
+        throw new RpcError(INVALID_PARAMS, `${cmd} ${flag} is not permitted in --read-only mode`);
+      }
+    }
   }
   for (const arg of call.args) {
     const flag = arg.includes("=") ? (arg.split("=", 1)[0] as string) : arg;

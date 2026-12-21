@@ -283,10 +283,12 @@ export function clearCallerOverride(): void {
   cached = undefined;
 }
 
-export function currentCaller(): Caller {
+export function currentCaller(override?: { agent?: string | undefined; title?: string | undefined }): Caller {
   const base = fromChain(ancestry(process.ppid));
-  const rawAgent = overrideAgent ?? (typeof process.env["ARDIA_AGENT"] === "string" ? cleanName(process.env["ARDIA_AGENT"]) : undefined);
-  const rawTitle = overrideTitle ?? (typeof process.env["ARDIA_TASK_TITLE"] === "string" ? cleanTitle(process.env["ARDIA_TASK_TITLE"]) : undefined);
+  const reqAgent = override?.agent !== undefined ? cleanName(override.agent) : undefined;
+  const reqTitle = override?.title !== undefined ? cleanTitle(override.title) : undefined;
+  const rawAgent = reqAgent ?? overrideAgent ?? (typeof process.env["ARDIA_AGENT"] === "string" ? cleanName(process.env["ARDIA_AGENT"]) : undefined);
+  const rawTitle = reqTitle ?? overrideTitle ?? (typeof process.env["ARDIA_TASK_TITLE"] === "string" ? cleanTitle(process.env["ARDIA_TASK_TITLE"]) : undefined);
   const resolvedName = rawAgent !== undefined ? (canonicalAgent(rawAgent) ?? base.name) : base.name;
   return {
     name: resolvedName,
@@ -309,4 +311,11 @@ let cached: JsonObject | undefined;
 export function cachedCaller(): JsonObject {
   cached ??= callerWire(currentCaller());
   return cached;
+}
+
+export function callerWithOverride(override?: { agent?: string | undefined; title?: string | undefined }): JsonObject {
+  if (override === undefined || (override.agent === undefined && override.title === undefined)) {
+    return cachedCaller();
+  }
+  return callerWire(currentCaller(override));
 }

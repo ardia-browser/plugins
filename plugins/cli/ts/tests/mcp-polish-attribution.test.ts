@@ -4,7 +4,7 @@ import { canonicalAgent, clearCallerOverride, currentCaller, callerWire, setCall
 import { parseCaller, sameCaller, wire } from "../src/browse/daemon/announce.ts";
 import { lifecycleLog, mcpArgv, parentAlive, startOrphanWatchdog } from "../src/mcp/index.ts";
 import { McpServer } from "../src/mcp/server.ts";
-import { type Daemon, type DaemonAnswer, type DaemonRequest, type ProfileSummary, READ_ONLY_TOOLS, TOOLS } from "../src/mcp/tools.ts";
+import { type Daemon, type DaemonAnswer, type DaemonRequest, type ProfileSummary, READ_ONLY_TOOLS, readCall, TOOLS } from "../src/mcp/tools.ts";
 import { TARGETS } from "../src/skills.ts";
 
 class StubDaemon implements Daemon {
@@ -206,6 +206,54 @@ describe("caller attribution and broader skills targets", () => {
     expect(a).toEqual({ name: "Codex", app: null, agent: "codex", title: "Checkout QA" });
     expect(sameCaller(a, b)).toBe(false);
     expect(wire(a!)).toEqual({ name: "Codex", agent: "codex", title: "Checkout QA" });
+  });
+
+  test("readCall rejects browser-backed URL reads while allowing current-page read", () => {
+    expect(() => readCall({ command: "read", args: ["https://example.com", "--tabs"] })).toThrow();
+    expect(() => readCall({ command: "read", args: ["--tabs"] })).toThrow();
+    expect(() => readCall({ command: "read", args: ["--js"] })).toThrow();
+    expect(() => readCall({ command: "read", args: ["--links", "a"] })).toThrow();
+    expect(() => readCall({ command: "read", args: ["--stdin"] })).toThrow();
+    expect(() => readCall({ command: "read", args: [], stdin: "https://example.com" })).toThrow();
+    expect(() => readCall({ command: "text", args: ["https://example.com"] })).toThrow();
+    expect(() => readCall({ command: "read-urls", args: ["https://example.com"] })).toThrow();
+    expect(readCall({ command: "read", args: ["-s", "main", "--max-chars", "2000"] }).command).toBe("read");
+    expect(readCall({ command: "text", args: ["--selector", "article"] }).command).toBe("text");
+  });
+
+  test("concurrent MCP calls preserve per-request caller attribution without clobbering globals", async () => {
+    const seen: Array<{ argv: string[]; caller: unknown }> = [];
+    const server = new McpServer({
+      daemon: {
+        async run(req) {
+          seen.push({ argv: req.argv, caller: req.caller });
+          return { exit: 0, out: "ok", err: "", code: null, activeTab: null };
+        },
+      },
+      version: "0.3.0",
+    });
+    const [r1, r2] = await Promise.all([
+      server.handle({
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: { name: "browser_act", arguments: { command: "here", agent: "codex", title: "Task A" } },
+      }),
+      server.handle({
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: { name: "browser_repl", arguments: { code: "1+1", agent: "claude-code", title: "Task B" } },
+      }),
+    ]);
+    expect(r1 && "result" in r1).toBe(true);
+    expect(r2 && "result" in r2).toBe(true);
+    expect(seen).toContainEqual({ argv: ["here"], caller: { agent: "codex", title: "Task A" } });
+    expect(seen.find((entry) => entry.caller && (entry.caller as { title?: string }).title === "Task B")?.caller).toEqual({
+      agent: "claude-code",
+      title: "Task B",
+    });
+    expect(currentCaller().title).toBeUndefined();
   });
 
   test("skills TARGETS includes t3-code, hermes, openclaw, herdr, and orca", () => {
