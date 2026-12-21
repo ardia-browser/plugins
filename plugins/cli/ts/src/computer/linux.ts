@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
-import { daemonTools, defaultSocket, desktops, isPlasma, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
+import { daemonListening, daemonTools, defaultSocket, desktops, isPlasma, namedWlroots, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
 import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { systemdQuote } from "../hooks/agent.ts";
@@ -18,7 +18,6 @@ export type Env = Record<string, string>;
 export const UNIT = "ardia-agent-display.service";
 export const ENV_FILE = "ardia-agent-display.env";
 export const DEFAULT_SIZE = "1920x1080";
-const WLROOTS = ["sway", "labwc", "hyprland", "river", "wayfire", "niri"];
 const GNOME_HELPER_VERSIONS = [45, 49];
 const SESSION_KEYS = [
   "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
@@ -199,7 +198,7 @@ export function sessionType(env: Env): "wayland" | "x11" | undefined {
 }
 
 export function wlrootsName(env: Env): string | undefined {
-  const named = desktops(env).find((name) => WLROOTS.includes(name));
+  const named = namedWlroots(env);
   if (named !== undefined) return named;
   return isPlasma(env) ? undefined : waylandCompositorHint(env);
 }
@@ -580,9 +579,9 @@ export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefine
   return out;
 }
 
-export function requirePlasmaSocket(env: Env): void {
+export async function requirePlasmaSocket(env: Env): Promise<void> {
   const socket = waylandSocketOf(env);
-  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || daemonTools.probe(socket, WAYLAND_PROBE_MS).state !== "present") {
+  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || !(await daemonListening(socket, WAYLAND_PROBE_MS))) {
     throw new Refused("couldn't connect to the Plasma Wayland socket. Check that Desktop Mode is running and run ardia computer setup again, or use --route agent-display for sway", "desktop_not_found");
   }
 }

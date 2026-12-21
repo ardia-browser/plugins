@@ -261,6 +261,38 @@ async function plasmaBox() {
   return b;
 }
 
+test("Plasma probes a long socket alias by its supplied pathname", async () => {
+  const b = await plasmaBox();
+  const dir = fs.mkdtempSync("/tmp/p");
+  try {
+    const alias = path.join(dir, "a".repeat(107 - dir.length - 1));
+    fs.symlinkSync(path.join(b.runtime, "wayland-0"), alias);
+    process.env.XDG_CURRENT_DESKTOP = "KDE";
+    process.env.WAYLAND_DISPLAY = alias;
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, SLOW_MS);
+
+test("Plasma connects through a searchable directory without read permission", async () => {
+  const b = box();
+  const dir = path.join(b.root, "display");
+  fs.mkdirSync(dir);
+  const socket = path.join(dir, "wayland-0");
+  const server = net.createServer((connection) => connection.end());
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = socket;
+  fs.chmodSync(dir, 0o100);
+  try {
+    assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+}, SLOW_MS);
+
 test("Plasma accepts a symlink to a live owned socket and rejects a dangling link", async () => {
   const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
@@ -975,7 +1007,14 @@ test("a service is reused only with our uid, our verified binary and the route's
     assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), name);
   }
   assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }));
-  for (const name of ["sway:KDE", "GNOME:KDE"]) {
+  for (const label of ["sway:KDE", "KDE:sway"]) {
+    const mixed = { ...sway, XDG_CURRENT_DESKTOP: label };
+    assert.ok(daemonMatches(found({ env: mixed }), linuxBinary(), sway));
+    assert.equal(daemonMatches(found({ env: mixed }), linuxBinary(), { ...mixed, SWAYSOCK: "/other" }), false);
+  }
+  const gnome = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "GNOME" };
+  assert.ok(daemonMatches(found({ env: gnome }), linuxBinary(), { ...gnome, XDG_CURRENT_DESKTOP: "GNOME-Classic:GNOME" }));
+  for (const name of ["GNOME:KDE", "KDE:GNOME"]) {
     const mixed = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name };
     assert.ok(daemonMatches(plasma, linuxBinary(), mixed));
     assert.ok(daemonMatches(found({ env: mixed }), linuxBinary(), plasma.env));

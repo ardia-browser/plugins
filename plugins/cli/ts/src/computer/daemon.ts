@@ -48,7 +48,7 @@ export function explicitSocket(argv: readonly string[]): boolean {
   return argv.some((word) => word === "--socket" || word.startsWith("--socket="));
 }
 
-export function daemonListening(socket: string = defaultSocket()): Promise<boolean> {
+export function daemonListening(socket: string = defaultSocket(), waitMs = CONNECT_TIMEOUT_MS): Promise<boolean> {
   return new Promise((resolve) => {
     const connection = createConnection({ path: socket });
     const done = (up: boolean) => {
@@ -58,7 +58,7 @@ export function daemonListening(socket: string = defaultSocket()): Promise<boole
       connection.destroy();
       resolve(up);
     };
-    const timer = setTimeout(() => done(false), CONNECT_TIMEOUT_MS);
+    const timer = setTimeout(() => done(false), waitMs);
     connection.once("connect", () => done(true));
     connection.once("error", () => done(false));
   });
@@ -256,7 +256,12 @@ export function isPlasma(env: Record<string, string>): boolean {
   return names.includes("kde") || (names.length === 0 && env.KDE_FULL_SESSION === "true");
 }
 
-const DESKTOP_MODES = new Set(["gnome", "cosmic", "x-cinnamon", "cinnamon", "sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
+const WLROOTS = new Set(["sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
+const DESKTOP_MODES = new Set(["gnome", "cosmic", "x-cinnamon", "cinnamon"]);
+
+export function namedWlroots(env: Record<string, string>): string | undefined {
+  return desktops(env).find((name) => WLROOTS.has(name));
+}
 
 export function waylandCompositorHint(env: Record<string, string>): string | undefined {
   if (env.SWAYSOCK) return "sway";
@@ -266,9 +271,10 @@ export function waylandCompositorHint(env: Record<string, string>): string | und
 }
 
 function waylandDriverMode(env: Record<string, string>): string | undefined {
+  const compositor = namedWlroots(env);
+  if (compositor !== undefined) return compositor;
   if (isPlasma(env)) return "kde";
-  const names = desktops(env);
-  const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
+  const modes = desktops(env).map((name) => name.startsWith("gnome-") ? "gnome" : name).filter((name) => DESKTOP_MODES.has(name));
   if (modes.length === 0) return waylandCompositorHint(env);
   return [...new Set(modes)].sort().join(":");
 }

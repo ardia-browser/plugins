@@ -2892,9 +2892,12 @@ menu commands. It can also report `ambiguous AT-SPI application selection` in ap
 AccessKit and Chromium both register trees for one process. Use `ardia browse` for web content.
 
 On KWin 6.7 and earlier, KWin checks the driver path in the desktop entry. After a driver update, check
-`ardia computer kwin-capture status`. If it names another executable and you still want capture, run
-`ardia computer kwin-capture on` again. If the setting is already `override-portal-deny`, use
-`ardia computer kwin-capture on --override-portal-deny` to retain that override when renewing the entry.
+`ardia computer kwin-capture status`. If it names another executable and you still want capture, renew the entry
+using the command for your current setting.
+
+- For `override-portal-deny`, use `ardia computer kwin-capture on --override-portal-deny` to retain the override.
+- For `on`, use `ardia computer kwin-capture on`.
+
 Over SSH, Ardia recovers Plasma's `XDG_MENU_PREFIX` from the graphical
 session so the desktop entry goes into the right menu cache.
 
