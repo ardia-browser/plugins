@@ -2873,7 +2873,7 @@ Run `ardia computer call list_windows '{}'` to find the target. For apps that ex
 returned `pid` and `window_id` to `get_window_state` with `include_screenshot:false`. To click or type, use an
 `element_token` from that read and the same named `session` on both calls. These AT-SPI actions work without capture.
 
-Window and desktop capture are opt-in. Run `ardia computer kwin-capture status` to inspect the setting. If you want
+Window and desktop capture are opt-in. Run `ardia computer kwin-capture status` to inspect the setting. If it reports `off` and you want
 capture, run `ardia computer kwin-capture on`, then list windows again because their IDs can change. This also enables
 the [optional KWin helper](https://github.com/trycua/cua/tree/cua-driver-rs-v0.73.1/libs/cua-driver/kwin-target-helper)
 at login if installed. Run `ardia computer kwin-capture off` to turn capture off and unload the helper.
@@ -2893,7 +2893,9 @@ AccessKit and Chromium both register trees for one process. Use `ardia browse` f
 
 On KWin 6.7 and earlier, KWin checks the driver path in the desktop entry. After a driver update, check
 `ardia computer kwin-capture status`. If it names another executable and you still want capture, run
-`ardia computer kwin-capture on` again. Over SSH, Ardia recovers Plasma's `XDG_MENU_PREFIX` from the graphical
+`ardia computer kwin-capture on` again. If the setting is already `override-portal-deny`, use
+`ardia computer kwin-capture on --override-portal-deny` to retain that override when renewing the entry.
+Over SSH, Ardia recovers Plasma's `XDG_MENU_PREFIX` from the graphical
 session so the desktop entry goes into the right menu cache.
 
 Raw pointer and keyboard input to a particular window requires foreground delivery and the helper's protocol 2
@@ -2912,7 +2914,7 @@ session), it reads `systemctl --user show-environment`, which holds the graphica
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
-Both `setup` and `display on` select a route. When switching from the desktop to the agent display, ardia saves the
+Both `setup` and `display on` select a route. On first activation or when switching from the desktop, ardia saves the
 isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
 Sway and managed calls fail until the service can be replaced. Existing clients may still control the desktop.
 A failed switch back to the desktop keeps the isolated route.
@@ -2962,11 +2964,9 @@ nothing. `ardia computer display`:
   `daemon-reload` and `enable`, starts the service (or restarts it, when either file changed or differs from what sway
   last started with, recorded as a hash in the route file after each start, so a restart that failed is retried), waits
   up to 10 s for the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the
-  route at it. If the only upgrade is removing `KDE_FULL_SESSION` and `XDG_MENU_PREFIX` from the service environment,
-  a healthy sway session keeps running. The exclusions take effect on the next start.
-  **Downgrading the CLI** alone leaves sway running. Save work in the agent display before running
-  `ardia computer display on` or `ardia computer setup --route agent-display` with an older CLI.
-  It rewrites the updated unit and restarts sway even at the same size, disconnecting open windows.
+  route at it. A systemd drop-in (`ardia-agent-display.service.d/ardia-plasma.conf`) removes
+  `KDE_FULL_SESSION` and `XDG_MENU_PREFIX` at the next start. The main unit and its hash stay compatible with
+  older CLIs, so switching CLI versions at the same size keeps a healthy Sway session running.
 - `off` stops the driver's service when ardia identified it on that display (by its Wayland socket, or by the pid, binary
   and socket ardia recorded when it last verified the service, for when the env file is gone), through the verified
   driver, then runs `disable --now` and removes the unit and config. A stop that fails (`cua-driver stop` exits

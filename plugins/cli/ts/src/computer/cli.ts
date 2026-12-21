@@ -164,19 +164,22 @@ function agentDisplayLines(): string[] {
 async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<void> {
   const status = await runTool([binary, "kwin-capture", "status"], 5, env).catch(() => undefined);
   const report = status?.code === 0 ? status.stdout.trimEnd() : "";
-  if (report) io.out(report.replaceAll("`cua-driver kwin-capture ", "`ardia computer kwin-capture "));
-  else io.out("Couldn't check KWin capture. Run ardia computer kwin-capture status to check again.");
-  io.out('For AT-SPI controls without capture, use get_window_state with "include_screenshot":false.');
-  if (!/^kwin window capture: (?:on|override-portal-deny)\s*$/m.test(report)) {
-    io.out("To enable window and desktop capture and load the helper if installed, run ardia computer kwin-capture on.");
+  const setting = /^kwin window capture: (on|off|override-portal-deny)\s*$/m.exec(report)?.[1];
+  if (report) {
+    const guidance = setting === "override-portal-deny" ? report.replaceAll("`cua-driver kwin-capture on`", "`cua-driver kwin-capture on --override-portal-deny`") : report;
+    io.out(guidance.replaceAll("`cua-driver kwin-capture ", "`ardia computer kwin-capture "));
   }
-  if (!report.startsWith("kwin window capture: off")) {
+  if (!setting) io.out("Couldn't check KWin capture. Run ardia computer kwin-capture status to check again.");
+  io.out('For AT-SPI controls without capture, use get_window_state with "include_screenshot":false.');
+  if (setting === "off") {
+    io.out("To enable window and desktop capture and load the helper if installed, run ardia computer kwin-capture on.");
+  } else if (setting) {
     io.out("Run ardia computer kwin-capture off to disable capture and unload the helper.");
   }
 }
 
 async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
-  const isolating = route.route === "agent-display" && readRoute()?.route === "desktop";
+  const isolating = route.route === "agent-display" && readRoute()?.route !== "agent-display";
   if (isolating) saveRoute(route);
   let kept: DaemonIdentity | undefined;
   try {

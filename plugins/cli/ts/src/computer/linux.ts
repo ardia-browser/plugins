@@ -315,13 +315,9 @@ export function recordedDaemon(): DaemonRecord | undefined {
   return { pid: found.pid, exe: found.exe, socket: found.socket, wayland: typeof found.wayland === "string" ? found.wayland : null };
 }
 
-function displayDigest(config: string | Buffer, unit: string | Buffer): string {
-  return createHash("sha256").update(config).update("\0").update(unit).digest("hex");
-}
-
 function displayHash(): string | undefined {
   try {
-    return displayDigest(readFileSync(swayConfigPath()), readFileSync(unitPath()));
+    return createHash("sha256").update(readFileSync(swayConfigPath())).update("\0").update(readFileSync(unitPath())).digest("hex");
   } catch {
     return undefined;
   }
@@ -341,6 +337,10 @@ function forgetDisplay(): void {
 
 export function unitPath(): string {
   return join(xdgDir("XDG_CONFIG_HOME", ".config"), "systemd", "user", UNIT);
+}
+
+function plasmaDropIn(): string {
+  return join(unitPath() + ".d", "ardia-plasma.conf");
 }
 
 export function swayConfigPath(): string {
@@ -445,7 +445,7 @@ Description=Ardia agent display: a headless sway session for ardia computer
 
 [Service]
 Type=simple
-UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY KDE_FULL_SESSION XDG_MENU_PREFIX
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY
 Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
 ExecStartPre=-/bin/rm -f %t/${ENV_FILE}
 ExecStart=${systemdQuote(sway, false)} -c ${systemdQuote(config)}
@@ -683,9 +683,9 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
     throw new Refused(`${sway} or ${swayConfigPath()} has control characters, which a systemd unit can't hold`, "agent_display_failed");
   }
   await needUserSystemd(env);
-  const config = swayConfig(size);
-  const configChanged = writeAtomically(swayConfigPath(), config);
+  const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
   const unitChanged = writeAtomically(unitPath(), unit);
+  writeAtomically(plasmaDropIn(), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
   await systemctlOk(["daemon-reload"], env);
   const loaded = displayHash();
   await systemctlOk(["enable", UNIT], env);
@@ -694,9 +694,7 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   if (current?.state === "busy") throw busy(current.why);
   const snapshot = current?.state === "ready" ? current.agent : undefined;
   const startedWith = readState().display;
-  const previousUnit = unit.replace("GNOME_SETUP_DISPLAY KDE_FULL_SESSION XDG_MENU_PREFIX\n", "GNOME_SETUP_DISPLAY\n");
-  const environmentUpgrade = previousUnit !== unit && startedWith === displayDigest(config, previousUnit) && loaded === displayDigest(config, unit);
-  if (configChanged || snapshot === undefined || (!environmentUpgrade && (unitChanged || startedWith !== loaded))) {
+  if (configChanged || unitChanged || snapshot === undefined || startedWith !== loaded) {
     await systemctlOk([state?.active === "active" ? "restart" : "start", UNIT], env);
     const agent = await waitForAgentEnv(env);
     recordStartedDisplay(loaded);
@@ -729,6 +727,7 @@ export async function displayOff(env: Env = driverEnv()): Promise<boolean> {
     await needUserSystemd(env);
     await systemctlOk(["disable", "--now", UNIT], env);
   }
+  rmSync(plasmaDropIn(), { force: true });
   rmSync(unitPath(), { force: true });
   rmSync(dirname(swayConfigPath()), { recursive: true, force: true });
   forgetDisplay();

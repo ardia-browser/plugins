@@ -118,7 +118,7 @@ Description=Ardia agent display: a headless sway session for ardia computer
 
 [Service]
 Type=simple
-UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY KDE_FULL_SESSION XDG_MENU_PREFIX
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY SWAYSOCK GNOME_SETUP_DISPLAY
 Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
 ExecStartPre=-/bin/rm -f %t/ardia-agent-display.env
 ExecStart="/usr/bin/sway" -c "/home/u/.local/share/ardia/cli/cua-driver/agent-display/sway.conf"
@@ -396,6 +396,21 @@ test("Plasma capture override is already enabled", async () => {
 }, SLOW_MS);
 
 for (const command of [["display", "on"], ["setup", "--route", "agent-display"]]) {
+  test(`first ${command.join(" ")} allows direct MCP despite a blocked listener`, async () => {
+    const b = await plasmaBox();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0);
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+    fs.rmSync(path.join(b.cli, "cua-driver", "linux-route.json"));
+    assert.equal(readRoute(), undefined);
+    process.env.FAKE_STOP_FAIL = "1";
+    assert.equal(await run(b, command), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "agent-display");
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  }, SLOW_MS);
+
   test(`failed ${command.join(" ")} isolates new clients once Sway is ready`, async () => {
     const b = await plasmaBox();
     process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
@@ -433,6 +448,16 @@ test("KDE setup reports a stale capture registration without renewing it or send
   assert.deepEqual(b.log("driver").filter((line) => line.startsWith("kwin-capture")), ["kwin-capture status | WAYLAND_DISPLAY=wayland-0 DISPLAY= ENABLE=1"]);
 }, SLOW_MS);
 
+test("stale KWin entry guidance preserves an existing capture override", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "kwin window capture: override-portal-deny\ndesktop entry: /old names another executable; run `cua-driver kwin-capture on` again";
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.match(b.out.join(""), /ardia computer kwin-capture on --override-portal-deny` again/);
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on`/);
+}, SLOW_MS);
+
 test("KDE capture diagnostics are optional and scoped to the Plasma desktop", async () => {
   const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
@@ -440,6 +465,7 @@ test("KDE capture diagnostics are optional and scoped to the Plasma desktop", as
   process.env.FAKE_KWIN_STATUS = "fail";
   assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
   assert.match(b.out.join(""), /ardia computer kwin-capture status/);
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on/);
   assert.equal(readRoute()?.chosen, "override");
   assert.equal(await run(b, ["setup", "--route", "agent-display"]), 0, b.err.join(""));
   assert.equal(readRoute()?.route, "agent-display");
@@ -479,18 +505,26 @@ test("upgrading the Plasma environment exclusions keeps a live Sway session", as
   const unit = path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service");
   const config = fs.readFileSync(path.join(b.cli, "cua-driver", "agent-display", "sway.conf"), "utf8");
   const route = path.join(b.cli, "cua-driver", "linux-route.json");
-  const current = fs.readFileSync(unit, "utf8");
-  const previous = current.replace(" KDE_FULL_SESSION XDG_MENU_PREFIX", "");
-  assert.notEqual(current, previous);
+  const previous = fs.readFileSync(unit, "utf8").replace(" KDE_FULL_SESSION XDG_MENU_PREFIX", "");
+  const dropIn = unit + ".d/ardia-plasma.conf";
+  fs.rmSync(dropIn, { force: true });
   fs.writeFileSync(unit, previous);
-  fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: sha(config + "\0" + previous) }));
+  const digest = sha(config + "\0" + previous);
+  fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: digest }));
   for (const args of [["setup", "--route", "agent-display"], ["display", "on"]]) {
     assert.equal(await run(b, args), 0, b.err.join(""));
-    assert.equal(fs.readFileSync(unit, "utf8"), current);
+    assert.equal(fs.readFileSync(unit, "utf8"), previous);
+    assert.equal(JSON.parse(fs.readFileSync(route, "utf8")).display, digest);
+    assert.equal(fs.readFileSync(dropIn, "utf8"), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
     assert.ok(!b.log("systemctl").some((line) => line.includes("start")), b.log("systemctl").join(" / "));
   }
   assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 0);
   assert.ok(b.log("systemctl").includes("--user restart ardia-agent-display.service"));
+  const custom = unit + ".d/custom.conf";
+  fs.writeFileSync(custom, "[Service]\n");
+  assert.equal(await run(b, ["display", "off"]), 0);
+  assert.ok(!fs.existsSync(dropIn));
+  assert.equal(fs.readFileSync(custom, "utf8"), "[Service]\n");
 }, SLOW_MS);
 
 test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode", () => {
@@ -499,6 +533,8 @@ test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode"
   fs.writeFileSync(linuxBinary(), "");
   for (const name of ["GNOME", "sway", "Hyprland", "COSMIC", "niri", "KDE"]) {
     const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
+    const mixed = { ...found, env: { ...found.env, XDG_CURRENT_DESKTOP: name + ":KDE" } };
+    assert.ok(daemonMatches(mixed, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE:" + name + ":KDE" }));
     const prefix = name === "GNOME" ? "ubuntu" : "vendor";
     assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
     assert.ok(daemonMatches(found, linuxBinary(), AGENT_ENV));
