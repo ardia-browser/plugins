@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
-import { daemonTools, defaultSocket, Stopped } from "./daemon.ts";
+import { daemonTools, defaultSocket, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
 import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { systemdQuote } from "../hooks/agent.ts";
@@ -205,10 +205,7 @@ export function sessionType(env: Env): "wayland" | "x11" | undefined {
 export function wlrootsName(env: Env): string | undefined {
   const named = desktops(env).find((name) => WLROOTS.includes(name));
   if (named !== undefined) return named;
-  if (env.SWAYSOCK) return "sway";
-  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
-  if (env.NIRI_SOCKET) return "niri";
-  return undefined;
+  return waylandCompositorHint(env);
 }
 
 export function isGnome(env: Env): boolean {
@@ -590,6 +587,13 @@ export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefine
   if (runtime !== undefined) out.XDG_RUNTIME_DIR = runtime;
   out.CUA_DRIVER_RS_ENABLE_WAYLAND = "1";
   return out;
+}
+
+export function requirePlasmaSocket(env: Env): void {
+  const socket = waylandSocketOf(env);
+  if (!socket || !isAbsolute(socket) || !ownSocket(socket) || daemonTools.probe(socket, WAYLAND_PROBE_MS).state !== "present") {
+    throw new Refused("couldn't connect to the Plasma Wayland socket. Check that Desktop Mode is running and run ardia computer setup again, or use --route agent-display for sway", "desktop_not_found");
+  }
 }
 
 export function desktopEnv(session: Env, kind: RouteKind): Env {

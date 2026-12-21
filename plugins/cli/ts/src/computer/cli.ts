@@ -23,7 +23,7 @@ import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
   agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, isPlasma, lingerOff, onPath, readAgentEnv,
-  agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
+  agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, requirePlasmaSocket, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
 import { forward, runAttached, supervise, type Supervised } from "./supervise.ts";
@@ -191,6 +191,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
           env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)), runtimeDir());
         } else {
           env = desktopEnv(session, route.kind);
+          if (route.chosen === "detected" && route.kind === "wayland" && isPlasma(env)) requirePlasmaSocket(env);
           if (route.kind === "gnome_helper") {
             io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
             await installGnomeHelper(env, (line) => io.out(line));

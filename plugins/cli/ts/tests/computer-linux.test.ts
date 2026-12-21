@@ -250,8 +250,43 @@ test("a binary that lost its execute bit is refused with a fix line, and setup r
   assert.equal(await run(b, ["list-tools"]), 0);
 }, SLOW_MS);
 
-test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or a capture grant", async () => {
+async function plasmaBox() {
   const b = box();
+  const server = net.createServer((connection) => connection.end());
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(path.join(b.runtime, "wayland-0"), resolve));
+  return b;
+}
+
+test("stale Plasma metadata over SSH preserves the Sway route and running daemon", async () => {
+  const b = box();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const saved = readRoute();
+  const pid = who().pid;
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "desktop_not_found");
+  assert.deepEqual(readRoute(), saved);
+  assert.ok(alive(pid));
+  assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+}, SLOW_MS);
+
+test("Sway socket metadata keeps local and SSH calls on one daemon", async () => {
+  const b = box();
+  const socket = path.join(b.runtime, "sway-ipc.sock");
+  process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=sway\nSWAYSOCK=${socket}\n`;
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  process.env.FAKE_STOP_FAIL = "1";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.SWAYSOCK = socket;
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+  assert.equal(serves(b), 1);
+}, SLOW_MS);
+
+test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or a capture grant", async () => {
+  const b = await plasmaBox();
   linuxTools.sway = path.join(b.root, "no-sway");
   process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=vendor:KDE\nXDG_MENU_PREFIX=plasma-\n";
   assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
@@ -277,7 +312,7 @@ test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or 
 
 for (const localFirst of [true, false]) {
   test(`Plasma local and SSH calls keep the same daemon with an unlabeled local socket (local first: ${localFirst})`, async () => {
-    const b = box();
+    const b = await plasmaBox();
     process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
     assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
     process.env.FAKE_STOP_FAIL = "1";
@@ -292,7 +327,7 @@ for (const localFirst of [true, false]) {
 }
 
 test("a Plasma foreground timeout points to the portal without replaying the input", async () => {
-  const b = box();
+  const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
   process.env.WAYLAND_DISPLAY = "wayland-0";
   process.env.DISPLAY = ":0";
@@ -315,7 +350,7 @@ test("a Plasma foreground timeout points to the portal without replaying the inp
 }, SLOW_MS);
 
 test("failed Plasma setup keeps direct MCP on the saved agent display", async () => {
-  const b = box();
+  const b = await plasmaBox();
   await agentSetup(b);
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
   const saved = readRoute();
@@ -329,7 +364,7 @@ test("failed Plasma setup keeps direct MCP on the saved agent display", async ()
 }, SLOW_MS);
 
 test("Plasma capture override is already enabled", async () => {
-  const b = box();
+  const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
   process.env.WAYLAND_DISPLAY = "wayland-0";
   process.env.FAKE_KWIN_STATUS = "kwin window capture: override-portal-deny\ndesktop entry: current";
@@ -339,7 +374,7 @@ test("Plasma capture override is already enabled", async () => {
 }, SLOW_MS);
 
 test("a failed display on keeps the saved Plasma target", async () => {
-  const b = box();
+  const b = await plasmaBox();
   process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
   assert.equal(await run(b, ["setup"]), 0);
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
@@ -351,7 +386,7 @@ test("a failed display on keeps the saved Plasma target", async () => {
 }, SLOW_MS);
 
 test("KDE setup reports a stale capture registration without renewing it or sending users to another driver", async () => {
-  const b = box();
+  const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
   process.env.WAYLAND_DISPLAY = "wayland-0";
   process.env.FAKE_KWIN_STATUS = "kwin window capture: on\ndesktop entry: /old names another executable; run `cua-driver kwin-capture on` again";
@@ -364,7 +399,7 @@ test("KDE setup reports a stale capture registration without renewing it or send
 }, SLOW_MS);
 
 test("KDE capture diagnostics are optional and scoped to the Plasma desktop", async () => {
-  const b = box();
+  const b = await plasmaBox();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
   process.env.WAYLAND_DISPLAY = "wayland-0";
   process.env.FAKE_KWIN_STATUS = "fail";

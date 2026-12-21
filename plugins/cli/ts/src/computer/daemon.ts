@@ -249,12 +249,19 @@ export function waylandSocketOf(env: Record<string, string>): string | undefined
 
 const DESKTOP_MODES = new Set(["kde", "gnome", "cosmic", "x-cinnamon", "cinnamon", "sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
 
+export function waylandCompositorHint(env: Record<string, string>): string | undefined {
+  if (env.SWAYSOCK) return "sway";
+  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
+  if (env.NIRI_SOCKET) return "niri";
+  return undefined;
+}
+
 function waylandDriverMode(env: Record<string, string>): string {
   const label = env.XDG_CURRENT_DESKTOP;
-  if (!label?.trim()) return "kde";
+  if (!label?.trim()) return waylandCompositorHint(env) ?? "kde";
   const names = label.toLowerCase().split(":").map((name) => name.trim());
   const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
-  return modes.length === 0 ? "other" : [...new Set(modes)].join(":");
+  return modes.length === 0 ? waylandCompositorHint(env) ?? "other" : [...new Set(modes)].join(":");
 }
 
 export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
