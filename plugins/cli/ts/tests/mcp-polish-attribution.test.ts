@@ -5,6 +5,7 @@ import { parseCaller, sameCaller, wire } from "../src/browse/daemon/announce.ts"
 import { lifecycleLog, mcpArgv, parentAlive, startOrphanWatchdog } from "../src/mcp/index.ts";
 import { McpServer } from "../src/mcp/server.ts";
 import { type Daemon, type DaemonAnswer, type DaemonRequest, type ProfileSummary, READ_ONLY_TOOLS, readCall, TOOLS } from "../src/mcp/tools.ts";
+import { pairByTarget } from "../src/browse/state/apptabs.ts";
 import { TARGETS } from "../src/skills.ts";
 
 class StubDaemon implements Daemon {
@@ -258,6 +259,22 @@ describe("caller attribution and broader skills targets", () => {
       title: "Task B",
     });
     expect(currentCaller().title).toBeUndefined();
+  });
+
+  test("pairByTarget preserves profile and container metadata for tab discovery", () => {
+    const targets = new Map<string, Record<string, unknown>>([
+      ["target-1", { url: "https://example.com", title: "Example" }],
+    ]);
+    const paired = pairByTarget(
+      [{ id: "tab-1", targetId: "target-1", profile: "p-work", container: "c-bank", pageGeneration: 2 }],
+      targets,
+    );
+    expect(paired.get("target-1")).toEqual({
+      app: "tab-1",
+      generation: 2,
+      profile: "p-work",
+      container: "c-bank",
+    });
   });
 
   test("skills TARGETS includes t3-code, hermes, openclaw, herdr, and orca", () => {
