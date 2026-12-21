@@ -407,6 +407,47 @@ test("stale manager KDE metadata cannot switch Sway to a non-KWin socket", async
   assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
 }, SLOW_MS);
 
+test("managed calls and direct MCP reject a changed manager display or replacement compositor", async () => {
+  const b = await plasmaBox();
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  assert.equal(await run(b, ["setup"]), 0);
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  const pid = who().pid;
+  const other = net.createServer((connection) => connection.end());
+  servers.push(other);
+  await new Promise<void>((resolve) => other.listen(path.join(b.runtime, "wayland-1"), resolve));
+  for (const display of ["wayland-1", "wayland-0"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=${display}\nXDG_CURRENT_DESKTOP=KDE\n`;
+    if (display === "wayland-0") linuxTools.peerExecutable = realTools.peerExecutable;
+    for (const args of [["mcp"], call]) {
+      assert.equal(await run(b, args), 1);
+      assert.equal(b.io.errorCode, "desktop_not_found");
+      assert.ok(alive(pid));
+      assert.equal(serves(b), 1);
+    }
+  }
+  assert.equal(await run(b, ["stop"]), 0, b.err.join(""));
+}, SLOW_MS);
+
+test("Sway socket peers can confirm the same compositor without procfs", async () => {
+  const b = await plasmaBox();
+  const ipc = net.createServer((connection) => connection.end());
+  servers.push(ipc);
+  const socket = path.join(b.runtime, "sway.sock");
+  await new Promise<void>((resolve) => ipc.listen(socket, resolve));
+  linuxTools.peerExecutable = () => { throw new Error("procfs unavailable"); };
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=COSMIC\n";
+  process.env.SWAYSOCK = socket;
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.kind, "wlroots");
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.XDG_CURRENT_DESKTOP, "sway");
+  assert.equal(b.io.exec?.env?.SWAYSOCK, socket);
+  linuxTools.peerExecutable = realTools.peerExecutable;
+  assert.equal((await detectRoute()).route, "agent-display");
+}, SLOW_MS);
+
 test("Sway serving the Wayland socket takes precedence over stale unsupported desktop names", async () => {
   const b = await plasmaBox();
   process.env.WAYLAND_DISPLAY = "wayland-0";
@@ -416,6 +457,14 @@ test("Sway serving the Wayland socket takes precedence over stale unsupported de
     linuxTools.peerExecutable = () => "sway";
     assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
     assert.equal(readRoute()?.kind, "wlroots");
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.XDG_CURRENT_DESKTOP, "sway");
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(who().env.XDG_CURRENT_DESKTOP, "sway");
+    process.env.XDG_CURRENT_DESKTOP = "sway";
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(serves(b), 1);
+    process.env.XDG_CURRENT_DESKTOP = label;
     linuxTools.peerExecutable = realTools.peerExecutable;
     assert.equal((await detectRoute()).route, "agent-display");
   }
@@ -444,7 +493,7 @@ test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or 
   linuxTools.sway = path.join(b.root, "no-sway");
   process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=vendor:KDE\nXDG_MENU_PREFIX=plasma-\n";
   assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
-  assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected" });
+  assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected", verifiedSocket: path.join(b.runtime, "wayland-0") });
   assert.deepEqual(b.log("systemctl"), ["--user show-environment"]);
   assert.ok(lines(b.out).includes("kwin window capture: off"));
   assert.match(b.out.join(""), /ardia computer kwin-capture on/);

@@ -12,7 +12,7 @@ import { spawnErrorText } from "../util/os-errors.ts";
 
 export type RouteName = "desktop" | "agent-display";
 export type RouteKind = "x11" | "wlroots" | "gnome_helper" | "wayland" | "agent_display";
-export type Route = { route: RouteName; kind: RouteKind; why: string; chosen: "detected" | "override" };
+export type Route = { verifiedSocket?: string; route: RouteName; kind: RouteKind; why: string; chosen: "detected" | "override" };
 export type Env = Record<string, string>;
 
 export const UNIT = "ardia-agent-display.service";
@@ -177,7 +177,11 @@ async function systemdEnvironment(env: Env): Promise<string | undefined> {
 
 export async function desktopSession(env: Env = driverEnv()): Promise<Env> {
   if (hasDisplay(env)) return env;
-  return sessionOf(env, await systemdEnvironment(env));
+  const session = sessionOf(env, await systemdEnvironment(env));
+  if (session.WAYLAND_DISPLAY && !session.SWAYSOCK && env.SWAYSOCK && await verifiedSway(session, env.SWAYSOCK)) {
+    return { ...session, SWAYSOCK: env.SWAYSOCK };
+  }
+  return session;
 }
 
 export function gnomeVersionOf(text: string): number | undefined {
@@ -223,14 +227,42 @@ export async function detectRoute(env: Env = driverEnv()): Promise<Route> {
   return chooseRoute(undefined, await desktopSession(env));
 }
 
+async function verifiedSway(session: Env, shellIpc?: string): Promise<boolean> {
+  const socket = waylandSocketOf(session);
+  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true)) return false;
+  let owner: number | undefined;
+  let identified = false;
+  const sway = await daemonListening(socket, WAYLAND_PROBE_MS, (pid) => {
+    owner = pid;
+    try {
+      identified = linuxTools.peerExecutable(pid) === "sway";
+      return identified;
+    } catch {
+      return true;
+    }
+  });
+  if (!sway || owner === undefined) return false;
+  if (identified && !shellIpc) return true;
+  const ipc = shellIpc ?? session.SWAYSOCK;
+  if (!ipc || !isAbsolute(ipc) || !ownSocket(ipc, true)) return false;
+  try {
+    const display = statSync(socket);
+    const control = statSync(ipc);
+    if (display.dev === control.dev && display.ino === control.ino) return false;
+  } catch {
+    return false;
+  }
+  return daemonListening(ipc, WAYLAND_PROBE_MS, (pid) => pid === owner);
+}
+
 export async function chooseRoute(wanted: string | undefined, resolvedSession?: Env): Promise<Route> {
   const session = resolvedSession ?? await desktopSession();
   const gnome = sessionType(session) === "wayland" && wlrootsName(session) === undefined && isGnome(session) ? await gnomeShellVersion(session) : undefined;
   let detected = routeFor(session, gnome);
   if (wanted !== "agent-display" && detected.route === "agent-display" && session.SWAYSOCK && session.WAYLAND_DISPLAY && !isGnome(session)) {
     const socket = waylandSocketOf(session);
-    if (socket && isAbsolute(socket) && ownSocket(socket, true) && await daemonListening(socket, WAYLAND_PROBE_MS, (pid) => linuxTools.peerExecutable(pid) === "sway")) {
-      detected = { route: "desktop", kind: "wlroots", why: "sway on Wayland", chosen: "detected" };
+    if (socket && await verifiedSway(session)) {
+      detected = { route: "desktop", kind: "wlroots", why: "sway on Wayland", chosen: "detected", verifiedSocket: socket };
     }
   }
   if (wanted === undefined || wanted === detected.route) return wanted === undefined ? detected : { ...detected, chosen: "override" };
@@ -254,7 +286,8 @@ export function readRoute(): Route | undefined {
   try {
     const data = JSON.parse(readFileSync(routePath(), "utf8")) as Record<string, unknown>;
     if (typeof data.route !== "string" || !ROUTE_NAMES.includes(data.route) || typeof data.kind !== "string" || !ROUTE_KINDS.includes(data.kind)) return undefined;
-    return { route: data.route as RouteName, kind: data.kind as RouteKind, why: typeof data.why === "string" ? data.why : "", chosen: data.chosen === "override" ? "override" : "detected" };
+    const verified = typeof data.verifiedSocket === "string" ? { verifiedSocket: data.verifiedSocket } : {};
+    return { ...verified, route: data.route as RouteName, kind: data.kind as RouteKind, why: typeof data.why === "string" ? data.why : "", chosen: data.chosen === "override" ? "override" : "detected" };
   } catch {
     return undefined;
   }
@@ -287,7 +320,7 @@ function writeState(state: RouteState): void {
 }
 
 export function saveRoute(route: Route, daemon?: DaemonRecord): void {
-  writeState({ ...readState(), daemon, route: route.route, kind: route.kind, why: route.why, chosen: route.chosen });
+  writeState({ ...readState(), daemon, verifiedSocket: route.verifiedSocket, route: route.route, kind: route.kind, why: route.why, chosen: route.chosen });
 }
 
 export type DaemonRecord = { pid: number; exe: string; socket: string; wayland: string | null };
@@ -579,13 +612,14 @@ export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefine
   return out;
 }
 
-export async function requirePlasmaSocket(env: Env, automatic: boolean): Promise<void> {
+export async function requirePlasmaSocket(env: Env, automatic: boolean): Promise<string> {
   const socket = waylandSocketOf(env);
   const kwin = (pid: number) => ["kwin_wayland", "kwin_wayland_wrapper"].includes(linuxTools.peerExecutable(pid));
   if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || !(await daemonListening(socket, WAYLAND_PROBE_MS, automatic ? kwin : undefined))) {
     if (automatic) throw new Refused("couldn't verify KWin on the Plasma Wayland socket. Check Desktop Mode and the session environment. Use --route desktop only if you trust this display, or --route agent-display for sway", "desktop_not_found");
     throw new Refused("couldn't connect to the Plasma Wayland socket. Check that Desktop Mode is running and run ardia computer setup again, or use --route agent-display for sway", "desktop_not_found");
   }
+  return socket;
 }
 
 export function desktopEnv(session: Env, kind: RouteKind): Env {
@@ -789,7 +823,17 @@ export async function installGnomeHelper(env: Env, speak: Speaker, force = false
 }
 
 export async function routeEnv(route: Route, needsDisplay: boolean, env: Env = driverEnv(), signal?: AbortSignal): Promise<Env> {
-  if (route.route === "desktop") return desktopEnv(await desktopSession(env), route.kind);
+  if (route.route === "desktop") {
+    const out = desktopEnv(await desktopSession(env), route.kind);
+    if (needsDisplay && route.verifiedSocket !== undefined) {
+      if (waylandSocketOf(out) !== route.verifiedSocket || (route.kind === "wlroots" && !await verifiedSway(out))) {
+        throw new Refused("the verified Wayland display changed. Run ardia computer setup again on the intended desktop", "desktop_not_found");
+      }
+      if (route.kind === "wayland") await requirePlasmaSocket(out, true);
+    }
+    if (route.kind === "wlroots" && route.verifiedSocket && route.verifiedSocket === waylandSocketOf(out)) out.XDG_CURRENT_DESKTOP = "sway";
+    return out;
+  }
   const agent = needsDisplay ? await startAgentDisplay(env, signal) : readAgentEnv(env);
   return agentDisplayEnv(env, agent ?? {}, needsDisplay ? runtimeDir(env) : privateRuntimeDir(env));
 }

@@ -218,7 +218,11 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
           env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)), runtimeDir());
         } else {
           env = desktopEnv(session, route.kind);
-          if (route.kind === "wayland" && isPlasma(env)) await requirePlasmaSocket(env, route.chosen === "detected");
+          if (route.kind === "wlroots" && route.verifiedSocket) env.XDG_CURRENT_DESKTOP = "sway";
+          if (route.kind === "wayland" && isPlasma(env)) {
+            const socket = await requirePlasmaSocket(env, route.chosen === "detected");
+            if (route.chosen === "detected") route.verifiedSocket = socket;
+          }
           if (route.kind === "gnome_helper") {
             io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
             await installGnomeHelper(env, (line) => io.out(line));
@@ -256,7 +260,7 @@ async function linuxRefresh(io: CommandIo): Promise<number> {
         await withLifecycleLock(async () => {
           const current = readRoute();
           if (current === undefined) return;
-          const env = await routeEnv(current, false);
+          const env = await routeEnv(current, current.route === "desktop");
           if (current.kind === "gnome_helper") {
             const updateMode = gnomeHelperUpdateMode(env);
             if (updateMode !== "none") {
@@ -761,7 +765,7 @@ type Endpoint = { route: Route; env: Env; found: DaemonIdentity };
 async function readyEndpoint(binary: string): Promise<Endpoint | undefined> {
   const route = readRoute();
   if (route === undefined) return undefined;
-  const env = await routeEnv(route, false);
+  const env = await routeEnv(route, route.route === "desktop");
   if (route.route === "agent-display" && env.WAYLAND_DISPLAY === undefined) return undefined;
   if (daemonTools.probe(defaultSocket()).state !== "present") return undefined;
   const found = daemonTools.identify(defaultSocket());

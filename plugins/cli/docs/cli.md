@@ -2873,9 +2873,16 @@ user and that its executable is named `kwin_wayland` or `kwin_wayland_wrapper`. 
 session metadata. If the check fails, setup leaves the saved route and driver service alone. For custom builds
 or restricted access to `/proc`, verify the display yourself before using `--route desktop` to skip the peer check.
 
+Automatic Plasma setup saves the Wayland socket path. Managed calls and new direct MCP clients check that
+the path still matches and verify the KWin peer again. If the display changes, run `ardia computer setup`
+again on the intended desktop. Existing clients keep their original environment. Explicit desktop overrides
+and routes saved before this check was introduced do not have a saved Plasma socket path.
+
 An explicit wlroots compositor name such as `sway:KDE` selects wlroots and skips the Plasma check.
 A leftover `SWAYSOCK` alone does not override a Plasma session. If a COSMIC or Cinnamon label conflicts with
-`SWAYSOCK`, setup selects wlroots when the Wayland socket peer is the current user's `sway` process.
+`SWAYSOCK`, setup selects wlroots when the Wayland socket peer is the current user's `sway` process. If the executable
+cannot be read, the two distinct sockets must belong to the same user and process. For this fallback, ardia
+saves the verified Wayland path and supplies `XDG_CURRENT_DESKTOP=sway` to the driver and MCP.
 
 Run `ardia computer call list_windows '{}'` to find the target. For apps that expose accessible controls, pass the
 returned `pid` and `window_id` to `get_window_state` with `include_screenshot:false`. To click or type, use an
@@ -2922,7 +2929,8 @@ before trying again. Only the person at the desktop can approve the request.
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
 session), it reads `systemctl --user show-environment`. When the user manager supplies the display, ardia takes
-desktop labels and compositor hints from that source alone. systemd writes values
+desktop labels and compositor hints from that source. It accepts a shell-only `SWAYSOCK` only after checking
+that the same process serves both sockets. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
