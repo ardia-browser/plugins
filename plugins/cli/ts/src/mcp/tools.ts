@@ -379,6 +379,7 @@ const READ_ONLY_READ_FORBIDDEN_FLAGS = new Set(["--tabs", "--js", "--links", "--
 const READ_ONLY_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   screenshot: new Set(["--screenshot-format", "--screenshot-quality", "--threshold", "--scale", "--region", "--selector", "-s", "--tab"]),
   a11y: new Set(["--selector", "-s", "--tags", "--tab"]),
+  vitals: new Set(["--tab"]),
   read: new Set(["--selector", "-s", "--max-chars", "--match", "--fields", "--where", "--block", "--limit", "--llms", "--filter", "--timeout", "--links", "--tab"]),
 };
 
@@ -422,6 +423,9 @@ export function readCall(args: Record<string, unknown>): ActCall {
   }
   if (cmd === "a11y" && positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["a11y"]!).length > 0) {
     throw new RpcError(INVALID_PARAMS, "a11y URL navigation is not permitted in --read-only mode");
+  }
+  if (cmd === "vitals" && positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["vitals"]!).length > 0) {
+    throw new RpcError(INVALID_PARAMS, "vitals URL navigation is not permitted in --read-only mode");
   }
   if (cmd === "read" || cmd === "text") {
     if (call.stdin !== null) {

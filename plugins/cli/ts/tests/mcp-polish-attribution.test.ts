@@ -141,6 +141,8 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     expect(first.argv).not.toContain("--reset");
     expect(first.stdin).toContain('state.profile = "p-default";');
     expect(first.stdin).toContain('state.container = "c-bank";');
+    expect(first.stdin).toContain("await listTabs()");
+    expect(first.stdin).toContain("await openTab(null,");
 
     clock += 1000;
     await rpc(server, "tools/call", {
@@ -217,6 +219,8 @@ describe("caller attribution and broader skills targets", () => {
     expect(() => readCall({ command: "read", args: [], stdin: "https://example.com" })).toThrow();
     expect(() => readCall({ command: "text", args: ["https://example.com"] })).toThrow();
     expect(() => readCall({ command: "read-urls", args: ["https://example.com"] })).toThrow();
+    expect(() => readCall({ command: "vitals", args: ["https://example.com"] })).toThrow();
+    expect(readCall({ command: "vitals", args: [] }).command).toBe("vitals");
     expect(readCall({ command: "read", args: ["-s", "main", "--max-chars", "2000"] }).command).toBe("read");
     expect(readCall({ command: "text", args: ["--selector", "article"] }).command).toBe("text");
   });

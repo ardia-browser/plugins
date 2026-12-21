@@ -171,6 +171,7 @@ export class McpServer {
   private autoPicked: string | null = null;
   private pickGeneration = 0;
   private activeProfile: string | undefined;
+  private activeContainer: string | undefined;
   private lastReplAt: number | null = null;
   private readonly now: () => number;
   private readonly onCaller: (next: { agent?: string | undefined; title?: string | undefined }) => void;
@@ -367,10 +368,18 @@ export class McpServer {
     const now = this.now();
     const idleExpired = this.lastReplAt !== null && this.replIdleTimeoutMs > 0 && now - this.lastReplAt >= this.replIdleTimeoutMs;
     const profileSwitched = call.profile !== undefined && this.activeProfile !== undefined && call.profile !== this.activeProfile;
-    const effective = idleExpired || profileSwitched ? { ...call, reset: true } : call;
+    const containerSwitched = call.container !== undefined && this.activeContainer !== undefined && call.container !== this.activeContainer;
+    const effective = idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
     const preambleLines: string[] = [];
     if (effective.profile !== undefined) preambleLines.push(`state.profile = ${JSON.stringify(effective.profile)};`);
     if (effective.container !== undefined) preambleLines.push(`state.container = ${JSON.stringify(effective.container)};`);
+    if (effective.profile !== undefined || effective.container !== undefined) {
+      const wantP = effective.profile !== undefined ? JSON.stringify(effective.profile.toLowerCase()) : "null";
+      const wantC = effective.container !== undefined ? JSON.stringify(effective.container.toLowerCase()) : "null";
+      preambleLines.push(
+        `{ const _tabs = await listTabs(); const _match = _tabs.find((t) => (${wantP} === null || String(t.profile ?? "").toLowerCase() === ${wantP}) && (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } else if (${wantP} !== null) { await openTab(null, { profile: ${JSON.stringify(effective.profile ?? "")} }); } }`,
+      );
+    }
     const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
     const send = (repl: boolean) =>
       this.daemon.run(
@@ -401,6 +410,7 @@ export class McpServer {
     }
     this.lastReplAt = this.now();
     if (call.profile !== undefined) this.activeProfile = call.profile;
+    if (call.container !== undefined) this.activeContainer = call.container;
     if (idleExpired) {
       const note = "note: idle REPL session expired; started a fresh scope";
       answer = { ...answer, err: answer.err === "" ? `${note}\n` : `${note}\n${answer.err}` };
