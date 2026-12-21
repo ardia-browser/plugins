@@ -161,6 +161,14 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     const third = daemon.requests.filter((r) => r.argv[0] === "script")[2]!;
     expect(third.argv).toContain("--reset");
     expect(expired.content[0]!.text).toContain("idle REPL session expired");
+
+    const freshDaemon = new StubDaemon();
+    const freshServer = new McpServer({ daemon: freshDaemon, version: "0.12.0", now: () => 5000 });
+    await rpc(freshServer, "tools/call", { name: "browser_repl", arguments: { code: "const x = 1;" } });
+    await rpc(freshServer, "tools/call", { name: "browser_repl", arguments: { code: "const x = 2;", profile: "p-work" } });
+    const freshScripts = freshDaemon.requests.filter((r) => r.argv[0] === "script");
+    expect(freshScripts[0]!.argv).not.toContain("--reset");
+    expect(freshScripts[1]!.argv).toContain("--reset");
   });
 
   test("orphan watchdog detects reparented or exited parent and formats structured lifecycle logs", async () => {

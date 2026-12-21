@@ -366,9 +366,12 @@ export class McpServer {
       this.onCaller(caller);
     }
     const now = this.now();
-    const idleExpired = this.lastReplAt !== null && this.replIdleTimeoutMs > 0 && now - this.lastReplAt >= this.replIdleTimeoutMs;
-    const profileSwitched = call.profile !== undefined && this.activeProfile !== undefined && call.profile !== this.activeProfile;
-    const containerSwitched = call.container !== undefined && this.activeContainer !== undefined && call.container !== this.activeContainer;
+    const hadScope = this.lastReplAt !== null;
+    const idleExpired = hadScope && this.replIdleTimeoutMs > 0 && now - (this.lastReplAt as number) >= this.replIdleTimeoutMs;
+    const profileSwitched =
+      call.profile !== undefined && (this.activeProfile !== undefined ? call.profile !== this.activeProfile : hadScope);
+    const containerSwitched =
+      call.container !== undefined && (this.activeContainer !== undefined ? call.container !== this.activeContainer : hadScope);
     const effective = idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
     const preambleLines: string[] = [];
     if (effective.profile !== undefined) preambleLines.push(`state.profile = ${JSON.stringify(effective.profile)};`);
