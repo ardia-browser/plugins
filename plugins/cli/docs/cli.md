@@ -2914,8 +2914,8 @@ session), it reads `systemctl --user show-environment`, which holds the graphica
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
-Both `setup` and `display on` select a route. On first setup, ardia saves the route before checking the
-background service. It waits for the agent display or checks the Plasma Wayland socket, but does not probe
+Both `setup` and `display on` select a route. On first setup or when updating an existing desktop route,
+ardia saves the route before checking the background service. It waits for the agent display or checks the Plasma Wayland socket, but does not probe
 every desktop. For example, an X11 route can be saved even if no server answers at `DISPLAY`.
 If the background service cannot be reconciled, setup reports an error but direct MCP clients can still
 use the saved route, including your personal desktop if selected.

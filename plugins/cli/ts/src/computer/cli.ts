@@ -15,14 +15,14 @@ import {
 } from "./driver.ts";
 import { classifyDriverExit, daemonDownIn, type Grants, missingGrantsIn, permissionCode } from "./codes.ts";
 import {
-  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, ownedBy, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
+  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, isPlasma, ownedBy, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
   startDaemon, startLinuxDaemon, Stopped, stopIdentified, unreachable, waylandSocketOf,
 } from "./daemon.ts";
 import { interrupted } from "../control.ts";
 import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
-  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, isPlasma, lingerOff, onPath, readAgentEnv,
+  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, lingerOff, onPath, readAgentEnv,
   agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, requirePlasmaSocket, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
@@ -179,8 +179,7 @@ async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<
 }
 
 async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
-  const previous = readRoute();
-  const saveBeforeReconcile = previous === undefined || (route.route === "agent-display" && previous.route === "desktop");
+  const saveBeforeReconcile = readRoute()?.route !== "agent-display";
   if (saveBeforeReconcile) saveRoute(route);
   let kept: DaemonIdentity | undefined;
   try {

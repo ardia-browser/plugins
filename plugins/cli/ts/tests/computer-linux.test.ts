@@ -376,6 +376,14 @@ for (const localFirst of [true, false]) {
     process.env.XDG_CURRENT_DESKTOP = "GNOME:KDE";
     assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
     assert.equal(serves(b), 1);
+    delete process.env.XDG_CURRENT_DESKTOP;
+    process.env.KDE_FULL_SESSION = "true";
+    for (const hint of ["HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+      process.env[hint] = "stale";
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+      delete process.env[hint];
+    }
     assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
   }, SLOW_MS);
 }
@@ -401,6 +409,42 @@ test("a Plasma foreground timeout points to the portal without replaying the inp
   process.env.FAKE_CALL_ERROR = "foreground_timeout: type_text did not complete within 12s";
   assert.equal(await run(b, call), 1);
   assert.doesNotMatch(b.err.join(""), /Remote Desktop/);
+}, SLOW_MS);
+
+test("mixed GNOME and KDE labels select Plasma despite stale compositor hints", async () => {
+  const b = await plasmaBox();
+  linuxTools.sway = path.join(b.root, "no-sway");
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.HYPRLAND_INSTANCE_SIGNATURE = "old";
+  for (const label of ["GNOME:KDE", "KDE:GNOME"]) {
+    process.env.XDG_CURRENT_DESKTOP = label;
+    for (const version of ["48.1", "50.1"]) {
+      process.env.FAKE_GNOME = version;
+      assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+      assert.equal(readRoute()?.kind, "wayland");
+      assert.match(b.out.join(""), /kwin window capture/);
+    }
+  }
+}, SLOW_MS);
+
+test("direct MCP uses Plasma after an X11 daemon refuses to stop", async () => {
+  const b = await plasmaBox();
+  process.env.DISPLAY = ":0";
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.equal(readRoute()?.kind, "x11");
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.equal(readRoute()?.kind, "wayland");
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.CUA_DRIVER_RS_ENABLE_WAYLAND, "1");
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, "wayland-0");
+  assert.equal(await run(b, call), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
 }, SLOW_MS);
 
 test("failed Plasma setup keeps direct MCP on the saved agent display", async () => {

@@ -247,6 +247,15 @@ export function waylandSocketOf(env: Record<string, string>): string | undefined
   return env.XDG_RUNTIME_DIR === undefined ? name : join(env.XDG_RUNTIME_DIR, name);
 }
 
+export function desktops(env: Record<string, string>): string[] {
+  return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").map((name) => name.trim()).filter((name) => name !== "");
+}
+
+export function isPlasma(env: Record<string, string>): boolean {
+  const names = desktops(env);
+  return names.includes("kde") || (names.length === 0 && env.KDE_FULL_SESSION === "true");
+}
+
 const DESKTOP_MODES = new Set(["gnome", "cosmic", "x-cinnamon", "cinnamon", "sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
 
 export function waylandCompositorHint(env: Record<string, string>): string | undefined {
@@ -257,11 +266,10 @@ export function waylandCompositorHint(env: Record<string, string>): string | und
 }
 
 function waylandDriverMode(env: Record<string, string>): string | undefined {
-  const label = env.XDG_CURRENT_DESKTOP ?? "";
-  const names = label.toLowerCase().split(":").map((name) => name.trim());
-  if (names.includes("kde")) return "kde";
+  if (isPlasma(env)) return "kde";
+  const names = desktops(env);
   const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
-  if (modes.length === 0) return waylandCompositorHint(env) ?? (env.KDE_FULL_SESSION === "true" ? "kde" : undefined);
+  if (modes.length === 0) return waylandCompositorHint(env);
   return [...new Set(modes)].sort().join(":");
 }
 

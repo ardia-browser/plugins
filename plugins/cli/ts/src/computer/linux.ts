@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
-import { daemonTools, defaultSocket, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
+import { daemonTools, defaultSocket, desktops, isPlasma, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
 import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { systemdQuote } from "../hooks/agent.ts";
@@ -191,10 +191,6 @@ async function gnomeShellVersion(env: Env): Promise<{ major: number; text: strin
   return major === undefined ? undefined : { major, text: ran.stdout.trim() };
 }
 
-function desktops(env: Env): string[] {
-  return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").map((name) => name.trim()).filter((name) => name !== "");
-}
-
 export function sessionType(env: Env): "wayland" | "x11" | undefined {
   if (env.XDG_SESSION_TYPE === "x11" && env.DISPLAY) return "x11";
   if (env.WAYLAND_DISPLAY) return "wayland";
@@ -209,12 +205,7 @@ export function wlrootsName(env: Env): string | undefined {
 }
 
 export function isGnome(env: Env): boolean {
-  return desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
-}
-
-export function isPlasma(env: Env): boolean {
-  const names = desktops(env);
-  return names.includes("kde") || (names.length === 0 && env.KDE_FULL_SESSION === "true");
+  return !isPlasma(env) && desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
 }
 
 export function routeFor(env: Env, gnome: { major: number; text: string } | undefined): Route {
