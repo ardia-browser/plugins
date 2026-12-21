@@ -96,6 +96,26 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     };
     expect(okNetwork.isError).toBeUndefined();
 
+    const blockedA11yUrl = (await rpc(server, "tools/call", { name: "browser_read", arguments: { command: "a11y", args: ["https://example.com"] } }))["result"] as {
+      isError?: boolean;
+    };
+    expect(blockedA11yUrl.isError).toBe(true);
+    const okA11y = (await rpc(server, "tools/call", { name: "browser_read", arguments: { command: "a11y", args: ["--tags", "wcag2aa"] } }))["result"] as {
+      isError?: boolean;
+    };
+    expect(okA11y.isError).toBeUndefined();
+
+    const okShotOpts = (await rpc(server, "tools/call", {
+      name: "browser_read",
+      arguments: { command: "screenshot", args: ["--screenshot-format", "jpeg", "--scale", "0.5"] },
+    }))["result"] as { isError?: boolean };
+    expect(okShotOpts.isError).toBeUndefined();
+    const blockedShotPath = (await rpc(server, "tools/call", {
+      name: "browser_read",
+      arguments: { command: "screenshot", args: ["--screenshot-format", "jpeg", "/tmp/leak.jpg"] },
+    }))["result"] as { isError?: boolean };
+    expect(blockedShotPath.isError).toBe(true);
+
     const blockedRepl = await rpc(server, "tools/call", { name: "browser_repl", arguments: { code: "1+1" } });
     expect(blockedRepl["error"]).toBeDefined();
   });

@@ -368,7 +368,31 @@ const READ_ONLY_COMMANDS = new Set([
 
 const READ_ONLY_NETWORK_SUBCOMMANDS = new Set(["requests", "request"]);
 
-const READ_ONLY_FORBIDDEN_FLAGS = new Set(["--clear", "--abort", "--reload", "--out"]);
+const READ_ONLY_FORBIDDEN_FLAGS = new Set(["--clear", "--abort", "--reload", "--out", "--screenshot-dir"]);
+
+const READ_ONLY_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
+  screenshot: new Set(["--screenshot-format", "--screenshot-quality", "--threshold", "--scale", "--region", "--selector", "-s", "--tab"]),
+  a11y: new Set(["--selector", "-s", "--tags", "--tab"]),
+};
+
+function positionalArgs(args: readonly string[], valueFlags: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i] as string;
+    if (token === "--") {
+      out.push(...args.slice(i + 1));
+      break;
+    }
+    if (token.startsWith("-")) {
+      if (!token.includes("=") && valueFlags.has(token)) {
+        i += 1;
+      }
+      continue;
+    }
+    out.push(token);
+  }
+  return out;
+}
 
 export function readCall(args: Record<string, unknown>): ActCall {
   const call = actCall(args);
@@ -386,8 +410,11 @@ export function readCall(args: Record<string, unknown>): ActCall {
       throw new RpcError(INVALID_PARAMS, `network ${sub ?? ""}`.trim() + " is not permitted in --read-only mode; only `network requests` and `network request` are read-only");
     }
   }
-  if (cmd === "screenshot" && call.args.some((arg) => !arg.startsWith("-"))) {
+  if (cmd === "screenshot" && positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["screenshot"]!).length > 0) {
     throw new RpcError(INVALID_PARAMS, "screenshot file paths are not permitted in --read-only mode");
+  }
+  if (cmd === "a11y" && positionalArgs(call.args, READ_ONLY_VALUE_FLAGS["a11y"]!).length > 0) {
+    throw new RpcError(INVALID_PARAMS, "a11y URL navigation is not permitted in --read-only mode");
   }
   for (const arg of call.args) {
     const flag = arg.includes("=") ? (arg.split("=", 1)[0] as string) : arg;
