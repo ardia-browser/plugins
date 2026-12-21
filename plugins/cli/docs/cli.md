@@ -2911,8 +2911,13 @@ Detection reads this process's environment first; when it has neither `WAYLAND_D
 session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
-`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`). Only
-`setup` picks a route. Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
+`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
+Both `setup` and `display on` select a route. When switching from the desktop to the agent display, ardia saves the
+isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
+Sway and managed calls fail until the service can be replaced. Existing clients may still control the desktop.
+A failed switch back to the desktop keeps the isolated route.
+
+Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
 route's environment: the desktop's (from show-environment when ours has no display), or the agent display's sockets
 in place of the desktop's with `XDG_RUNTIME_DIR` set to the validated runtime dir (so `wayland-N` can't resolve to
 another compositor's socket). The desktop route keeps the session's own `XDG_RUNTIME_DIR`, so its relative

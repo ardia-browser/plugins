@@ -311,6 +311,28 @@ test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or 
 }, SLOW_MS);
 
 for (const localFirst of [true, false]) {
+  test(`GNOME local and SSH calls reuse an unlabeled SSH socket (local first: ${localFirst})`, async () => {
+    const b = box();
+    process.env.FAKE_GNOME = "48.1";
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\n";
+    process.env.WAYLAND_DISPLAY = "wayland-0";
+    process.env.XDG_CURRENT_DESKTOP = "GNOME";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    assert.equal(readRoute()?.route, "desktop");
+    process.env.FAKE_STOP_FAIL = "1";
+    for (const local of [localFirst, !localFirst, localFirst]) {
+      if (local) {
+        process.env.WAYLAND_DISPLAY = "wayland-0";
+        process.env.XDG_CURRENT_DESKTOP = "GNOME";
+      } else {
+        delete process.env.WAYLAND_DISPLAY;
+        delete process.env.XDG_CURRENT_DESKTOP;
+      }
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+    }
+  }, SLOW_MS);
+
   test(`Plasma local and SSH calls keep the same daemon with an unlabeled local socket (local first: ${localFirst})`, async () => {
     const b = await plasmaBox();
     process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
@@ -373,17 +395,30 @@ test("Plasma capture override is already enabled", async () => {
   assert.match(b.out.join(""), /kwin-capture off/);
 }, SLOW_MS);
 
-test("a failed display on keeps the saved Plasma target", async () => {
-  const b = await plasmaBox();
-  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
-  assert.equal(await run(b, ["setup"]), 0);
-  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
-  const saved = readRoute();
-  process.env.FAKE_STOP_FAIL = "1";
-  assert.equal(await run(b, ["display", "on"]), 1);
-  assert.equal(b.io.errorCode, "daemon_mismatch");
-  assert.deepEqual(readRoute(), saved);
-}, SLOW_MS);
+for (const command of [["display", "on"], ["setup", "--route", "agent-display"]]) {
+  test(`failed ${command.join(" ")} isolates new clients once Sway is ready`, async () => {
+    const b = await plasmaBox();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0);
+    const call = ["call", "list_windows", "{}"];
+    assert.equal(await run(b, call), 0);
+    const pid = who().pid;
+    process.env.FAKE_STOP_FAIL = "1";
+    assert.equal(await run(b, command), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "agent-display");
+    assert.match(b.err.join(""), /agent-display.*desktop/);
+    assert.ok(alive(pid));
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+    assert.equal(await run(b, call), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    delete process.env.FAKE_STOP_FAIL;
+    assert.equal(await run(b, call), 0, b.err.join(""));
+    assert.equal(who().env.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+    assert.ok(!alive(pid));
+  }, SLOW_MS);
+}
 
 test("KDE setup reports a stale capture registration without renewing it or sending users to another driver", async () => {
   const b = await plasmaBox();
@@ -466,7 +501,8 @@ test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode"
     const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
     const prefix = name === "GNOME" ? "ubuntu" : "vendor";
     assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
-    assert.equal(daemonMatches(found, linuxBinary(), AGENT_ENV), name === "KDE");
+    assert.ok(daemonMatches(found, linuxBinary(), AGENT_ENV));
+    assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }), name === "KDE");
     assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name === "KDE" ? "GNOME" : "KDE" }), false);
   }
 }, SLOW_MS);

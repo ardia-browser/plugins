@@ -175,6 +175,29 @@ async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<
   }
 }
 
+async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
+  const isolating = route.route === "agent-display" && readRoute()?.route === "desktop";
+  if (isolating) saveRoute(route);
+  let kept: DaemonIdentity | undefined;
+  try {
+    if (binary === undefined) {
+      const probe = daemonTools.probe(defaultSocket());
+      if (probe.state === "ambiguous") throw unreachable(probe.why);
+      if (probe.state === "present") binary = (await ensureLinuxDriver((line) => io.err(line), false)).binary;
+    }
+    if (binary !== undefined) {
+      const settled = await settleLinuxDaemon(binary, env);
+      if (settled.outcome === "stopped") io.out(STOPPED_LINE);
+      if (settled.outcome === "kept") kept = settled.found;
+    }
+  } catch (error) {
+    if (isolating) io.err("Saved route: agent-display. Existing clients and the previous service may still control your desktop. Check ardia computer display status.");
+    throw error;
+  }
+  saveRoute(route, daemonRecord(route, kept));
+  io.out(routeLine(route));
+}
+
 async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<number> {
   const failed = await guarded(io, async () =>
     withApplicationsLock(async () =>
@@ -197,10 +220,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
             await installGnomeHelper(env, (line) => io.out(line));
           }
         }
-        const settled = await settleLinuxDaemon(binary, env);
-        if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-        saveRoute(route, daemonRecord(route, settled.outcome === "kept" ? settled.found : undefined));
-        io.out(routeLine(route));
+        await selectLinuxRoute(io, route, env, binary);
         if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
         if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
         if (route.kind === "wayland" && isPlasma(env)) await showKwinStatus(io, binary, env);
@@ -443,17 +463,7 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
         const agent = await displayOn(size ?? configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line));
         const route: Route = { route: "agent-display", kind: "agent_display", why: "chosen with ardia computer display on", chosen: "override" };
         io.route = route.kind;
-        const probe = daemonTools.probe(defaultSocket());
-        if (probe.state === "ambiguous") throw unreachable(probe.why);
-        let kept: DaemonIdentity | undefined;
-        if (probe.state === "present") {
-          const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
-          const settled = await settleLinuxDaemon(binary, agentDisplayEnv(driverEnv(), agent, runtimeDir()));
-          if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-          if (settled.outcome === "kept") kept = settled.found;
-        }
-        saveRoute(route, daemonRecord(route, kept));
-        io.out(routeLine(route));
+        await selectLinuxRoute(io, route, agentDisplayEnv(driverEnv(), agent, runtimeDir()));
         for (const line of agentDisplayLines()) io.out(line);
         return undefined;
       }

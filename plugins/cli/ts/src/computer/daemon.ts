@@ -256,9 +256,9 @@ export function waylandCompositorHint(env: Record<string, string>): string | und
   return undefined;
 }
 
-function waylandDriverMode(env: Record<string, string>): string {
+function waylandDriverMode(env: Record<string, string>): string | undefined {
   const label = env.XDG_CURRENT_DESKTOP;
-  if (!label?.trim()) return waylandCompositorHint(env) ?? "kde";
+  if (!label?.trim()) return waylandCompositorHint(env) ?? (env.KDE_FULL_SESSION === "true" ? "kde" : undefined);
   const names = label.toLowerCase().split(":").map((name) => name.trim());
   const modes = names.filter((name) => DESKTOP_MODES.has(name) || name.startsWith("gnome-"));
   return modes.length === 0 ? waylandCompositorHint(env) ?? "other" : [...new Set(modes)].join(":");
@@ -268,7 +268,11 @@ export function daemonMatches(found: DaemonIdentity, binary: string, env: Record
   if (!ownedBy(found, binary) || found.env === undefined) return false;
   const theirs = found.env;
   if (waylandSocketOf(theirs) !== waylandSocketOf(env) || (theirs.WAYLAND_DISPLAY === undefined) !== (env.WAYLAND_DISPLAY === undefined)) return false;
-  if (env.WAYLAND_DISPLAY && waylandDriverMode(theirs) !== waylandDriverMode(env)) return false;
+  if (env.WAYLAND_DISPLAY) {
+    const running = waylandDriverMode(theirs);
+    const requested = waylandDriverMode(env);
+    if (running !== undefined && requested !== undefined && running !== requested) return false;
+  }
   return DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key]);
 }
 
