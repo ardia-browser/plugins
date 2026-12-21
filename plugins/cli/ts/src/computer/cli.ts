@@ -144,9 +144,13 @@ async function setup(io: CommandIo, argv: readonly string[]): Promise<number> {
 
 const STOPPED_LINE = "stopped cua-driver's background service, which ran with another display; the next call starts it again";
 
+function daemonRecord(route: Route, found: DaemonIdentity | undefined) {
+  if (route.route !== "agent-display" || found === undefined || found.exe === undefined) return undefined;
+  return { pid: found.pid, exe: found.exe, socket: defaultSocket(), wayland: found.env === undefined ? null : (waylandSocketOf(found.env) ?? null) };
+}
+
 function rememberDaemon(route: Route, found: DaemonIdentity | undefined): void {
-  if (route.route !== "agent-display" || found === undefined || found.exe === undefined) return recordDaemon(undefined);
-  recordDaemon({ pid: found.pid, exe: found.exe, socket: defaultSocket(), wayland: found.env === undefined ? null : (waylandSocketOf(found.env) ?? null) });
+  recordDaemon(daemonRecord(route, found));
 }
 
 function routeLine(route: Route): string {
@@ -163,7 +167,7 @@ async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<
   if (report) io.out(report.replaceAll("`cua-driver kwin-capture ", "`ardia computer kwin-capture "));
   else io.out("Couldn't check KWin capture. Run ardia computer kwin-capture status to check again.");
   io.out('For AT-SPI controls without capture, use get_window_state with "include_screenshot":false.');
-  if (!report.startsWith("kwin window capture: on")) {
+  if (!/^kwin window capture: (?:on|override-portal-deny)\s*$/m.test(report)) {
     io.out("To enable window and desktop capture and load the helper if installed, run ardia computer kwin-capture on.");
   }
   if (!report.startsWith("kwin window capture: off")) {
@@ -192,10 +196,9 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
             await installGnomeHelper(env, (line) => io.out(line));
           }
         }
-        saveRoute(route);
         const settled = await settleLinuxDaemon(binary, env);
         if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-        rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
+        saveRoute(route, daemonRecord(route, settled.outcome === "kept" ? settled.found : undefined));
         io.out(routeLine(route));
         if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
         if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
@@ -438,16 +441,17 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
       if (args.verb === "on") {
         const agent = await displayOn(size ?? configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line));
         const route: Route = { route: "agent-display", kind: "agent_display", why: "chosen with ardia computer display on", chosen: "override" };
-        saveRoute(route);
         io.route = route.kind;
         const probe = daemonTools.probe(defaultSocket());
         if (probe.state === "ambiguous") throw unreachable(probe.why);
+        let kept: DaemonIdentity | undefined;
         if (probe.state === "present") {
           const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
           const settled = await settleLinuxDaemon(binary, agentDisplayEnv(driverEnv(), agent, runtimeDir()));
           if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-          rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
+          if (settled.outcome === "kept") kept = settled.found;
         }
+        saveRoute(route, daemonRecord(route, kept));
         io.out(routeLine(route));
         for (const line of agentDisplayLines()) io.out(line);
         return undefined;

@@ -298,6 +298,42 @@ test("a Plasma foreground timeout points to the portal without replaying the inp
   assert.doesNotMatch(b.err.join(""), /Remote Desktop/);
 }, SLOW_MS);
 
+test("failed Plasma setup keeps direct MCP on the saved agent display", async () => {
+  const b = box();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const saved = readRoute();
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.deepEqual(readRoute(), saved);
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+}, SLOW_MS);
+
+test("Plasma capture override is already enabled", async () => {
+  const b = box();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "kwin window capture: override-portal-deny\ndesktop entry: current";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on/);
+  assert.match(b.out.join(""), /kwin-capture off/);
+}, SLOW_MS);
+
+test("a failed display on keeps the saved Plasma target", async () => {
+  const b = box();
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const saved = readRoute();
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["display", "on"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.deepEqual(readRoute(), saved);
+}, SLOW_MS);
+
 test("KDE setup reports a stale capture registration without renewing it or sending users to another driver", async () => {
   const b = box();
   process.env.XDG_CURRENT_DESKTOP = "KDE";
@@ -667,6 +703,14 @@ test("a service is reused only with our uid, our verified binary and the route's
   assert.equal(daemonMatches(found({ exe: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, WAYLAND_DISPLAY: "wayland-0" } }), linuxBinary(), AGENT_ENV), false);
+  const plasma = found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" } });
+  for (const name of ["vendor:Kde", "KDE:Plasma", " kde "]) {
+    assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), name);
+  }
+  assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }));
+  for (const name of ["sway:KDE", "GNOME:KDE", "COSMIC"]) {
+    assert.equal(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), false);
+  }
   assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "COSMIC" } }), linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" }), false);
   assert.ok(b.root.length > 0);
 }, SLOW_MS);

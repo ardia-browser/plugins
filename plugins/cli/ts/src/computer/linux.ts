@@ -299,8 +299,8 @@ function writeState(state: RouteState): void {
   writeAtomically(routePath(), `${JSON.stringify(state, null, 2)}\n`, 0o600);
 }
 
-export function saveRoute(route: Route): void {
-  writeState({ ...readState(), route: route.route, kind: route.kind, why: route.why, chosen: route.chosen });
+export function saveRoute(route: Route, daemon?: DaemonRecord): void {
+  writeState({ ...readState(), daemon, route: route.route, kind: route.kind, why: route.why, chosen: route.chosen });
 }
 
 export type DaemonRecord = { pid: number; exe: string; socket: string; wayland: string | null };
