@@ -225,6 +225,8 @@
     return out;
   };
   const MAX_STEP_TIMEOUT_MS = 600000;
+  const MIN_READ_URLS_TIMEOUT_MS = 1000;
+  const MAX_READ_URLS_TIMEOUT_MS = 60000;
   const stepTimeout = (options, label) => {
     if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
     const ms = options.timeout;
@@ -232,6 +234,14 @@
       throw new TypeError(`${label} takes timeout as milliseconds above 0 and up to ${MAX_STEP_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
     }
     return ms;
+  };
+  const readUrlsSeconds = (options) => {
+    if (options.timeout === undefined || options.timeout === null) return {};
+    const ms = options.timeout;
+    if (typeof ms !== "number" || !(ms >= MIN_READ_URLS_TIMEOUT_MS && ms <= MAX_READ_URLS_TIMEOUT_MS)) {
+      throw new TypeError(`readUrls() takes timeout as milliseconds from ${MIN_READ_URLS_TIMEOUT_MS} to ${MAX_READ_URLS_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
+    }
+    return { timeout: ms / 1000 };
   };
   const actFlags = (options, table, label, extra = []) => {
     if (!plainObject(options)) return [];
@@ -1277,11 +1287,12 @@
     };
     const pReadUrls = async (urls, options) => {
       options = plainObject(options) ? options : {};
+      const seconds = readUrlsSeconds(options);
       const list = [];
       for (const url of words(urls)) list.push(await pAbsolute(url));
       if (list.length === 0) throw new TypeError("readUrls() takes one or more URLs");
       try {
-        const answer = await pBrowse(["read-urls", ...list, ...flags(options, { selector: "-s", concurrency: "--concurrency", timeout: "--timeout", maxChars: "--max-chars" })]);
+        const answer = await pBrowse(["read-urls", ...list, ...flags({ ...options, ...seconds }, { selector: "-s", concurrency: "--concurrency", timeout: "--timeout", maxChars: "--max-chars" })]);
         return options.data === true ? answer.data : ((answer.data || {}).results || []);
       } catch (error) {
         const code = error && typeof error === "object" ? error.code : null;
