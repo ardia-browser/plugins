@@ -38,6 +38,7 @@ const KNOWN_CAPS = new Set([
   "net",
   "tabs",
   "browser",
+  "state",
   "cdp",
   "storage",
   "theme",
@@ -58,6 +59,7 @@ const KNOWN_CAPS = new Set([
 const BOOL_CAPS = new Set([
   "tabs",
   "browser",
+  "state",
   "cdp",
   "storage",
   "theme",

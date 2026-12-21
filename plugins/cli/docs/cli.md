@@ -171,6 +171,11 @@ that is CPython 3.13 behaviour the program reproduces on purpose, in the shared 
 - `ardia plugins list|install|check|remove|enable|disable|call|path` installs and manages plugins in the config
   folder's `plugins/`; `enable`, `disable` and `call` need Ardia running with control on, and `enable` only opens the
   consent sheet in Ardia (see `docs/plugins.md`).
+  - `ardia plugins install cli` asks a running Ardia to verify and install the official catalog entry. An older browser can install it from Settings › Plugins.
+  - `ardia plugins install https://github.com/owner/repo` downloads the default branch. A GitHub Gist link with its owner and ID also works, including a specific revision. For a fixed repository revision use the HTTPS archive URL for that commit.
+  - `ardia plugins install ./example.zip` accepts ZIP, tar.gz and tgz files locally or over public HTTPS. Put one plugin.json at the root or in a single enclosing folder. Archives may have up to 4,096 entries, 64 MiB compressed and 200 MiB expanded. Links and special files are refused.
+  - `ardia plugins install ./example` and `ardia plugins install ./plugin.json` keep the local copy workflow. Existing local paths take precedence. Use `./` to make a path explicit. Only these local copies support `--force`.
+  - Review the source before enabling a plugin in Settings › Plugins. Archive installs never replace an existing plugin or request activation.
 - `ardia feedback --title TITLE [--kind bug|slow|idea|other] [--attach FILE]… [--command CMD] [--data-dir DIR] TEXT|-`
   reports a problem or an idea to the developer (see Feedback and the star nudge). Exit 0 sent (or the same report
   already went out today), 1 not sent and kept on the Mac (the line says why), 2 a missing or bad title, description
