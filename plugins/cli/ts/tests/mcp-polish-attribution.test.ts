@@ -85,6 +85,17 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     };
     expect(blockedFlag.isError).toBe(true);
 
+    for (const sub of ["route", "unroute", "har"]) {
+      const blockedNetwork = (await rpc(server, "tools/call", { name: "browser_read", arguments: { command: "network", args: [sub, "**"] } }))["result"] as {
+        isError?: boolean;
+      };
+      expect(blockedNetwork.isError).toBe(true);
+    }
+    const okNetwork = (await rpc(server, "tools/call", { name: "browser_read", arguments: { command: "network", args: ["requests"] } }))["result"] as {
+      isError?: boolean;
+    };
+    expect(okNetwork.isError).toBeUndefined();
+
     const blockedRepl = await rpc(server, "tools/call", { name: "browser_repl", arguments: { code: "1+1" } });
     expect(blockedRepl["error"]).toBeDefined();
   });

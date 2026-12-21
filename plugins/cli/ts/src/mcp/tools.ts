@@ -366,6 +366,8 @@ const READ_ONLY_COMMANDS = new Set([
   "tab",
 ]);
 
+const READ_ONLY_NETWORK_SUBCOMMANDS = new Set(["requests", "request"]);
+
 const READ_ONLY_FORBIDDEN_FLAGS = new Set(["--clear", "--abort", "--reload", "--out"]);
 
 export function readCall(args: Record<string, unknown>): ActCall {
@@ -377,6 +379,12 @@ export function readCall(args: Record<string, unknown>): ActCall {
   if (cmd === "tab") {
     const sub = call.args[0] ?? "list";
     if (sub !== "list") throw new RpcError(INVALID_PARAMS, `tab ${sub} is not permitted in --read-only mode; only \`tab list\` is read-only`);
+  }
+  if (cmd === "network") {
+    const sub = call.args[0];
+    if (sub === undefined || !READ_ONLY_NETWORK_SUBCOMMANDS.has(sub)) {
+      throw new RpcError(INVALID_PARAMS, `network ${sub ?? ""}`.trim() + " is not permitted in --read-only mode; only `network requests` and `network request` are read-only");
+    }
   }
   if (cmd === "screenshot" && call.args.some((arg) => !arg.startsWith("-"))) {
     throw new RpcError(INVALID_PARAMS, "screenshot file paths are not permitted in --read-only mode");
