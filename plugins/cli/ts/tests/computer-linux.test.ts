@@ -255,6 +255,7 @@ test("a binary that lost its execute bit is refused with a fix line, and setup r
 
 async function plasmaBox() {
   const b = box();
+  linuxTools.peerExecutable = (pid) => pid === process.pid ? "kwin_wayland_wrapper" : realTools.peerExecutable(pid);
   const server = net.createServer((connection) => connection.end());
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(path.join(b.runtime, "wayland-0"), resolve));
@@ -385,6 +386,39 @@ test("Sway socket metadata keeps local and SSH calls on one daemon", async () =>
   process.env.SWAYSOCK = socket;
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
   assert.equal(serves(b), 1);
+}, SLOW_MS);
+
+test("stale manager KDE metadata cannot switch Sway to a non-KWin socket", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const pid = who().pid;
+  const saved = readRoute();
+  linuxTools.peerExecutable = realTools.peerExecutable;
+  for (const marker of ["KDE_FULL_SESSION=true", "XDG_CURRENT_DESKTOP=KDE"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\n${marker}\n`;
+    assert.equal(await run(b, ["setup"]), 1);
+    assert.equal(b.io.errorCode, "desktop_not_found");
+    assert.deepEqual(readRoute(), saved);
+    assert.ok(alive(pid));
+    assert.equal(await run(b, ["mcp"]), 0);
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  }
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+}, SLOW_MS);
+
+test("Sway serving the Wayland socket takes precedence over stale unsupported desktop names", async () => {
+  const b = await plasmaBox();
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.SWAYSOCK = path.join(b.runtime, "sway.sock");
+  for (const label of ["COSMIC", "Cinnamon", "X-Cinnamon"]) {
+    process.env.XDG_CURRENT_DESKTOP = label;
+    linuxTools.peerExecutable = () => "sway";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    assert.equal(readRoute()?.kind, "wlroots");
+    linuxTools.peerExecutable = realTools.peerExecutable;
+    assert.equal((await detectRoute()).route, "agent-display");
+  }
 }, SLOW_MS);
 
 test("SSH setup never borrows shell compositor metadata for an unlabeled manager display", async () => {

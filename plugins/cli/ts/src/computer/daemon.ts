@@ -48,7 +48,7 @@ export function explicitSocket(argv: readonly string[]): boolean {
   return argv.some((word) => word === "--socket" || word.startsWith("--socket="));
 }
 
-export function daemonListening(socket: string = defaultSocket(), waitMs = CONNECT_TIMEOUT_MS): Promise<boolean> {
+export function daemonListening(socket: string = defaultSocket(), waitMs = CONNECT_TIMEOUT_MS, acceptPeer?: (pid: number) => boolean): Promise<boolean> {
   return new Promise((resolve) => {
     const connection = createConnection({ path: socket });
     const done = (up: boolean) => {
@@ -59,7 +59,15 @@ export function daemonListening(socket: string = defaultSocket(), waitMs = CONNE
       resolve(up);
     };
     const timer = setTimeout(() => done(false), waitMs);
-    connection.once("connect", () => done(true));
+    connection.once("connect", () => {
+      if (!acceptPeer) return done(true);
+      try {
+        const fd = (connection as unknown as { _handle?: { fd?: number } })._handle?.fd;
+        done(typeof fd === "number" && peerUid(fd) === uid() && acceptPeer(peerPid(fd)));
+      } catch {
+        done(false);
+      }
+    });
     connection.once("error", () => done(false));
   });
 }

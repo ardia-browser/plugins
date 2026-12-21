@@ -2868,9 +2868,14 @@ Run `ardia computer setup` in Desktop Mode on SteamOS or in another Plasma sessi
 installing sway can use `ardia computer setup --route desktop`. Use `--route agent-display` for a separate sway session.
 
 When setup selects Plasma, both automatic setup and `setup --route desktop` check that the Wayland socket accepts
-connections before switching displays. If the socket is unavailable, setup leaves the saved route and driver
-service alone. An explicit wlroots compositor name such as `sway:KDE` selects wlroots and skips the Plasma check.
-A leftover `SWAYSOCK` alone does not override a Plasma session.
+connections before switching displays. Automatic setup also checks that the socket peer belongs to the current
+user and that its executable is named `kwin_wayland` or `kwin_wayland_wrapper`. This guards against stale
+session metadata. If the check fails, setup leaves the saved route and driver service alone. For custom builds
+or restricted access to `/proc`, verify the display yourself before using `--route desktop` to skip the peer check.
+
+An explicit wlroots compositor name such as `sway:KDE` selects wlroots and skips the Plasma check.
+A leftover `SWAYSOCK` alone does not override a Plasma session. If a COSMIC or Cinnamon label conflicts with
+`SWAYSOCK`, setup selects wlroots when the Wayland socket peer is the current user's `sway` process.
 
 Run `ardia computer call list_windows '{}'` to find the target. For apps that expose accessible controls, pass the
 returned `pid` and `window_id` to `get_window_state` with `include_screenshot:false`. To click or type, use an

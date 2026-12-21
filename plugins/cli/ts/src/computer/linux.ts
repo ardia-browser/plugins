@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -44,7 +44,8 @@ const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, e: 27, f: 12, n: 10
 const TOOL_TIMEOUT_S = 20;
 const SIZE = /^([0-9]{3,5})x([0-9]{3,5})$/;
 
-export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string; lockDir: string | undefined } = {
+export const linuxTools: { peerExecutable: (pid: number) => string; systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string; lockDir: string | undefined } = {
+  peerExecutable: (pid) => basename(readlinkSync(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, ""),
   systemctl: "systemctl",
   sway: "sway",
   gnomeShell: "gnome-shell",
@@ -225,7 +226,13 @@ export async function detectRoute(env: Env = driverEnv()): Promise<Route> {
 export async function chooseRoute(wanted: string | undefined, resolvedSession?: Env): Promise<Route> {
   const session = resolvedSession ?? await desktopSession();
   const gnome = sessionType(session) === "wayland" && wlrootsName(session) === undefined && isGnome(session) ? await gnomeShellVersion(session) : undefined;
-  const detected = routeFor(session, gnome);
+  let detected = routeFor(session, gnome);
+  if (wanted !== "agent-display" && detected.route === "agent-display" && session.SWAYSOCK && session.WAYLAND_DISPLAY && !isGnome(session)) {
+    const socket = waylandSocketOf(session);
+    if (socket && isAbsolute(socket) && ownSocket(socket, true) && await daemonListening(socket, WAYLAND_PROBE_MS, (pid) => linuxTools.peerExecutable(pid) === "sway")) {
+      detected = { route: "desktop", kind: "wlroots", why: "sway on Wayland", chosen: "detected" };
+    }
+  }
   if (wanted === undefined || wanted === detected.route) return wanted === undefined ? detected : { ...detected, chosen: "override" };
   if (wanted === "agent-display") return { route: "agent-display", kind: "agent_display", why: `chosen with --route (detected: ${detected.why})`, chosen: "override" };
   const type = sessionType(session);
@@ -572,9 +579,11 @@ export function agentDisplayEnv(env: Env, agent: Env, runtime: string | undefine
   return out;
 }
 
-export async function requirePlasmaSocket(env: Env): Promise<void> {
+export async function requirePlasmaSocket(env: Env, automatic: boolean): Promise<void> {
   const socket = waylandSocketOf(env);
-  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || !(await daemonListening(socket, WAYLAND_PROBE_MS))) {
+  const kwin = (pid: number) => ["kwin_wayland", "kwin_wayland_wrapper"].includes(linuxTools.peerExecutable(pid));
+  if (!socket || !isAbsolute(socket) || !ownSocket(socket, true) || !(await daemonListening(socket, WAYLAND_PROBE_MS, automatic ? kwin : undefined))) {
+    if (automatic) throw new Refused("couldn't verify KWin on the Plasma Wayland socket. Check Desktop Mode and the session environment. Use --route desktop only if you trust this display, or --route agent-display for sway", "desktop_not_found");
     throw new Refused("couldn't connect to the Plasma Wayland socket. Check that Desktop Mode is running and run ardia computer setup again, or use --route agent-display for sway", "desktop_not_found");
   }
 }
