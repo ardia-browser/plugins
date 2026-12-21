@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { flock } from "../libc.ts";
-import { daemonListening, daemonTools, defaultSocket, desktops, isPlasma, namedWlroots, Stopped, waylandCompositorHint, waylandSocketOf } from "./daemon.ts";
+import { daemonListening, daemonTools, defaultSocket, desktops, isGnome, isPlasma, Stopped, waylandSocketOf, wlrootsName } from "./daemon.ts";
 import { home, join, uid, xdgDir } from "../paths.ts";
 import { RunTimedOut, SpawnFailed } from "../proc/group.ts";
 import { systemdQuote } from "../hooks/agent.ts";
@@ -197,15 +197,7 @@ export function sessionType(env: Env): "wayland" | "x11" | undefined {
   return undefined;
 }
 
-export function wlrootsName(env: Env): string | undefined {
-  const named = namedWlroots(env);
-  if (named !== undefined) return named;
-  return isPlasma(env) ? undefined : waylandCompositorHint(env);
-}
-
-export function isGnome(env: Env): boolean {
-  return !isPlasma(env) && desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
-}
+export { isGnome, wlrootsName };
 
 export function routeFor(env: Env, gnome: { major: number; text: string } | undefined): Route {
   const type = sessionType(env);
@@ -675,7 +667,7 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
   await needUserSystemd(env);
   const configChanged = writeAtomically(swayConfigPath(), swayConfig(size));
   const unitChanged = writeAtomically(unitPath(), unit);
-  writeAtomically(plasmaDropIn(), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
+  const environmentChanged = writeAtomically(plasmaDropIn(), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
   await systemctlOk(["daemon-reload"], env);
   const loaded = displayHash();
   await systemctlOk(["enable", UNIT], env);
@@ -691,7 +683,8 @@ export async function displayOn(size: string, speak: Speaker, env: Env = driverE
     speak(`started ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${agent.WAYLAND_DISPLAY})`);
     return agent;
   }
-  speak(`current ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${snapshot.WAYLAND_DISPLAY})`);
+  if (environmentChanged) speak("Sway is still running. Plasma environment changes take effect on its next start.");
+  speak(`running ${UNIT} (headless sway, ${size}, WAYLAND_DISPLAY=${snapshot.WAYLAND_DISPLAY})`);
   return snapshot;
 }
 

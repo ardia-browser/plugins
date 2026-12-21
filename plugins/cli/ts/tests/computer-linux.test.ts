@@ -323,13 +323,25 @@ test("Plasma ignores stale Sway socket differences on the same display", async (
   assert.equal(serves(b), 1);
 }, SLOW_MS);
 
+test("named Sway sessions with a KDE label use wlroots setup without a Plasma probe", async () => {
+  const b = box();
+  for (const label of ["sway:KDE", "KDE:sway"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=${label}\n`;
+    for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
+      assert.equal(await run(b, command), 0, b.err.join(""));
+      assert.equal(readRoute()?.kind, "wlroots");
+      assert.doesNotMatch(b.out.join(""), /kwin-capture/);
+    }
+  }
+}, SLOW_MS);
+
 test("stale Plasma metadata over SSH preserves the Sway route and running daemon", async () => {
   const b = box();
   await agentSetup(b);
   assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
   const saved = readRoute();
   const pid = who().pid;
-  for (const hint of ["", "SWAYSOCK=/stale", "HYPRLAND_INSTANCE_SIGNATURE=old", "NIRI_SOCKET=/stale", "XDG_CURRENT_DESKTOP=sway:KDE"]) {
+  for (const hint of ["", "SWAYSOCK=/stale", "HYPRLAND_INSTANCE_SIGNATURE=old", "NIRI_SOCKET=/stale"]) {
     process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n${hint}\n`;
     for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
       assert.equal(await run(b, command), 1, hint);
@@ -632,7 +644,7 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
   assert.equal(path.dirname(lifecycleLockPath()), path.join(b.root, "locks"));
   fs.rmSync(path.join(b.root, "systemctl.log"));
   assert.equal(await run(b, ["setup"]), 0);
-  assert.deepEqual(lines(b.out).slice(3), ["current ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7)", ...tail]);
+  assert.deepEqual(lines(b.out).slice(3), ["running ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7)", ...tail]);
   assert.ok(!b.log("systemctl").some((line) => line.includes("start")));
   assert.deepEqual(b.err, []);
 }, SLOW_MS);
@@ -651,6 +663,8 @@ test("upgrading the Plasma environment exclusions keeps a live Sway session", as
   fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: digest }));
   for (const args of [["setup", "--route", "agent-display"], ["display", "on"]]) {
     assert.equal(await run(b, args), 0, b.err.join(""));
+    assert.match(b.out.join(""), /running ardia-agent-display.service/);
+    if (args[0] === "setup") assert.match(b.out.join(""), /Plasma.*next start/);
     assert.equal(fs.readFileSync(unit, "utf8"), previous);
     assert.equal(JSON.parse(fs.readFileSync(route, "utf8")).display, digest);
     assert.equal(fs.readFileSync(dropIn, "utf8"), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
@@ -1013,7 +1027,9 @@ test("a service is reused only with our uid, our verified binary and the route's
     assert.equal(daemonMatches(found({ env: mixed }), linuxBinary(), { ...mixed, SWAYSOCK: "/other" }), false);
   }
   const gnome = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "GNOME" };
-  assert.ok(daemonMatches(found({ env: gnome }), linuxBinary(), { ...gnome, XDG_CURRENT_DESKTOP: "GNOME-Classic:GNOME" }));
+  for (const label of ["GNOME-Classic:GNOME", "GNOME:Cinnamon", "X-Cinnamon:GNOME"]) {
+    assert.ok(daemonMatches(found({ env: gnome }), linuxBinary(), { ...gnome, XDG_CURRENT_DESKTOP: label }), label);
+  }
   for (const name of ["GNOME:KDE", "KDE:GNOME"]) {
     const mixed = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name };
     assert.ok(daemonMatches(plasma, linuxBinary(), mixed));

@@ -257,26 +257,30 @@ export function isPlasma(env: Record<string, string>): boolean {
 }
 
 const WLROOTS = new Set(["sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
-const DESKTOP_MODES = new Set(["gnome", "cosmic", "x-cinnamon", "cinnamon"]);
 
-export function namedWlroots(env: Record<string, string>): string | undefined {
-  return desktops(env).find((name) => WLROOTS.has(name));
-}
-
-export function waylandCompositorHint(env: Record<string, string>): string | undefined {
+export function wlrootsName(env: Record<string, string>): string | undefined {
+  const named = desktops(env).find((name) => WLROOTS.has(name));
+  if (named !== undefined) return named;
+  if (isPlasma(env)) return undefined;
   if (env.SWAYSOCK) return "sway";
   if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
   if (env.NIRI_SOCKET) return "niri";
   return undefined;
 }
 
+export function isGnome(env: Record<string, string>): boolean {
+  return !isPlasma(env) && desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
+}
+
 function waylandDriverMode(env: Record<string, string>): string | undefined {
-  const compositor = namedWlroots(env);
+  const compositor = wlrootsName(env);
   if (compositor !== undefined) return compositor;
   if (isPlasma(env)) return "kde";
-  const modes = desktops(env).map((name) => name.startsWith("gnome-") ? "gnome" : name).filter((name) => DESKTOP_MODES.has(name));
-  if (modes.length === 0) return waylandCompositorHint(env);
-  return [...new Set(modes)].sort().join(":");
+  if (isGnome(env)) return "gnome";
+  const names = desktops(env);
+  if (names.includes("cosmic")) return "cosmic";
+  if (names.includes("cinnamon") || names.includes("x-cinnamon")) return "cinnamon";
+  return undefined;
 }
 
 export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
