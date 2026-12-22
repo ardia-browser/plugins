@@ -9,7 +9,7 @@ import { dumps, Float, type JsonObject, object, parse, type Value } from "./json
 import { spawnSync } from "node:child_process";
 import { isCompiledPath } from "./install.ts";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
-import { codeOf, errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
+import { baseName, codeOf, errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
 import { reprText, strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
@@ -111,7 +111,7 @@ function isPrivateName(suffix: string): boolean {
 }
 
 export function regularProfileFolder(name: Value | undefined): name is string {
-  if (typeof name !== "string" || name.includes("/") || name.includes("\0")) return false;
+  if (typeof name !== "string" || name.includes("/") || (WINDOWS && name.includes("\\")) || name.includes("\0")) return false;
   if (name === "Default") return true;
   if (!name.startsWith("Profile ") || name === "Profile ") return false;
   return !isPrivateName(name.slice("Profile ".length));
@@ -338,10 +338,6 @@ function profileDirs(chromium: string, session: JsonObject): [Value, string][] {
     out.push([byDir.has(name) ? (byDir.get(name) as Value) : name, entry]);
   }
   return out;
-}
-
-function baseName(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
 }
 
 function pickProfiles(found: [Value, string][], profile: string | undefined): [Value, string][] {

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, win32 } from "node:path";
 import { dumps, type JsonObject, object, parseText, type Value } from "./json.ts";
-import { errnoOf, home, join, strerror } from "./paths.ts";
+import { errnoOf, home, join, strerror, WINDOWS } from "./paths.ts";
 import { stepBoundary } from "./after-update.ts";
 import { CUA_VERSION, Refused, skillPack } from "./cua-skill.ts";
 import { chainIsSafe, commitPack, recoverAside, replaceFile, safeParent, SkillError } from "./skill-commit.ts";
@@ -436,14 +436,14 @@ export async function install(targets: string[], project: boolean, computerUse: 
     installed.push(absolute(folder));
     out.push(`${label}: ${folder}`);
     const companions = computerUse === "unless-opted-out" ? readMarker(folder)?.get("companions") ?? undefined : undefined;
-    if (computerUse === true || (computerUse === "unless-opted-out" && wantsCompanion(folder, companions))) {
+    if (!WINDOWS && (computerUse === true || (computerUse === "unless-opted-out" && wantsCompanion(folder, companions)))) {
       await stepBoundary();
       const [line, failed] = await companionLine(companionFolder(folder));
       out.push(`${label}: ${line}`);
       await stepBoundary();
       if (failed) status = 1;
       else noteCompanions(folder, [...COMPANIONS]);
-    } else if (computerUse === "unless-opted-out" && companions === undefined) {
+    } else if (!WINDOWS && computerUse === "unless-opted-out" && companions === undefined) {
       await stepBoundary();
       noteCompanions(folder, [...COMPANIONS]);
     }
@@ -493,6 +493,7 @@ function mentions(companions: Value, name: string): boolean {
 }
 
 function wantsCompanion(folder: string, companions: Value | undefined): boolean {
+  if (WINDOWS) return false;
   const cua = companionFolder(folder);
   const ours = !isLink(cua) && markedFiles(cua, CUA_SKILL) !== undefined;
   return (companions === undefined && !present(cua)) || (ours && (companions === undefined || mentions(companions, CUA_SKILL)));
@@ -534,7 +535,7 @@ export async function refresh(): Promise<Lines> {
       }
     }
     await stepBoundary();
-    if (companions === undefined) noteCompanions(folder, [...COMPANIONS]);
+    if (!WINDOWS && companions === undefined) noteCompanions(folder, [...COMPANIONS]);
   }
   await stepBoundary();
   saveRecord(remembered);

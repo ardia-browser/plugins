@@ -1,5 +1,5 @@
 import fs, { realpathSync } from "node:fs";
-import { getSystemErrorMessage } from "node:util";
+import { getSystemErrorMap, getSystemErrorMessage } from "node:util";
 import { closeWindows, directoryFlag, lockWindows, openWindows, renameWindows, windowsFootprint, windowsPathAt, windowsProcess } from "./windows.ts";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,6 +54,17 @@ type Native = {
 
 const EXPORTS: readonly (keyof Native)[] = ["peerUid", "peerPid", "interruptsIgnored", "openAt", "connectAt", "socketInfoAt", "openFileAt", "mkdirAt", "renameAt", "renamePaths", "unlinkAt", "sizeAt", "statAt", "armWatchdog", "disarmWatchdog", "registerGroup", "unregisterGroup", "renameExclusiveAt", "removeDirAt", "swapAt", "nonBlocking", "listAt", "lock", "watchLifeline", "writeSome", "strerror", "execProgram", "zoneName", "processInfo", "processBasicInfo", "accountHome", "confineProcess", "footprint", "pngUnfilter", "pngPackRgba", "pngCompare"];
 const ERRNO_NAMES = new Map<number, string>(Object.entries(constants.errno).map(([name, value]) => [value, name]));
+const SYSTEM_ERROR_MESSAGES = (() => {
+  const byCode = new Map<string, string>();
+  const byErrno = new Map<number, string>();
+  if (WINDOWS) {
+    for (const [code, [name, message]] of getSystemErrorMap()) {
+      byCode.set(name, message);
+      byErrno.set(Math.abs(code), message);
+    }
+  }
+  return { byCode, byErrno };
+})();
 const EWOULDBLOCK = constants.errno.EWOULDBLOCK ?? constants.errno.EAGAIN;
 
 export class LibcUnavailable extends Error {
@@ -348,7 +359,13 @@ export function writeWhole(fd: number, bytes: Uint8Array): void {
 }
 
 export function strerror(errno: number): string {
-  if (WINDOWS) return errno > 0 ? getSystemErrorMessage(-errno) : "Unknown error";
+  if (WINDOWS) {
+    if (errno <= 0) return "Unknown error";
+    const name = ERRNO_NAMES.get(errno);
+    return (name === undefined ? undefined : SYSTEM_ERROR_MESSAGES.byCode.get(name))
+      ?? SYSTEM_ERROR_MESSAGES.byErrno.get(errno)
+      ?? getSystemErrorMessage(-errno);
+  }
   const text = native().strerror(errno);
   if (typeof text === "number") throw errnoError(-text, "strerror_r");
   return text;

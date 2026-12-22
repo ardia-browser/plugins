@@ -1,6 +1,6 @@
 import { readlinkSync, realpathSync } from "node:fs";
 import { win32 } from "node:path";
-import { userInfo } from "node:os";
+import { constants, userInfo } from "node:os";
 import { decodeSurrogateEscape } from "./argv-bytes.ts";
 import { accountHomeOf } from "./libc.ts";
 
@@ -23,8 +23,14 @@ export function uid(): number {
 
 export { strerror } from "./libc.ts";
 
+const ERRNO_CODES = constants.errno as Record<string, number>;
+
 export function errnoOf(error: unknown): number {
-  const errno = (error as NodeJS.ErrnoException | undefined)?.errno;
+  const err = error as NodeJS.ErrnoException | undefined;
+  if (WINDOWS && typeof err?.code === "string" && Object.hasOwn(ERRNO_CODES, err.code)) {
+    return ERRNO_CODES[err.code] as number;
+  }
+  const errno = err?.errno;
   return typeof errno === "number" ? Math.abs(errno) : 0;
 }
 

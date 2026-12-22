@@ -8,7 +8,7 @@ import { call as callControl, ControlFailure, errorCode, type Failure, Unsendabl
 import { resolveRemoteHost } from "./remote.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { closePath, listAt, O_DIRECTORY, openAt, openPath, renamePaths } from "./libc.ts";
-import { expandUser, join, purePath } from "./paths.ts";
+import { baseName, expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
 import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
 import { strOf } from "./util/repr.ts";
@@ -463,7 +463,7 @@ function cmdCheck(args: Args, io: Io): number {
     try {
       const manifest = readManifest(target);
       problems = manifestProblems(args, manifest, { allowOfficial: !installed });
-      const folderName = target.slice(target.lastIndexOf("/") + 1);
+      const folderName = baseName(target);
       const id = manifestId(manifest);
       const field = manifest.get("manifest") === 3n ? "id" : "name";
       if (installed && id !== folderName) problems.push(`${field} is ${text(id ?? null)}, but its folder is ${folderName}`);

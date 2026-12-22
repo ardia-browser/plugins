@@ -304,6 +304,7 @@ export async function linkOnPipe(path: string, deadline: number): Promise<Link> 
         if (remaining <= 0) throw unreachable(`the ardia browse daemon pipe stayed busy (${busy.message})`);
         await wait(undefined, Math.min(deadline, performance.now() + delay));
         if (interrupted()) throw new Interrupted();
+        if (deadline <= performance.now()) throw unreachable(`the ardia browse daemon pipe stayed busy (${busy.message})`);
         delay = Math.min(delay * 2, 50);
         continue;
       }

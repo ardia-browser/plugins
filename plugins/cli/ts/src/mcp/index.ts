@@ -230,7 +230,7 @@ type PendingMcp = {
 
 class ReusedBeforeWriteError extends Error {}
 
-class PersistentDaemonConn {
+export class PersistentDaemonConn {
   private buffer: Buffer = Buffer.alloc(0);
   private closed = false;
   private retired = false;
@@ -360,7 +360,7 @@ class PersistentDaemonConn {
           this.bumpRef();
           return;
         }
-        if (frame.state === "partial") {
+        if (frame.state === "partial" || frame.state === "flushing") {
           this.failAll();
           return;
         }

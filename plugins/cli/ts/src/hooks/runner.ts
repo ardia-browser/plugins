@@ -1,6 +1,6 @@
 import { userInfo } from "node:os";
 import { dumps, type JsonObject, type Value } from "../json.ts";
-import { home } from "../paths.ts";
+import { home, WINDOWS } from "../paths.ts";
 import { MethodError, Unreachable } from "../stream.ts";
 import { exitStatus, type GroupChild, SpawnFailed, spawnGroup } from "../proc/group.ts";
 import { strerror } from "../paths.ts";
@@ -60,7 +60,7 @@ export function hookEnv(event: JsonObject, base: Record<string, string> = baseEn
 export function programArgv(program: readonly string[]): string[] {
   const [first, ...rest] = program as [string, ...string[]];
   if (!first.startsWith("~")) return [first, ...rest];
-  const slash = first.indexOf("/");
+  const slash = WINDOWS ? first.search(/[\\/]/u) : first.indexOf("/");
   const user = slash < 0 ? first.slice(1) : first.slice(1, slash);
   const tail = slash < 0 ? "" : first.slice(slash);
   let base: string | undefined;

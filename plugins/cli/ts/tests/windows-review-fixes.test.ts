@@ -3,22 +3,32 @@ import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Found } from "../src/browse/args.ts";
 import { pyResolve } from "../src/browse/commands/ctx.ts";
 import { BrowseError } from "../src/browse/errors.ts";
-import { Absent, linkOnPipe } from "../src/browse/exchange.ts";
+import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
+import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
+import { controlSocket } from "../src/browse/state/apptabs.ts";
+import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
-import { SessionDaemon } from "../src/mcp/index.ts";
+import { PersistentDaemonConn, SessionDaemon } from "../src/mcp/index.ts";
+import { errnoOf, strerror } from "../src/paths.ts";
 import { spawnGroup } from "../src/proc/group.ts";
 import type { Build } from "../src/scripts/build.ts";
+import { displayPath, relpath } from "../src/scripts/sourcemap.ts";
 import { Store } from "../src/scripts/store.ts";
 import { newMeta } from "../src/scripts/userscript.ts";
+import { SKILL_FILES } from "../src/skill-files.ts";
+import { stale } from "../src/skill-gen.ts";
+import * as skills from "../src/skills.ts";
 import { controlFilePath } from "../src/socket-folder.ts";
+import { extractMembers } from "../src/tar.ts";
+import { mkdirs, nameOf, parentOf } from "../src/util/os-errors.ts";
 import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
 import { INVALID_HANDLE, ownerOnlyPipe, WindowsJob } from "../src/windows.ts";
 
@@ -330,5 +340,159 @@ windows("linkOnPipe surfaces daemon_unreachable instead of Absent when a live pi
   } finally {
     client.destroy();
     server.destroy();
+  }
+});
+
+test("PersistentDaemonConn closes the link when aborting or timing out a flushing frame", async () => {
+  for (const mode of ["abort", "timeout"] as const) {
+    const link = new Link();
+    let terminated = 0;
+    const writes: Uint8Array[] = [];
+    link.socket = {
+      write: (bytes) => {
+        writes.push(bytes);
+        return null;
+      },
+      pause: () => {},
+      resume: () => {},
+      ref: () => {},
+      unref: () => {},
+      terminate: () => {
+        terminated += 1;
+      },
+    };
+    const conn = new PersistentDaemonConn(link, () => {}, () => {}, () => {});
+    const line = Buffer.from('{"argv":["click","#buy"]}\n', "utf8");
+    const controller = new AbortController();
+    const request = conn.request(line, 1, "click", mode === "timeout" ? 0.02 : 5, false, controller.signal);
+    expect(link.queuedBytes).toBe(line.length);
+    if (mode === "abort") controller.abort();
+    await expect(request).rejects.toThrow();
+    expect(terminated).toBe(1);
+    expect(writes).toHaveLength(1);
+    expect(link.queuedBytes).toBe(0);
+  }
+});
+
+windows("linkOnPipe stops immediately when EBUSY backoff consumes the deadline", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-browse-busy-deadline-" + randomUUID();
+  const handle = ownerOnlyPipe(pipe, true);
+  expect(handle).not.toBe(INVALID_HANDLE);
+  const server = new PipeSocket(handle);
+  const accept = server.accept();
+  const client = new PipeSocket(pipe);
+  const nowSpy = spyOn(performance, "now");
+  let ticks = 0;
+  nowSpy.mockImplementation(() => {
+    ticks += 1;
+    return ticks <= 2 ? 0 : 100;
+  });
+  try {
+    await Promise.all([accept, once(client, "connect")]);
+    let caught: unknown;
+    try {
+      await linkOnPipe(pipe, 50);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(BrowseError);
+    expect(caught).not.toBeInstanceOf(Absent);
+    expect((caught as BrowseError).fallback).toBe("daemon_unreachable");
+  } finally {
+    nowSpy.mockRestore();
+    client.destroy();
+    server.destroy();
+  }
+});
+
+windows("Windows errnoOf, strerror, and mkdirs map libuv codes to POSIX constants", () => {
+  const error = Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT", errno: -4058 });
+  expect(errnoOf(error)).toBe(osConstants.errno.ENOENT);
+  expect(strerror(osConstants.errno.ENOENT)).toBe("no such file or directory");
+  expect(strerror(4058)).toBe("no such file or directory");
+  expect(parentOf("C:\\alpha\\beta\\file.txt")).toBe("C:\\alpha\\beta");
+  expect(nameOf("C:\\alpha\\beta\\file.txt")).toBe("file.txt");
+  const root = mkdtempSync(join(tmpdir(), "ardia-mkdirs-win-"));
+  try {
+    const nested = join(root, "a", "b", "c");
+    mkdirs(nested, true, true);
+    expect(readdirSync(join(root, "a", "b"))).toEqual(["c"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("Windows path helpers handle backslashes, case-insensitive shot keys, and USERPROFILE", () => {
+  expect(relpath("C:\\repo\\src\\index.ts", "C:\\repo")).toBe("src\\index.ts");
+  expect(displayPath("C:\\repo", "C:\\repo\\src\\index.ts")).toBe("C:\\repo\\src\\index.ts");
+  expect(displayPath(process.cwd(), join(process.cwd(), "src", "index.ts"))).toBe("src\\index.ts");
+  const state = {} as State;
+  const saved = rememberShot(state, "C:\\Temp\\Shot.PNG", { path: "C:\\Temp\\Shot.PNG" });
+  expect(saved).not.toBeNull();
+  expect(shotTaken(state, "c:/temp/shot.png")).toBe(saved);
+  const previousHome = process.env["HOME"];
+  const previousProfile = process.env["USERPROFILE"];
+  delete process.env["HOME"];
+  process.env["USERPROFILE"] = "C:\\Users\\Tester";
+  try {
+    const sock = controlSocket({
+      endpoint: { source: "--port 9222", explicit: true } as never,
+      caller: null,
+      dataDir: "~\\ArdiaData",
+      targetInfos: new Map(),
+      appTabs: new Map(),
+      appGenerations: new Map(),
+    });
+    expect(sock).toContain("\\\\.\\pipe\\ardia-control-");
+  } finally {
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
+    if (previousProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = previousProfile;
+  }
+  const dest = mkdtempSync(join(tmpdir(), "ardia-tar-win-"));
+  try {
+    extractMembers(dest, [
+      { name: "dir/file.txt", type: "0", mode: 0o644, mtime: 1_700_000_000, size: 2, data: Buffer.from("ok"), linkname: "" },
+    ]);
+    expect(readFileSync(join(dest, "dir", "file.txt"), "utf8")).toBe("ok");
+  } finally {
+    rmSync(dest, { recursive: true, force: true });
+  }
+});
+
+test("skill-gen ignores CRLF line endings when checking staleness", () => {
+  const folder = mkdtempSync(join(tmpdir(), "ardia-skill-crlf-"));
+  try {
+    for (const [name, text] of SKILL_FILES) {
+      const target = join(folder, name);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, text.replace(/\r?\n/g, "\r\n"), "utf8");
+    }
+    expect(stale(folder)).toEqual([]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+windows("skills.install skips fetching cua-driver on Windows", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-skills-win-"));
+  const previousCwd = process.cwd();
+  const previousCliHome = process.env["ARDIA_CLI_HOME"];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(() => Promise.reject(new Error("fetch must not be called on Windows")));
+  process.env["ARDIA_CLI_HOME"] = join(root, "cli-home");
+  process.chdir(root);
+  try {
+    const result = await skills.install(["general"], true, true);
+    expect(result.status).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.out.some((line) => line.includes("cua-driver"))).toBe(false);
+    expect(readdirSync(join(root, ".agents", "skills"))).toEqual(["ardia"]);
+  } finally {
+    fetchSpy.mockRestore();
+    process.chdir(previousCwd);
+    if (previousCliHome === undefined) delete process.env["ARDIA_CLI_HOME"];
+    else process.env["ARDIA_CLI_HOME"] = previousCliHome;
+    rmSync(root, { recursive: true, force: true });
   }
 });

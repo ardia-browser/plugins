@@ -83,6 +83,10 @@ function numberOf(value: unknown): number | null {
   return given !== null && given !== undefined && Number.isFinite(number) && number > 0 ? number : null;
 }
 
+function shotKey(file: string): string {
+  return process.platform === "win32" ? nodePath.resolve(file).toLowerCase() : file;
+}
+
 export function rememberShot(state: State, file: string, data: unknown): DisplayImage | null {
   if (!SHOT_EXTENSION.test(file) || file.length > DISPLAY_PATH_LIMIT || file.includes("\0")) return null;
   const facts = data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
@@ -92,14 +96,15 @@ export function rememberShot(state: State, file: string, data: unknown): Display
     shots = new Map();
     shotsTaken.set(state, shots);
   }
-  shots.delete(file);
-  shots.set(file, shot);
+  const key = shotKey(file);
+  shots.delete(key);
+  shots.set(key, shot);
   while (shots.size > SHOTS_KEPT) shots.delete(shots.keys().next().value as string);
   return shot;
 }
 
 export function shotTaken(state: State, file: string): DisplayImage | null {
-  return shotsTaken.get(state)?.get(file) ?? null;
+  return shotsTaken.get(state)?.get(shotKey(file)) ?? null;
 }
 
 export const LIGHT_CALLS: ReadonlySet<string> = new Set(["click", "dblclick", "fill", "type", "press", "keyboard", "mouse", "select", "check", "uncheck", "hover", "focus", "scroll"]);

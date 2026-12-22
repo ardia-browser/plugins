@@ -839,7 +839,7 @@ export async function runStdio(found: Found, secrets: Secrets, call: Call): Prom
         maybeDrainComplete();
         return;
       }
-      if (slot.frame !== null && slot.frame.state === "partial") {
+      if (slot.frame !== null && (slot.frame.state === "partial" || slot.frame.state === "flushing")) {
         releaseSlot(slot);
         writer.writeLine({ id: slot.callerId, ok: false, exit: 130, out: "", err: "cancelled\n", code: "interrupted" });
         cutLinks.get(slot.link)?.("a cancelled request was cut off mid-write, so its connection to the browse daemon was closed");
@@ -1052,7 +1052,7 @@ export async function runStdio(found: Found, secrets: Secrets, call: Call): Prom
           return;
         }
         writer.writeLine(stalledSlotResult(slot.callerId, slot.command, seconds));
-        if (frame.state === "partial") {
+        if (frame.state === "partial" || frame.state === "flushing") {
           cutLinks.get(sentOn)?.("a timed-out request was cut off mid-write, so its connection to the browse daemon was closed");
           maybeDrainComplete();
           return;
