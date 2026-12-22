@@ -584,7 +584,8 @@ export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
   const params: Record<string, unknown> = { printBackground: true, landscape };
   const rawFormat = options["format"];
   if (typeof rawFormat === "string") {
-    const size = PDF_FORMATS[rawFormat.trim().toLowerCase()];
+    const formatName = rawFormat.trim().toLowerCase();
+    const size = Object.hasOwn(PDF_FORMATS, formatName) ? PDF_FORMATS[formatName] : undefined;
     if (!size) throw new Usage(`--format takes ${Object.keys(PDF_FORMATS).join(", ")}`);
     params["paperWidth"] = size[0];
     params["paperHeight"] = size[1];

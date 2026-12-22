@@ -332,6 +332,7 @@ describe("screenshot, pdf, diff, highlight", () => {
     expect((await cmdPdf(ctx, ["out/a4-land.pdf", "--format", "a4", "--landscape"])).text).toBe("✓ PDF saved to out/a4-land.pdf");
     expect(browser.sent.at(-1)?.params).toEqual({ printBackground: true, landscape: true, paperWidth: 8.27, paperHeight: 11.7 });
     await expect(cmdPdf(ctx, ["out/bad.pdf", "--format", "B5"])).rejects.toThrow("--format takes letter, legal, tabloid, ledger, a0, a1, a2, a3, a4, a5, a6");
+    await expect(cmdPdf(ctx, ["out/bad.pdf", "--format", "constructor"])).rejects.toThrow("--format takes letter, legal, tabloid, ledger, a0, a1, a2, a3, a4, a5, a6");
     await expect(cmdPdf(ctx, [])).rejects.toThrow("Usage: ardia browse pdf <path>");
   });
 
