@@ -577,10 +577,19 @@ const PDF_FORMATS: Readonly<Record<string, readonly [number, number]>> = {
   a6: [4.13, 5.83],
 };
 
+const LANDSCAPE_ON = `(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("@page { size: landscape !important }");
+  sheet.ardiaLandscape = true;
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})()`;
+const LANDSCAPE_OFF = "void (document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => !sheet.ardiaLandscape))";
+
 export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, { "--landscape": "bool", "--format": "value" });
   if (args.length === 0) throw new BrowseError("Usage: ardia browse pdf <path>");
   const landscape = Boolean(options["landscape"]);
+  let sideways = landscape;
   const params: Record<string, unknown> = { printBackground: true, landscape };
   const rawFormat = options["format"];
   if (typeof rawFormat === "string") {
@@ -589,11 +598,18 @@ export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
     if (!size) throw new Usage(`--format takes ${Object.keys(PDF_FORMATS).join(", ")}`);
     params["paperWidth"] = size[0];
     params["paperHeight"] = size[1];
+    sideways ||= size[0] > size[1];
   } else if (!landscape) {
     params["preferCSSPageSize"] = true;
   }
   const page = await ctx.state.page();
-  const result = await page.send("Page.printToPDF", params, { timeout: 120 });
+  if (sideways) await page.send("Runtime.evaluate", { expression: LANDSCAPE_ON, returnByValue: true });
+  let result: Json;
+  try {
+    result = await page.send("Page.printToPDF", params, { timeout: 120 });
+  } finally {
+    if (sideways) await page.send("Runtime.evaluate", { expression: LANDSCAPE_OFF, returnByValue: true }).catch(() => undefined);
+  }
   const file = ctx.path(args[0] as string);
   makeParents(file);
   writeBytes(file, Buffer.from(String(result["data"] ?? ""), "base64"));
