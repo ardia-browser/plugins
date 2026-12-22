@@ -566,6 +566,11 @@ describe("page and tab helpers", () => {
     expect(argvOf(requests).at(-1)).toEqual(["read", "https://a.test", "--timeout", "5000"]);
   });
 
+  test("readUrls with a timeout still reads the options its object inherits", async () => {
+    const { requests } = await once("await readUrls(['https://a.test'], Object.create({ selector: 'main', concurrency: 2, maxChars: 500, timeout: 5000 }));", () => ({ ok: true, text: "", data: { results: [] } }));
+    expect(parseReadUrls((argvOf(requests)[0] as string[]).slice(1))).toEqual({ args: ["https://a.test"], selector: "main", concurrency: 2, timeout: 5, given: 500 });
+  });
+
   test("readUrls refuses a timeout read-urls would clamp, before it fetches anything", async () => {
     for (const given of ["20", "999", "60001", "0", "NaN", "'5s'"]) {
       const { requests, result } = await once(`await readUrls(['https://a.test'], { timeout: ${given} });`);
