@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import net, { type Socket } from "node:net";
 import { win32 } from "node:path";
 import { Duplex } from "node:stream";
 import { ptr } from "bun:ffi";
@@ -301,5 +301,6 @@ export class WindowsPipeServer {
 export type LocalSocket = Socket | PipeSocket;
 
 export function connectLocal(path: string, allowHalfOpen = false): LocalSocket {
-  return isWindowsPipe(path) ? new PipeSocket(path) : createConnection({ path, allowHalfOpen });
+  if (isWindowsPipe(path)) return new PipeSocket(path);
+  return allowHalfOpen ? net.connect({ path, allowHalfOpen: true }) : net.connect(path);
 }
