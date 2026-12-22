@@ -563,11 +563,36 @@ async function framedScreenshot(ctx: Ctx, want: Framed): Promise<Result> {
   return new Result(result, lines.join("\n"), rows !== null);
 }
 
+const PDF_FORMATS: Readonly<Record<string, readonly [number, number]>> = {
+  letter: [8.5, 11],
+  legal: [8.5, 14],
+  tabloid: [11, 17],
+  ledger: [17, 11],
+  a0: [33.1, 46.8],
+  a1: [23.4, 33.1],
+  a2: [16.54, 23.4],
+  a3: [11.7, 16.54],
+  a4: [8.27, 11.7],
+  a5: [5.83, 8.27],
+  a6: [4.13, 5.83],
+};
+
 export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, { "--landscape": "bool", "--format": "value" });
   if (args.length === 0) throw new BrowseError("Usage: ardia browse pdf <path>");
+  const landscape = Boolean(options["landscape"]);
+  const params: Record<string, unknown> = { printBackground: true, landscape };
+  const rawFormat = options["format"];
+  if (typeof rawFormat === "string") {
+    const size = PDF_FORMATS[rawFormat.trim().toLowerCase()];
+    if (!size) throw new Usage(`--format takes ${Object.keys(PDF_FORMATS).join(", ")}`);
+    params["paperWidth"] = size[0];
+    params["paperHeight"] = size[1];
+  } else if (!landscape) {
+    params["preferCSSPageSize"] = true;
+  }
   const page = await ctx.state.page();
-  const result = await page.send("Page.printToPDF", { printBackground: true, landscape: Boolean(options["landscape"]) }, { timeout: 120 });
+  const result = await page.send("Page.printToPDF", params, { timeout: 120 });
   const file = ctx.path(args[0] as string);
   makeParents(file);
   writeBytes(file, Buffer.from(String(result["data"] ?? ""), "base64"));

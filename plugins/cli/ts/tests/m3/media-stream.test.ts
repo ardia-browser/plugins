@@ -320,11 +320,18 @@ describe("screenshot, pdf, diff, highlight", () => {
     });
   });
 
-  test("pdf prints with backgrounds and writes the file", async () => {
+  test("pdf prints with backgrounds, honors --format and CSS @page size, and writes the file", async () => {
     const { browser, ctx } = rig((method) => (method === "Page.printToPDF" ? { data: Buffer.from("%PDF-1.4").toString("base64") } : undefined));
     expect((await cmdPdf(ctx, ["out/page.pdf", "--landscape"])).text).toBe("✓ PDF saved to out/page.pdf");
     expect(fs.readFileSync(ctx.path("out/page.pdf"), "utf8")).toBe("%PDF-1.4");
-    expect(browser.sent.find((entry) => entry.method === "Page.printToPDF")?.params).toEqual({ printBackground: true, landscape: true });
+    expect(browser.sent.at(-1)?.params).toEqual({ printBackground: true, landscape: true });
+    expect((await cmdPdf(ctx, ["out/css.pdf"])).text).toBe("✓ PDF saved to out/css.pdf");
+    expect(browser.sent.at(-1)?.params).toEqual({ printBackground: true, landscape: false, preferCSSPageSize: true });
+    expect((await cmdPdf(ctx, ["out/a4.pdf", "--format", "A4"])).text).toBe("✓ PDF saved to out/a4.pdf");
+    expect(browser.sent.at(-1)?.params).toEqual({ printBackground: true, landscape: false, paperWidth: 8.27, paperHeight: 11.7 });
+    expect((await cmdPdf(ctx, ["out/a4-land.pdf", "--format", "a4", "--landscape"])).text).toBe("✓ PDF saved to out/a4-land.pdf");
+    expect(browser.sent.at(-1)?.params).toEqual({ printBackground: true, landscape: true, paperWidth: 8.27, paperHeight: 11.7 });
+    await expect(cmdPdf(ctx, ["out/bad.pdf", "--format", "B5"])).rejects.toThrow("--format takes letter, legal, tabloid, ledger, a0, a1, a2, a3, a4, a5, a6");
     await expect(cmdPdf(ctx, [])).rejects.toThrow("Usage: ardia browse pdf <path>");
   });
 
