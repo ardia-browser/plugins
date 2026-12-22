@@ -40,9 +40,10 @@ describe("page.pdf in the prelude", () => {
   test("a call without a path still sends one, ahead of the format and landscape flags", async () => {
     const { requests } = await runMock('await page.pdf({ format: "A4", landscape: true }); await page.pdf(); await page.pdf("mine.pdf")', () => ok({ path: "x" }));
     const [flagged, bare, named] = calls(requests);
-    expect(flagged).toEqual(["pdf", expect.stringMatching(/^page-\d+\.pdf$/), "--format", "A4", "--landscape"]);
-    expect(bare).toEqual(["pdf", expect.stringMatching(/^page-\d+\.pdf$/)]);
+    expect(flagged).toEqual(["pdf", expect.stringMatching(/^page-\d+-[a-z0-9]+\.pdf$/), "--format", "A4", "--landscape"]);
+    expect(bare).toEqual(["pdf", expect.stringMatching(/^page-\d+-[a-z0-9]+\.pdf$/)]);
     expect(named).toEqual(["pdf", "mine.pdf"]);
+    expect(flagged?.[1]).not.toBe(bare?.[1]);
   });
 });
 

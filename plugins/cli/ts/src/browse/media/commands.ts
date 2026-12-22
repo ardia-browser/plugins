@@ -3,6 +3,7 @@ import path from "node:path";
 import { Float, floatRepr } from "../../json.ts";
 import { errnoOf, strerror } from "../../paths.ts";
 import { pythonOsError } from "../../printable.ts";
+import { shield } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { register } from "../commands/index.ts";
 import { need, parse, SELECTOR_ALIAS, SELECTOR_FLAG } from "../commands/parse.ts";
@@ -577,13 +578,13 @@ const PDF_FORMATS: Readonly<Record<string, readonly [number, number]>> = {
   a6: [4.13, 5.83],
 };
 
-const LANDSCAPE_ON = `(() => {
+const LANDSCAPE_ON = `() => {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync("@page { size: landscape !important }");
   sheet.ardiaLandscape = true;
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-})()`;
-const LANDSCAPE_OFF = "void (document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => !sheet.ardiaLandscape))";
+}`;
+const LANDSCAPE_OFF = "() => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => !sheet.ardiaLandscape); }";
 
 export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, args] = parse(argv, { "--landscape": "bool", "--format": "value" });
@@ -603,12 +604,12 @@ export async function cmdPdf(ctx: Ctx, argv: string[]): Promise<Result> {
     params["preferCSSPageSize"] = true;
   }
   const page = await ctx.state.page();
-  if (sideways) await page.send("Runtime.evaluate", { expression: LANDSCAPE_ON, returnByValue: true });
   let result: Json;
   try {
+    if (sideways) await page.call(LANDSCAPE_ON, [], { frame: page.mainFrame });
     result = await page.send("Page.printToPDF", params, { timeout: 120 });
   } finally {
-    if (sideways) await page.send("Runtime.evaluate", { expression: LANDSCAPE_OFF, returnByValue: true }).catch(() => undefined);
+    if (sideways) await shield(() => page.call(LANDSCAPE_OFF, [], { frame: page.mainFrame, timeout: 5 }).catch(() => undefined));
   }
   const file = ctx.path(args[0] as string);
   makeParents(file);
