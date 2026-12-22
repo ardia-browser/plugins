@@ -571,11 +571,11 @@ describe("page and tab helpers", () => {
     expect(parseReadUrls((argvOf(requests)[0] as string[]).slice(1))).toEqual({ args: ["https://a.test"], selector: "main", concurrency: 2, timeout: 5, given: 500 });
   });
 
-  test("readUrls refuses a timeout read-urls would clamp, before it fetches anything", async () => {
-    for (const given of ["20", "999", "60001", "0", "NaN", "'5s'"]) {
+  test("readUrls refuses a timeout read-urls would clamp or read would refuse, before it fetches anything", async () => {
+    for (const given of ["20", "999", "2500.5", "60001", "0", "NaN", "'5s'"]) {
       const { requests, result } = await once(`await readUrls(['https://a.test'], { timeout: ${given} });`);
       expect(requests).toEqual([]);
-      expect(JSON.stringify(result)).toContain("readUrls() takes timeout as milliseconds from 1000 to 60000, not ");
+      expect(JSON.stringify(result)).toContain("readUrls() takes timeout as whole milliseconds from 1000 to 60000, not ");
     }
   });
 

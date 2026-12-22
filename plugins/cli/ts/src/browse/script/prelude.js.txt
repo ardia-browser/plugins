@@ -238,8 +238,8 @@
   const readUrlsTimeout = (options) => {
     if (options.timeout === undefined || options.timeout === null) return [];
     const ms = options.timeout;
-    if (typeof ms !== "number" || !(ms >= MIN_READ_URLS_TIMEOUT_MS && ms <= MAX_READ_URLS_TIMEOUT_MS)) {
-      throw new TypeError(`readUrls() takes timeout as milliseconds from ${MIN_READ_URLS_TIMEOUT_MS} to ${MAX_READ_URLS_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
+    if (!Number.isInteger(ms) || ms < MIN_READ_URLS_TIMEOUT_MS || ms > MAX_READ_URLS_TIMEOUT_MS) {
+      throw new TypeError(`readUrls() takes timeout as whole milliseconds from ${MIN_READ_URLS_TIMEOUT_MS} to ${MAX_READ_URLS_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
     }
     return ["--timeout", String(ms / 1000)];
   };
