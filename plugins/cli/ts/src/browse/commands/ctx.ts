@@ -7,7 +7,7 @@ import type { State } from "../state/state.ts";
 const WINDOWS = process.platform === "win32";
 const SEPARATORS = WINDOWS ? /[\\/]/u : /\//u;
 
-function expandUser(value: string): string {
+export function expandUser(value: string): string {
   if (!value.startsWith("~")) return value;
   const cut = value.search(SEPARATORS);
   const user = cut < 0 ? value.slice(1) : value.slice(1, cut);

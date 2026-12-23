@@ -1,4 +1,5 @@
 import { codeLine } from "../browse/commands/batch-line.ts";
+import { expandUser } from "../browse/commands/ctx.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -474,12 +475,6 @@ function validImageMagic(bytes: Buffer, mimeType: string): boolean {
     return bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
   }
   return false;
-}
-
-function expandUser(given: string): string {
-  if (given === "~") return os.homedir();
-  if (given.startsWith("~/")) return path.join(os.homedir(), given.slice(2));
-  return given;
 }
 
 async function inlineImage(out: string): Promise<ToolContent | null> {

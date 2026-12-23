@@ -9,10 +9,11 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Found } from "../src/browse/args.ts";
 import { saveText } from "../src/browse/commands/batch.ts";
-import { pyResolve } from "../src/browse/commands/ctx.ts";
+import { Ctx, pyResolve } from "../src/browse/commands/ctx.ts";
 import * as daemonStart from "../src/browse/daemon/spawn.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { fixtureDir } from "../src/browse/flows/fixture.ts";
+import { defaultPath } from "../src/browse/media/paths.ts";
 import { encodePng, Image } from "../src/browse/media/png.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
@@ -27,7 +28,7 @@ import { history } from "../src/browsing.ts";
 import { ControlFailure, dataRoot, socketFile, withSession } from "../src/control.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
 import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
-import { readDisplayImage } from "../src/mcp/server.ts";
+import { readDisplayImage, screenshotRoots } from "../src/mcp/server.ts";
 import type { DisplayRef } from "../src/mcp/tools.ts";
 import { errnoOf, strerror, windowsName } from "../src/paths.ts";
 import { copyTree } from "../src/plugins-cli.ts";
@@ -42,6 +43,7 @@ import { stale } from "../src/skill-gen.ts";
 import * as skills from "../src/skills.ts";
 import { controlFilePath } from "../src/socket-folder.ts";
 import { extractMembers } from "../src/tar.ts";
+import { logsRequest } from "../src/otlp.ts";
 import { readConsent } from "../src/telemetry.ts";
 import { mkdirs, nameOf, parentOf } from "../src/util/os-errors.ts";
 import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
@@ -1007,6 +1009,34 @@ windows("the sharing choice Ardia saved is read on Windows", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a kept screenshot in a folder under ~ is still shown", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-home-shots-"));
+  const previous = process.env["HOME"];
+  const env = { AGENT_BROWSER_SCREENSHOT_DIR: `~${sep}shots` };
+  process.env["HOME"] = root;
+  try {
+    const taken = defaultPath(new Ctx({} as State, {}, tmpdir(), env, null), "png");
+    expect(existsSync(join(root, "shots"))).toBe(true);
+    writeFileSync(taken, encodePng(new Image(30, 20, new Uint8Array(30 * 20 * 4).fill(200))));
+    const kept = snapshotShot({ path: taken, scale: null, dpr: null, viewport: null, image: null, region: null }, dirname(taken)) as DisplayRef;
+    expect(await readDisplayImage(kept, screenshotRoots(env, tmpdir()))).toMatchObject({ mimeType: "image/png", width: 30, height: 20 });
+  } finally {
+    if (previous === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("shared usage names the system it came from", () => {
+  const named: Partial<Record<NodeJS.Platform, [string, string]>> = { win32: ["Windows", "windows"], darwin: ["macOS", "darwin"], linux: ["Linux", "linux"] };
+  const [os, osType] = named[process.platform] ?? [];
+  const record = new Map<string, string>([["timestamp", "2026-12-23T00:00:00Z"], ["event", "cli_command"], ["uuid", randomUUID()], ["distinct_id", randomUUID()]]);
+  const sent = JSON.parse(logsRequest("test", [record]).toString("utf8"));
+  const values = (attributes: { key: string; value: { stringValue?: string } }[]) => Object.fromEntries(attributes.map((item) => [item.key, item.value.stringValue]));
+  expect(values(sent.resourceLogs[0].resource.attributes)["os.type"]).toBe(osType);
+  expect(values(sent.resourceLogs[0].scopeLogs[0].logRecords[0].attributes)["$os"]).toBe(os);
 });
 
 test.skipIf(process.platform === "win32")("macOS and Linux read a leading ~ as they did before Windows support", () => {
