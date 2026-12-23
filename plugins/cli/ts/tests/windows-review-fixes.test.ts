@@ -3,7 +3,7 @@ import "./libc-loaded.ts";
 import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,9 +13,10 @@ import { pyResolve } from "../src/browse/commands/ctx.ts";
 import * as daemonStart from "../src/browse/daemon/spawn.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { fixtureDir } from "../src/browse/flows/fixture.ts";
+import { encodePng, Image } from "../src/browse/media/png.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
-import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
+import { rememberShot, shotTaken, snapshotShot } from "../src/browse/script/script.ts";
 import { ControlMissing, fromControl } from "../src/browse/endpoint.ts";
 import { closeFd, openDir, recoverAsides } from "../src/scripts/store-fs.ts";
 import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
@@ -26,6 +27,8 @@ import { history } from "../src/browsing.ts";
 import { ControlFailure, dataRoot, socketFile, withSession } from "../src/control.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
 import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
+import { readDisplayImage } from "../src/mcp/server.ts";
+import type { DisplayRef } from "../src/mcp/tools.ts";
 import { errnoOf, strerror, windowsName } from "../src/paths.ts";
 import { copyTree } from "../src/plugins-cli.ts";
 import { spawnGroup } from "../src/proc/group.ts";
@@ -39,6 +42,7 @@ import { stale } from "../src/skill-gen.ts";
 import * as skills from "../src/skills.ts";
 import { controlFilePath } from "../src/socket-folder.ts";
 import { extractMembers } from "../src/tar.ts";
+import { readConsent } from "../src/telemetry.ts";
 import { mkdirs, nameOf, parentOf } from "../src/util/os-errors.ts";
 import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
 import { INVALID_HANDLE, ownerOnlyPipe, win32Api, WindowsJob } from "../src/windows.ts";
@@ -974,6 +978,34 @@ test("SessionDaemon aborts a shared persistent link only when closed or all wait
     expect(seen[1]?.aborted).toBe(true);
   } finally {
     daemon.close();
+  }
+});
+
+windows("an older screenshot the daemon kept is still shown on Windows, and only that exact file", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-kept-shot-"));
+  try {
+    const taken = join(root, "taken.png");
+    writeFileSync(taken, encodePng(new Image(30, 20, new Uint8Array(30 * 20 * 4).fill(200))));
+    const kept = snapshotShot({ path: taken, scale: null, dpr: null, viewport: null, image: null, region: null }, root) as DisplayRef;
+    const roots = [realpathSync(root)];
+    expect(await readDisplayImage(kept, roots)).toMatchObject({ mimeType: "image/png", width: 30, height: 20 });
+    expect(await readDisplayImage({ ...kept, ino: "1" }, roots)).toBeNull();
+    expect(await readDisplayImage({ ...kept, size: (kept.size as number) + 1 }, roots)).toBeNull();
+    expect(await readDisplayImage(kept, [join(realpathSync(root), "elsewhere")])).toBeNull();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("the sharing choice Ardia saved is read on Windows", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-consent-"));
+  try {
+    for (const sharing of [true, false]) {
+      writeFileSync(join(root, "telemetry.json"), JSON.stringify({ sharing, installId: "0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0" }));
+      expect(readConsent(root)?.get("sharing")).toBe(sharing);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
