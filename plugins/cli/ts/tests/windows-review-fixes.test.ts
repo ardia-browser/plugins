@@ -3,7 +3,7 @@ import "./libc-loaded.ts";
 import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -657,11 +657,8 @@ test.skipIf(process.getuid?.() === 0)("a replaced folder that can't be deleted n
   mkdirSync(join(scriptsDir, "one"), { recursive: true });
   mkdirSync(stuck);
   writeFileSync(join(stuck, "script.js"), "old");
-  if (process.platform === "win32") {
-    for (const [path, right] of [[join(stuck, "script.js"), "DE"], [stuck, "DC"]] as const) {
-      expect(Bun.spawnSync(["icacls", path, "/deny", `*S-1-1-0:(${right})`], { timeout: 30_000 }).exitCode).toBe(0);
-    }
-  } else chmodSync(stuck, 0o500);
+  const refused = process.platform === "win32" ? spyOn(fs, "unlinkSync").mockImplementation(() => { throw Object.assign(new Error("in use"), { code: "EBUSY" }); }) : undefined;
+  if (!refused) chmodSync(stuck, 0o500);
   const parent = openPath(root, O_DIRECTORY);
   const dir = openDir(parent, "Scripts", false);
   try {
@@ -673,8 +670,8 @@ test.skipIf(process.getuid?.() === 0)("a replaced folder that can't be deleted n
   } finally {
     closeFd(dir);
     closePath(parent);
-    if (process.platform === "win32") Bun.spawnSync(["icacls", scriptsDir, "/reset", "/T", "/C"], { timeout: 30_000 });
-    else for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
+    refused?.mockRestore();
+    if (!refused) for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
     rmSync(root, { recursive: true, force: true });
   }
 });
