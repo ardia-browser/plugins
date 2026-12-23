@@ -189,7 +189,7 @@ export class Daemon {
       this.lockFile = { dev: held.dev, ino: held.ino };
     }
     this.state = new State(
-      { session: config.session, key: config.key, owner: config.owner, browseFd: this.dirFd, noAutoDialog: config.noAutoDialog, pinTab: config.pinTab, dataDir: config.dataDir, dataRoot: config.dataRoot },
+      { session: config.session, key: config.key, owner: config.owner, browseFd: this.dirFd, noAutoDialog: config.noAutoDialog, pinTab: config.pinTab, backgroundOnly: config.backgroundOnly, dataDir: config.dataDir, dataRoot: config.dataRoot },
       () => this.resolveEndpoint(),
     );
     bindCommandLock(this.state, this.lock);

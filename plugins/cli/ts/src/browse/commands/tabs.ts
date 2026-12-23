@@ -1,5 +1,5 @@
 import { quote } from "../../json.ts";
-import { type Browser } from "../cdp/browser.ts";
+import { BACKGROUND_ONLY_ERROR, type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
@@ -23,12 +23,36 @@ function abandonedTab(ctx: Ctx): (targetId: string) => void {
 
 export function tabLine(tab: TabRow, _session: string): string {
   const notes: string[] = [];
+  if (tab["leasedBy"]) notes.push(tab["leasedBySession"] ? "controlled by this session" : `controlled by session ${String(tab["leasedBy"])} (locked)`);
   if (tab.openedBy) notes.push(tab.openedBySession ? "opened by this session" : `opened by session ${tab.openedBy}`);
-  const users = (Array.isArray(tab["usedBy"]) ? (tab["usedBy"] as unknown[]) : []).filter((user) => user !== tab["openedBy"]);
+  const users = (Array.isArray(tab["usedBy"]) ? (tab["usedBy"] as unknown[]) : []).filter((user) => user !== tab["openedBy"] && user !== tab["leasedBy"]);
   if (users.length > 0) notes.push(`in use by session ${users.join(", ")}`);
   const app = tab.appTabId ? ` ${tab.appTabId} ` : "";
   const extra = notes.length > 0 ? ` (${notes.join("; ")})` : "";
   return `${tab.active ? "→" : " "} [${tab.tabId}]${app} ${String(tab.title || tab.url)} - ${String(tab.url)}${extra}`;
+}
+
+export async function releaseTabCmd(ctx: Ctx, which: string | undefined): Promise<Result> {
+  const state = ctx.state;
+  if (which === "all") {
+    state.releaseControl(null);
+    state.current = null;
+    state.attached = null;
+    if (state.pinTab) state.pinnedTarget = null;
+    return new Result({ released: "all" }, "✓ Released all tab leases for this session");
+  }
+  await state.refreshTargets();
+  const targetId = which !== undefined ? await state.findTab(which) : state.current;
+  if (targetId === null) {
+    state.releaseControl(null);
+    return new Result({ released: null }, "✓ No active tab to release");
+  }
+  const tab = state.tabId(targetId);
+  state.releaseControl(targetId);
+  if (state.current === targetId) state.current = null;
+  if (state.attached === targetId) state.attached = null;
+  if (state.pinTab && state.pinnedTarget === targetId) state.pinnedTarget = null;
+  return new Result({ released: tab, targetId }, `✓ Released tab [${tab}]`);
 }
 
 export async function closeTab(ctx: Ctx, which: string | undefined, options: { detachBorrowed?: boolean } = {}): Promise<Result> {
@@ -191,6 +215,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   }
   const state = ctx.state;
   await state.connect();
+  if (state.backgroundOnly && (options["foreground"] || options["show"])) throw new Usage(BACKGROUND_ONLY_ERROR);
   if (action === "list") {
     await state.refreshTargets();
     const tabs = state.describeTabs(await appTabMap(state));
@@ -269,6 +294,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   const namesLabel = args.length === 1 && state.labels.has(action) && !CLONE_ONLY.some((key) => options[key] !== undefined);
   if (action === "clone" && !namesLabel) return cloneTab(ctx, options);
   if (action === "close") return closeTab(ctx, args[1]);
+  if (action === "release" && !namesLabel) return releaseTabCmd(ctx, args[1]);
   if (action === "focus" && !namesLabel) return focusTabCmd(ctx, args[1]);
   let targetId: string;
   if (action === "active") {
@@ -276,6 +302,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   } else {
     await state.refreshTargets();
     targetId = await state.findTab(action);
+    state.claimControl(targetId);
     state.current = targetId;
     state.attached = null;
     if (state.pinTab) state.pinnedTarget = targetId;
@@ -292,6 +319,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
 }
 
 export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<Result> {
+  if (ctx.state.backgroundOnly) throw new Usage(BACKGROUND_ONLY_ERROR);
   const state = ctx.state;
   await state.refreshTargets();
   const targetId = which !== undefined ? await state.findTab(which) : state.current;
@@ -351,6 +379,7 @@ export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<
 }
 
 export async function cmdWindow(ctx: Ctx, argv: string[]): Promise<Result> {
+  if (ctx.state.backgroundOnly) throw new Usage(BACKGROUND_ONLY_ERROR);
   const [, args] = parse(argv);
   if (args.length === 0 || args[0] !== "new") throw new Usage("Usage: ardia browse window new [url]");
   const page = await newTab(ctx, args[1] ?? null, null, true, false, abandonedTab(ctx));
