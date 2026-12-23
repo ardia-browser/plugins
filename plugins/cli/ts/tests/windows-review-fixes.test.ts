@@ -3,7 +3,7 @@ import "./libc-loaded.ts";
 import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -19,7 +19,7 @@ import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
 import { connectFailure, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
-import { ControlFailure, socketFile, withSession } from "../src/control.ts";
+import { ControlFailure, dataRoot, socketFile, withSession } from "../src/control.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
 import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
 import { errnoOf, strerror, windowsName } from "../src/paths.ts";
@@ -657,38 +657,103 @@ test("a replaced folder that can't be deleted never comes back after its script 
   mkdirSync(join(scriptsDir, "one"), { recursive: true });
   mkdirSync(stuck);
   writeFileSync(join(stuck, "script.js"), "old");
-  chmodSync(stuck, 0o500);
+  if (process.platform === "win32") {
+    for (const [path, right] of [[join(stuck, "script.js"), "DE"], [stuck, "DC"]] as const) {
+      expect(Bun.spawnSync(["icacls", path, "/deny", `*S-1-1-0:(${right})`]).exitCode).toBe(0);
+    }
+  } else chmodSync(stuck, 0o500);
   const parent = openPath(root, O_DIRECTORY);
   const dir = openDir(parent, "Scripts", false);
   try {
     recoverAsides(dir);
+    expect(readdirSync(scriptsDir).some((name) => name.startsWith(".old-one-"))).toBe(true);
     rmSync(join(scriptsDir, "one"), { recursive: true });
     recoverAsides(dir);
     expect(existsSync(join(scriptsDir, "one"))).toBe(false);
   } finally {
     closeFd(dir);
     closePath(parent);
-    for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
+    if (process.platform === "win32") Bun.spawnSync(["icacls", scriptsDir, "/reset", "/T", "/C"]);
+    else for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-windows("scripts list reads the store under its lock", async () => {
-  const root = mkdtempSync(join(tmpdir(), "ardia-store-list-"));
-  mkdirSync(join(root, "Scripts", "scripts"), { recursive: true });
-  const held: boolean[] = [];
-  const installed = Store.prototype.installed;
-  const spy = spyOn(Store.prototype, "installed").mockImplementation(function (this: Store) {
-    held.push(this.lockFd !== null);
-    return installed.call(this);
-  });
+async function listed(dataDir: string | undefined): Promise<{ code: number; said: string; complained: string }> {
+  const said: string[] = [];
+  const complained: string[] = [];
+  const out = { say: (line: string) => said.push(line), complain: (line: string) => complained.push(line) } as unknown as Parameters<typeof runList>[1];
+  const code = await runList({ sub: "list", dataDir, json: true } as unknown as Parameters<typeof runList>[0], out);
+  return { code, said: said.join("\n"), complained: complained.join("\n") };
+}
+
+function twoScripts(root: string): string {
+  const store = new Store(root);
   try {
-    const out = { say: () => {}, complain: () => {} } as unknown as Parameters<typeof runList>[1];
-    expect(await runList({ sub: "list", dataDir: root, json: true } as unknown as Parameters<typeof runList>[0], out)).toBe(0);
-    expect(held.at(-1)).toBe(true);
+    store.open(true);
+    for (const name of ["one", "two"]) store.apply(script(root, name, name));
+    return store.path;
   } finally {
-    spy.mockRestore();
+    store.close();
+  }
+}
+
+test("scripts list repairs and reads under one lock, so an uninstall that dies in between can't split them", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-list-"));
+  const unlock = Store.prototype.unlock;
+  let damaged = false;
+  try {
+    const folder = twoScripts(root);
+    const spy = spyOn(Store.prototype, "unlock").mockImplementation(function (this: Store) {
+      const held = this.lockFd !== null;
+      unlock.call(this);
+      if (!held || damaged) return;
+      damaged = true;
+      rmSync(join(folder, "scripts", "one"), { recursive: true });
+      renameSync(join(folder, "extension"), join(folder, ".replaced.extension.0123456789ab"));
+    });
+    try {
+      const first = await listed(root);
+      expect(first.code).toBe(0);
+      expect(JSON.parse(first.said).scripts).toHaveLength(2);
+      expect(damaged).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    const second = JSON.parse((await listed(root)).said);
+    expect(second.scripts).toHaveLength(1);
+    expect(second.repaired).toContain("rebuilt");
+    expect(JSON.parse(readFileSync(join(folder, "extension", "manifest.json"), "utf8")).content_scripts).toHaveLength(1);
+  } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("scripts list without a running Ardia reports a change that stopped partway and writes nothing", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ardia-store-offline-"));
+  const names = ["ARDIA_DATA_DIR", "HOME", "LOCALAPPDATA", "XDG_DATA_HOME"];
+  const previous = names.map((name) => process.env[name]);
+  delete process.env["ARDIA_DATA_DIR"];
+  delete process.env["XDG_DATA_HOME"];
+  process.env["HOME"] = process.env["LOCALAPPDATA"] = home;
+  try {
+    const root = dataRoot(undefined);
+    expect(relpath(root, home)).not.toStartWith("..");
+    mkdirSync(root, { recursive: true });
+    const records = join(twoScripts(root), "scripts");
+    expect(JSON.parse((await listed(undefined)).said).scripts).toHaveLength(2);
+    renameSync(join(records, "one"), join(records, ".replaced.one.0123456789ab"));
+    const before = readdirSync(records).sort();
+    const result = await listed(undefined);
+    expect(result.code).toBe(1);
+    expect(result.complained).toContain("stopped partway");
+    expect(readdirSync(records).sort()).toEqual(before);
+  } finally {
+    names.forEach((name, index) => {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    });
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

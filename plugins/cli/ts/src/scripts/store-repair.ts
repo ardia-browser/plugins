@@ -87,14 +87,9 @@ export async function waitStatus(store: Store, generation: bigint, alive: () => 
   }
 }
 
-export async function repairIfPresent(dataRoot: string, stopped: () => boolean): Promise<string | null> {
-  const store = new Store(dataRoot);
-  try {
-    if (!store.open(false) || (store.recordsFd === null && !store.extensionPresent() && !store.generation())) return null;
-    await store.lock(stopped);
-    if (store.recordsFd === null) store.recordsFd = openDir(store.rootFd as number, "scripts", true);
-    return repair(store);
-  } finally {
-    store.close();
-  }
+export async function openRepaired(store: Store, stopped: () => boolean): Promise<string | null> {
+  if (!store.open(false) || (store.recordsFd === null && !store.extensionPresent() && !store.generation())) return null;
+  await store.lock(stopped);
+  if (store.recordsFd === null) store.recordsFd = openDir(store.rootFd as number, "scripts", true);
+  return repair(store);
 }

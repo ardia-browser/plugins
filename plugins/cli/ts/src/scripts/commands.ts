@@ -9,7 +9,7 @@ import { describe, profileLines } from "./describe.ts";
 import { BrokenPipe, Interrupted, type Say } from "./output.ts";
 import { recordId } from "./records.ts";
 import { OsError, Store } from "./store.ts";
-import { repairIfPresent, waitStatus } from "./store-repair.ts";
+import { openRepaired, waitStatus } from "./store-repair.ts";
 import { StoreError } from "./store-fs.ts";
 import { checkMatch, ScriptError, slug } from "./userscript.ts";
 import { trimSpace } from "../util/space.ts";
@@ -194,24 +194,25 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
     }
   }
   let note: string | null = null;
-  if (trusted) {
-    try {
-      note = await repairIfPresent(root, interrupted);
-    } catch (error) {
-      const message = failure(error);
-      if (message === undefined) throw error;
-      out.complain(`ardia scripts: can't check the installed scripts (${message})`);
-      return 1;
-    }
-    if (note && !args.json) out.say(`repaired: ${note}`);
-  }
-  const store = new Store(dataRoot(args.dataDir));
+  const store = new Store(root);
   let scripts: JsonObject[];
   let generation: bigint;
   let status: JsonObject | null;
   let removed: boolean;
   try {
-    if (store.open(false) && trusted && store.recordsFd !== null && process.platform === "win32") await store.lock(interrupted);
+    if (trusted) {
+      try {
+        note = await openRepaired(store, interrupted);
+      } catch (error) {
+        const message = failure(error);
+        if (message === undefined) throw error;
+        out.complain(`ardia scripts: can't check the installed scripts (${message})`);
+        return 1;
+      }
+      if (note && !args.json) out.say(`repaired: ${note}`);
+    } else if (store.open(false) && store.stoppedPartway()) {
+      throw new StoreError("a change to the installed scripts stopped partway; run this again while Ardia is open and CLI control is on");
+    }
     scripts = store.installed();
     generation = store.generation();
     status = store.status();

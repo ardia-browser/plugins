@@ -218,13 +218,16 @@ export function swap(dir: number, first: string, second: string): void {
 
 const REPLACED = /^\.replaced\.([^./\\][^/\\]*)\.[0-9a-f]{12}$/u;
 
+export function asides(dir: number): [string, string][] {
+  return listNames(dir).sort().flatMap((entry): [string, string][] => {
+    const target = REPLACED.exec(entry)?.[1];
+    if (target === undefined || !isDir(lstatAt(dir, entry).mode)) return [];
+    return [[entry, target]];
+  });
+}
+
 export function recoverAsides(dir: number): void {
-  for (const entry of listNames(dir).sort()) {
-    const match = REPLACED.exec(entry);
-    if (match === null) continue;
-    const info = lstatAt(dir, entry);
-    if (isLink(info.mode) || !isDir(info.mode)) continue;
-    const target = match[1] as string;
+  for (const [entry, target] of asides(dir)) {
     if (!exists(dir, target)) renameIn(dir, entry, target);
     else removeTree(dir, retire(dir, entry, target));
   }
