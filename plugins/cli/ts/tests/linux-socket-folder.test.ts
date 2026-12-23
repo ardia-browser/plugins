@@ -5,10 +5,12 @@ import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
-import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
+import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve, resolveInstance } from "../src/browse/endpoint.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
-import { call, ControlFailure, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
+import { history, pinned } from "../src/browsing.ts";
+import { runningControl } from "../src/control-file.ts";
+import { call, ControlFailure, dataRoot, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { hooksFile } from "../src/hooks/cli.ts";
 import { hooksService } from "../src/hooks/commands.ts";
@@ -685,4 +687,65 @@ linuxTest("a missing GPUI socket checks the adopted control file without escapin
     await assert.rejects(windows(), missingCurrent);
     await assert.rejects(windows(path.dirname(legacy)), /ArdiaControl.json must be mode 0600/);
   });
+});
+
+linuxTest("browse, history and pinned find the running Ardia's older profile when the caller's XDG_CONFIG_HOME is another folder", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const profile = path.join(root, ".config", "ardia");
+  const file = path.join(profile, "ArdiaControl.json");
+  const elsewhere = path.join(root, "other-config");
+  fs.mkdirSync(path.join(elsewhere, "ardia"), { recursive: true, mode: 0o700 });
+  const server = granting(await serve(app, "gpui"));
+  writeControl(file, process.pid);
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  fs.mkdirSync(path.join(profile, "Default", "Ardia"), { recursive: true });
+  fs.writeFileSync(
+    path.join(profile, "Default", "Ardia", "linux-session.json"),
+    JSON.stringify({ profiles: { default: { name: "Work" } }, windows: { w: { id: "w", tabIds: ["t"] } }, tabs: { t: { id: "t", profileId: "default", pinned: true, title: "Pin", url: "https://example.com/" } } }),
+  );
+  try {
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: elsewhere }, async () => {
+      assert.deepEqual(pinned(dataRoot(undefined)).map((row) => row.get("title")), ["Pin"]);
+      assert.deepEqual(history(dataRoot(undefined), { days: 1, limit: undefined, profile: undefined, domains: false }), []);
+      assert.deepEqual(await windows(), ["gpui"]);
+      const endpoint = await resolve({});
+      assert.equal(endpoint.source, file);
+      assert.equal(endpoint.control, path.join(app, "ArdiaControl.sock"));
+      assert.equal(await resolveInstance({}), endpoint.instance);
+      assert.equal(runningControl(dataRoot(undefined)).file, file);
+      await assert.rejects(resolve({ data_dir: path.join(elsewhere, "ardia") }), /Ardia isn't running/);
+    });
+    const own = path.join(elsewhere, "ardia", "ArdiaControl.json");
+    writeControl(own, process.pid);
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: elsewhere }, () => assert.equal(runningControl(dataRoot(undefined)).file, own));
+  } finally {
+    releaseControlGrants();
+    await server.stop();
+  }
+});
+
+linuxTest("an older profile is used from another XDG_CONFIG_HOME only when the Ardia in the caller's data folder wrote it", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const lock = path.join(app, "ardia.lock");
+  const caller = { HOME: root, XDG_CONFIG_HOME: path.join(root, "other-config") };
+  const refused = async (env: Env) =>
+    withEnv(env, async () => {
+      await assert.rejects(resolve({}), /Ardia isn't running/);
+      await assert.rejects(resolveInstance({}), /Ardia isn't running/);
+      assert.throws(() => runningControl(dataRoot(undefined)), /Ardia isn't running/);
+    });
+  const server = granting(await serve(app, "gpui"));
+  writeControl(path.join(root, ".config", "ardia", "ArdiaControl.json"), process.pid, TOKEN);
+  try {
+    await refused(caller);
+    fs.writeFileSync(lock, `${process.ppid}\n`, { mode: 0o600 });
+    await refused(caller);
+    fs.writeFileSync(lock, `${process.pid}\n`);
+    await refused({ ...caller, XDG_DATA_HOME: path.join(root, "other-data") });
+    assert.equal(server.connections, 0);
+  } finally {
+    await server.stop();
+  }
 });

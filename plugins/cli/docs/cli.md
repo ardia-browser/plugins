@@ -2426,6 +2426,9 @@ Ardia).
    On Linux a fresh install keeps the control file and Chromium profiles under
    `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui/Chromium`. If the control file is absent there, the CLI also checks
    the older flat profile at `${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/ArdiaControl.json`.
+   A program that runs the CLI may set its own `XDG_CONFIG_HOME`, so when there is no control file there either,
+   `ardia browse`, `ardia history` and `ardia pinned` use `~/.config/ardia/ArdiaControl.json` if its `pid` is the one in
+   `ardia.lock` in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`: the Ardia whose socket the socket commands reach.
    With an explicit data directory, only its `Chromium` subdirectory and the directory itself are considered.
    The control socket is `<data dir>/ArdiaControl.sock`, checked with `LOCAL_PEERCRED` on macOS and `SO_PEERCRED`
    on Linux. Its path may be 103 bytes on macOS and 107 on Linux.

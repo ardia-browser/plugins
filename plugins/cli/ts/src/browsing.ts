@@ -4,12 +4,13 @@ import { openAt } from "./libc.ts";
 import { constants, tmpdir } from "node:os";
 import { now } from "./clock.ts";
 import { dirname } from "node:path";
-import { EndpointError, requireControl } from "./control-file.ts";
+import { EndpointError, runningControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
 import { errnoOf, join, LINUX, strerror } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
+import { gpuiConfigDir } from "./socket-folder.ts";
 import { reprText, strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -46,7 +47,7 @@ function outOfTime(deadline: number, what: string): void {
 
 function checkedRoot(root: string, named: boolean): string {
   try {
-    return dirname(requireControl(root, named).file);
+    return dirname(runningControl(root, named).file);
   } catch (error) {
     if (error instanceof EndpointError) throw new NotRunning(error.message);
     throw error;
@@ -135,8 +136,8 @@ function appProfileFolder(root: string, deadline: number): string {
 }
 
 function readSession(root: string, chromium: string, deadline: number): JsonObject {
-  if (LINUX && chromium === root) {
-    const session = readJson(root, [appProfileFolder(root, deadline), ...LINUX_SESSION], deadline, MAX_LINUX_SESSION_BYTES);
+  if (LINUX && (chromium === root || chromium === gpuiConfigDir())) {
+    const session = readJson(chromium, [appProfileFolder(chromium, deadline), ...LINUX_SESSION], deadline, MAX_LINUX_SESSION_BYTES);
     return dict(session) ?? new Map();
   }
   const session = dict(readJson(dirname(chromium), ["session.json"], deadline, MAX_SESSION_BYTES));

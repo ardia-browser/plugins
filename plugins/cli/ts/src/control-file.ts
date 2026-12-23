@@ -1,5 +1,5 @@
 import { dataRoot } from "./control.ts";
-import { controlFilePath, EndpointError, type ControlRecord, readControlFile } from "./browse/endpoint.ts";
+import { controlFilePath, EndpointError, type ControlRecord, readControlFile, runningControlFile } from "./browse/endpoint.ts";
 import { dirname } from "node:path";
 import { envSet, expandUser, LINUX, purePath } from "./paths.ts";
 
@@ -12,6 +12,10 @@ export function chromiumDir(root: string, linux = LINUX, named = false): string 
 export function explicitDataRoot(dataDir: string | undefined): string | null {
   const root = dataDir || envSet("ARDIA_DATA_DIR");
   return root ? purePath(expandUser(root)) : null;
+}
+
+export function runningControl(root: string, named = false): ControlRecord {
+  return readControlFile(runningControlFile(root, named), undefined, true, named ? root : undefined);
 }
 
 export function requireControl(root: string, named = false): ControlRecord {

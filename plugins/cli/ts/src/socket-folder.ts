@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { envSet, home, join, LINUX, purePath } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
@@ -16,6 +16,7 @@ export function gpuiDataDir(): string {
 }
 
 export const CONTROL_FILE = "ArdiaControl.json";
+const LOCK_FILE = "ardia.lock";
 
 export function controlFilePath(root: string, linux = LINUX, named = false): string {
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
@@ -33,7 +34,16 @@ export function controlFilePath(root: string, linux = LINUX, named = false): str
 }
 
 export function appSocket(root: string, linux: boolean = LINUX): string | undefined {
-  return linux && root === webuiDataDir() ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
+  return linux && (root === webuiDataDir() || root === gpuiConfigDir()) ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
+}
+
+export function appPid(): bigint | undefined {
+  try {
+    const text = readFileSync(join(gpuiDataDir(), LOCK_FILE), "utf8").trim();
+    return /^\d{1,10}$/u.test(text) ? BigInt(text) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function servesGpuiFolder(socket: string, linux: boolean = LINUX): boolean {
@@ -44,7 +54,7 @@ export function gpuiConfigDir(): string {
   return join(home(), ".config", "ardia");
 }
 
-function present(path: string): boolean {
+export function present(path: string): boolean {
   try {
     lstatSync(path);
     return true;
