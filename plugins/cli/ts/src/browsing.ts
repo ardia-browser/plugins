@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { closePath, O_DIRECTORY, openAt, openPath } from "./libc.ts";
+import { closePath, followed, O_DIRECTORY, openAt, openPath } from "./libc.ts";
 import { tmpdir } from "node:os";
 import { now } from "./clock.ts";
 import { basename, dirname } from "node:path";
@@ -57,7 +57,7 @@ function openBeneath(root: string, parts: string[]): number | undefined {
   const path = join(root, ...parts);
   let folder: number;
   try {
-    folder = openPath(root, O_RDONLY | O_DIRECTORY);
+    folder = openPath(followed(root), O_RDONLY | O_DIRECTORY);
   } catch (error) {
     if (codeOf(error) === "ENOENT") return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);

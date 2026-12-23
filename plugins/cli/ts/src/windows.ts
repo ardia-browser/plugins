@@ -72,13 +72,20 @@ export class WindowsJob {
     const api = win32Api();
     const handle = api.CreateJobObjectW(null, null);
     if (handle === 0n) return undefined;
-    const limits = Buffer.alloc(144);
-    limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
-    if (api.SetInformationJobObject(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ptr(limits), limits.length)) {
-      return new WindowsJob(handle);
-    }
-    api.CloseHandle(handle);
+    const job = new WindowsJob(handle);
+    if (job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) return job;
+    job.close();
     return undefined;
+  }
+
+  private limit(flags: number): boolean {
+    const limits = Buffer.alloc(144);
+    limits.writeUInt32LE(flags, 16);
+    return win32Api().SetInformationJobObject(this.handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ptr(limits), limits.length);
+  }
+
+  outlive(): void {
+    this.limit(0);
   }
 
   assign(pid: number): boolean {

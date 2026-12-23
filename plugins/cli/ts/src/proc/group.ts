@@ -158,7 +158,9 @@ export class GroupChild {
   }
 
   forget(): void {
-    if (this.stopping === undefined) this.unregister();
+    if (this.stopping !== undefined) return;
+    if (this.live) JOBS.get(this.pid)?.outlive();
+    this.unregister();
   }
 
   private unregister(): void {

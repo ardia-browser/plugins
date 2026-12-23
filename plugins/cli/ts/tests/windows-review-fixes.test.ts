@@ -25,6 +25,7 @@ import { ControlFailure, dataRoot, socketFile, withSession } from "../src/contro
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
 import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
 import { errnoOf, strerror, windowsName } from "../src/paths.ts";
+import { copyTree } from "../src/plugins-cli.ts";
 import { spawnGroup } from "../src/proc/group.ts";
 import type { Build } from "../src/scripts/build.ts";
 import { displayPath, relpath } from "../src/scripts/sourcemap.ts";
@@ -164,7 +165,7 @@ function running(pid: number): boolean {
   }
 }
 
-async function assertTreeStops(leaderExits: boolean): Promise<void> {
+async function assertTreeStops(leaderExits: boolean, forgotten = false): Promise<void> {
   const code = `
     for await (const start of process.stdin) break;
     const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
@@ -189,6 +190,12 @@ async function assertTreeStops(leaderExits: boolean): Promise<void> {
     else expect(running(group.pid)).toBe(true);
     expect(running(descendant)).toBe(true);
     expect(group.groupAlive()).toBe(true);
+    if (forgotten) {
+      group.forget();
+      await Bun.sleep(500);
+      expect(running(descendant)).toBe(true);
+      return;
+    }
     await group.terminate(1, 1);
     const deadline = performance.now() + 2000;
     while ((running(group.pid) || running(descendant)) && performance.now() < deadline) await Bun.sleep(10);
@@ -207,6 +214,10 @@ windows("Windows Job Object terminates the helper and its live descendant", asyn
 
 windows("Windows Job Object retains and terminates descendants after the leader exits", async () => {
   await assertTreeStops(true);
+}, 10_000);
+
+windows("a program a hook started keeps running after the hook ends by itself", async () => {
+  await assertTreeStops(true, true);
 }, 10_000);
 
 windows("Windows taskkill fallback terminates the real tree when job assignment is denied", async () => {
@@ -595,22 +606,23 @@ windows("a control link notices when Ardia closes its pipe", async () => {
   }
 });
 
-windows("a pipe closed as its client arrives still checks that client before its handle goes", async () => {
-  const pipe = "\\\\.\\pipe\\ardia-close-accept-" + randomUUID();
-  const server = new PipeSocket(ownerOnlyPipe(pipe, true));
-  const first = server.accept();
-  const client = new PipeSocket(pipe);
-  try {
-    await Promise.all([first, once(client, "connect")]);
-    const { promise, resolve } = Promise.withResolvers<number>();
-    spyOn(server as unknown as { operation: () => Promise<number> }, "operation").mockImplementation(() => promise);
-    const accept = server.accept();
-    server.destroy();
-    resolve(0);
-    await expect(accept).resolves.toBeUndefined();
-  } finally {
-    client.destroy();
-    server.destroy();
+windows("a pipe closed at any step of a client arriving still checks that client before its handle goes", async () => {
+  for (let step = 0; step < 12; step += 1) {
+    const pipe = "\\\\.\\pipe\\ardia-close-accept-" + randomUUID();
+    const server = new PipeSocket(ownerOnlyPipe(pipe, true));
+    const first = server.accept();
+    const client = new PipeSocket(pipe);
+    try {
+      await Promise.all([first, once(client, "connect")]);
+      spyOn(server as unknown as { operation: () => Promise<number> }, "operation").mockImplementation(async () => 0);
+      const accept = server.accept().then(() => "checked", (error: Error) => error.message);
+      for (let turn = 0; turn < step; turn += 1) await null;
+      server.destroy();
+      expect(await accept).toBe("checked");
+    } finally {
+      client.destroy();
+      server.destroy();
+    }
   }
 });
 
@@ -738,6 +750,21 @@ async function twoScripts(root: string): Promise<string> {
     store.close();
   }
 }
+
+test("a data folder or plugin folder that is a link still opens", async () => {
+  const made = mkdtempSync(join(tmpdir(), "ardia-linked-"));
+  const link = join(made, "link");
+  try {
+    mkdirSync(join(made, "real"));
+    symlinkSync(join(made, "real"), link, process.platform === "win32" ? "junction" : "dir");
+    await twoScripts(link);
+    expect(existsSync(join(made, "real", "Scripts", "scripts", "one"))).toBe(true);
+    copyTree(link, join(made, "copy"));
+    expect(existsSync(join(made, "copy", "Scripts", "scripts", "two"))).toBe(true);
+  } finally {
+    rmSync(made, { recursive: true, force: true });
+  }
+});
 
 test("scripts list repairs and reads under one lock, so an uninstall that dies in between can't split them", async () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-store-list-"));

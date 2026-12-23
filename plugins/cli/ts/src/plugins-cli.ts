@@ -7,7 +7,7 @@ import { ConfigError } from "./config-files.ts";
 import { call as callControl, ControlFailure, errorCode, type Failure, Unsendable } from "./control.ts";
 import { resolveRemoteHost } from "./remote.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
-import { closePath, listAt, O_DIRECTORY, openAt, openPath, renamePaths } from "./libc.ts";
+import { closePath, followed, listAt, O_DIRECTORY, openAt, openPath, renamePaths } from "./libc.ts";
 import { baseName, expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
 import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
@@ -249,7 +249,7 @@ class Copy {
 function withOpen<T>(path: string, flags: number, run: (fd: number) => T): T {
   let fd: number;
   try {
-    fd = openPath(path, flags);
+    fd = openPath(flags & O_DIRECTORY ? followed(path) : path, flags);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") throw notReal(path, true);
     throw osError(error, path);

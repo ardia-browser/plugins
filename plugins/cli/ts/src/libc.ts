@@ -164,6 +164,15 @@ export function interruptsIgnored(): boolean {
   return ignored;
 }
 
+export function followed(path: string): string {
+  if (!WINDOWS) return path;
+  try {
+    return fs.realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 export function openPath(path: string, flags: number, mode = 0o600): number {
   return WINDOWS ? openWindows(path, flags, mode) : fs.openSync(path, flags, mode);
 }
