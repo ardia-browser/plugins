@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname } from "node:path";
 import { envSet, home, join, LINUX, purePath } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
@@ -16,24 +16,37 @@ export function gpuiDataDir(): string {
 }
 
 export const CONTROL_FILE = "ArdiaControl.json";
+const LOCK_FILE = "ardia.lock";
+const MAX_LOCK_BYTES = 32;
 
 export function controlFilePath(root: string, linux = LINUX, named = false): string {
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
   const nested = join(current, "Chromium", CONTROL_FILE);
   if (!linux) return nested;
-  try {
-    lstatSync(nested);
-    return nested;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return nested;
-  }
+  if (!absent(nested)) return nested;
   const flat = join(root, CONTROL_FILE);
   return present(flat) || present(join(root, "Local State")) ? flat : nested;
 }
 
 export function appSocket(root: string, linux: boolean = LINUX): string | undefined {
-  return linux && root === webuiDataDir() ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
+  return linux && (root === webuiDataDir() || root === gpuiConfigDir()) ? join(gpuiDataDir(), SOCKET_FILE) : undefined;
+}
+
+export function appPid(): bigint | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(gpuiDataDir(), LOCK_FILE), constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const bytes = Buffer.alloc(MAX_LOCK_BYTES + 1);
+    const read = readSync(fd, bytes, 0, bytes.length, 0);
+    if (read > MAX_LOCK_BYTES) return undefined;
+    const text = bytes.toString("utf8", 0, read).trim();
+    return /^\d{1,10}$/u.test(text) ? BigInt(text) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export function servesGpuiFolder(socket: string, linux: boolean = LINUX): boolean {
@@ -42,6 +55,20 @@ export function servesGpuiFolder(socket: string, linux: boolean = LINUX): boolea
 
 export function gpuiConfigDir(): string {
   return join(home(), ".config", "ardia");
+}
+
+export function fromAnotherConfigHome(root: string, linux: boolean = LINUX): boolean {
+  return linux && root === gpuiConfigDir() && root !== webuiDataDir();
+}
+
+export function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
 }
 
 function present(path: string): boolean {

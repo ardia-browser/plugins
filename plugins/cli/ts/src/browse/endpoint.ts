@@ -1,16 +1,17 @@
 import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
+import { dirname } from "node:path";
 import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
-import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
+import { codeOf, errnoOf, join, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
 import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
-import { CONTROL_FILE, controlFilePath, firstAccepting } from "../socket-folder.ts";
+import { absent, appPid, CONTROL_FILE, controlFilePath, firstAccepting, fromAnotherConfigHome, gpuiConfigDir, gpuiDataDir } from "../socket-folder.ts";
 import { parseQsl, quote, urlsplit } from "../util/url.ts";
 import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
@@ -278,6 +279,29 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   return probed === undefined ? record : { ...record, served: probed.served };
 }
 
+export type RunningControlFile = { readonly file: string; readonly pids?: (pid: number, sig: 0) => unknown };
+
+export function runningControlFile(root: string, named = false): RunningControlFile {
+  const file = controlFilePath(root, LINUX, named);
+  if (!LINUX || named || root !== installedDataDir() || !absent(file) || !absent(join(root, CONTROL_FILE))) return { file };
+  const app = gpuiDataDir();
+  if (!app.startsWith("/") || socketProblem(join(app, SOCKET_FILE)) !== null) return { file };
+  const running = appPid();
+  if (running === undefined) return { file };
+  const adopted = join(gpuiConfigDir(), CONTROL_FILE);
+  const pids = (pid: number, sig: 0) => {
+    if (BigInt(pid) !== running) throw new EndpointError(NOT_REACHABLE);
+    return process.kill(pid, sig);
+  };
+  try {
+    readControlFile(adopted, pids, false, undefined, () => ({ running: false }));
+    return { file: adopted, pids };
+  } catch (error) {
+    if (error instanceof EndpointError) return { file };
+    throw error;
+  }
+}
+
 function servedSocket(pid: number, candidates: readonly [string, ...string[]]): { served: string } | { problem: string } {
   const [first, ...rest] = candidates;
   const problem = sandboxHint(pid, first);
@@ -337,6 +361,7 @@ export async function fromControl(
   seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined }),
 ): Promise<Endpoint> {
   let record = readControlFile(file, pids, true, named, seen);
+  const socketOnly = named === undefined && fromAnotherConfigHome(dirname(file));
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
   const servedBy = Number(record.pid);
   const others = new Set<string>();
@@ -363,7 +388,7 @@ export async function fromControl(
     const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
-    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
+    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null && !socketOnly)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
@@ -415,7 +440,8 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   const found = await whileStarting(
     (seen) => {
       checkCancelled(signal);
-      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named, seen);
+      const { file, pids } = runningControlFile(named ?? installedDataDir(), named !== undefined);
+      return fromControl(file, signal, undefined, pids, named, seen);
     },
     (error) => error instanceof ControlMissing,
     watch,
@@ -430,7 +456,8 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
     return (await resolve(config, signal)).instance;
   }
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), undefined, false);
+  const { file, pids } = runningControlFile(named ?? installedDataDir(), named !== undefined);
+  const record = readControlFile(file, pids, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 

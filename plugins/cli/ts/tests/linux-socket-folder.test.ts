@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { Database } from "bun:sqlite";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
-import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from "../src/browse/endpoint.ts";
+import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, EndpointError, fromControl, resolve, resolveInstance } from "../src/browse/endpoint.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
-import { call, ControlFailure, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
+import { history, pinned } from "../src/browsing.ts";
+import { runningControl } from "../src/control-file.ts";
+import { call, ControlFailure, dataRoot, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { hooksFile } from "../src/hooks/cli.ts";
 import { hooksService } from "../src/hooks/commands.ts";
@@ -685,4 +688,181 @@ linuxTest("a missing GPUI socket checks the adopted control file without escapin
     await assert.rejects(windows(), missingCurrent);
     await assert.rejects(windows(path.dirname(legacy)), /ArdiaControl.json must be mode 0600/);
   });
+});
+
+linuxTest("browse, history and pinned find the running Ardia's older profile when the caller's XDG_CONFIG_HOME is another folder", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const profile = path.join(root, ".config", "ardia");
+  const file = path.join(profile, "ArdiaControl.json");
+  const elsewhere = path.join(root, "other-config");
+  fs.mkdirSync(path.join(elsewhere, "ardia"), { recursive: true, mode: 0o700 });
+  const server = granting(await serve(app, "gpui"));
+  writeControl(file, process.pid);
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  fs.mkdirSync(path.join(profile, "Default", "Ardia"), { recursive: true });
+  fs.writeFileSync(
+    path.join(profile, "Default", "Ardia", "linux-session.json"),
+    JSON.stringify({ profiles: { default: { name: "Work" } }, windows: { w: { id: "w", tabIds: ["t"] } }, tabs: { t: { id: "t", profileId: "default", pinned: true, title: "Pin", url: "https://example.com/" } } }),
+  );
+  try {
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: elsewhere }, async () => {
+      assert.deepEqual(pinned(dataRoot(undefined)).map((row) => row.get("title")), ["Pin"]);
+      const visits = () => history(dataRoot(undefined), { days: 1, limit: undefined, profile: undefined, domains: false }).map((row) => [row.get("title"), row.get("url")]);
+      assert.deepEqual(visits(), []);
+      const db = new Database(path.join(profile, "Default", "History"));
+      db.run("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER)");
+      db.run("CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER)");
+      db.run("INSERT INTO urls VALUES (1, 'https://example.com/visited', 'Visited', 1, 0)");
+      db.run(`INSERT INTO visits VALUES (1, 1, ${(Date.now() + 11_644_473_600_000) * 1000}, 0)`);
+      db.close();
+      assert.deepEqual(visits(), [["Visited", "https://example.com/visited"]]);
+      assert.deepEqual(await windows(), ["gpui"]);
+      const endpoint = await resolve({});
+      assert.equal(endpoint.source, file);
+      assert.equal(endpoint.control, path.join(app, "ArdiaControl.sock"));
+      assert.equal(await resolveInstance({}), endpoint.instance);
+      assert.equal(runningControl(dataRoot(undefined)).file, file);
+      await assert.rejects(resolve({ data_dir: path.join(elsewhere, "ardia") }), /Ardia isn't running/);
+    });
+    const own = path.join(elsewhere, "ardia", "ArdiaControl.json");
+    writeControl(own, process.pid);
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: elsewhere }, () => assert.equal(runningControl(dataRoot(undefined)).file, own));
+  } finally {
+    releaseControlGrants();
+    await server.stop();
+  }
+});
+
+linuxTest("an older profile is used from another XDG_CONFIG_HOME only when the Ardia in the caller's data folder wrote it", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const lock = path.join(app, "ardia.lock");
+  const caller = { HOME: root, XDG_CONFIG_HOME: path.join(root, "other-config") };
+  const refused = async (env: Env) =>
+    withEnv(env, async () => {
+      await assert.rejects(resolve({}), /Ardia isn't running/);
+      await assert.rejects(resolveInstance({}), /Ardia isn't running/);
+      assert.throws(() => runningControl(dataRoot(undefined)), /Ardia isn't running/);
+    });
+  const server = granting(await serve(app, "gpui"));
+  writeControl(path.join(root, ".config", "ardia", "ArdiaControl.json"), process.pid, TOKEN);
+  try {
+    await refused(caller);
+    fs.writeFileSync(lock, `${process.ppid}\n`, { mode: 0o600 });
+    await refused(caller);
+    fs.writeFileSync(lock, `${process.pid}\n`);
+    await refused({ ...caller, XDG_DATA_HOME: path.join(root, "other-data") });
+    assert.equal(server.connections, 0);
+  } finally {
+    await server.stop();
+  }
+});
+
+linuxTest("an older profile's control file that another Ardia replaces after the match is refused", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const file = path.join(root, ".config", "ardia", "ArdiaControl.json");
+  const server = granting(await serve(app, "gpui"));
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  const open = fs.openSync;
+  const replacedAfterMatch = async (read: () => unknown) => {
+    writeControl(file, process.pid, TOKEN);
+    let opened = 0;
+    fs.openSync = ((...args: Parameters<typeof open>) => {
+      if (args[0] === file) {
+        opened += 1;
+        if (opened === 2) writeControl(file, process.ppid, TOKEN);
+      }
+      return open(...args);
+    }) as typeof open;
+    try {
+      await assert.rejects(async () => read(), /Ardia isn't running/);
+    } finally {
+      fs.openSync = open;
+    }
+    assert.ok(opened >= 2);
+  };
+  try {
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: path.join(root, "other-config") }, async () => {
+      await replacedAfterMatch(() => resolve({}));
+      await replacedAfterMatch(() => resolveInstance({}));
+      await replacedAfterMatch(() => runningControl(dataRoot(undefined)));
+      assert.equal(server.connections, 0);
+      writeControl(file, process.pid, TOKEN);
+      server.replies.set("control.devtoolsEndpoint", () => {
+        fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(`"pid":${process.pid}`, `"pid":${process.ppid}`).replace('"generation":3', '"generation":4'));
+        return { port: 9222, token: TOKEN, generation: 4 };
+      });
+      await assert.rejects(resolve({}), /Ardia isn't running/);
+      assert.equal(server.of("control.devtoolsEndpoint").length, 1);
+    });
+  } finally {
+    releaseControlGrants();
+    await server.stop();
+  }
+});
+
+linuxTest("an older profile is used from another XDG_CONFIG_HOME only through the Ardia socket in the caller's data folder", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const profile = path.join(root, ".config", "ardia");
+  const elsewhere = path.join(root, "other-config", "ardia");
+  const socket = path.join(app, "ArdiaControl.sock");
+  const caller = { HOME: root, XDG_CONFIG_HOME: path.dirname(elsewhere) };
+  const refused = async (env: Env) =>
+    withEnv(env, async () => {
+      await assert.rejects(resolve({}), EndpointError);
+      await assert.rejects(resolveInstance({}), EndpointError);
+      assert.throws(() => runningControl(dataRoot(undefined)), EndpointError);
+    });
+  writeControl(path.join(profile, "ArdiaControl.json"), process.pid, TOKEN);
+  await withEnv(caller, async () => assert.ok((await resolve({ data_dir: profile })).ws.includes(TOKEN)));
+  const beside = granting(await serve(profile, "webui"));
+  fs.mkdirSync(app, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  try {
+    await refused(caller);
+    const left = spawnSync(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(socket)}, () => process.kill(process.pid, "SIGKILL"))`], { timeout: 10_000 });
+    assert.equal(left.signal, "SIGKILL");
+    await withEnv(caller, () => assert.rejects(resolve({}), EndpointError));
+    assert.equal(beside.connections, 0);
+    fs.unlinkSync(socket);
+    const server = granting(await serve(app, "gpui"));
+    try {
+      await withEnv(caller, async () => assert.equal((await resolve({})).control, socket));
+      await refused({ ...caller, XDG_DATA_HOME: path.relative(process.cwd(), path.dirname(app)) });
+      fs.mkdirSync(path.dirname(elsewhere));
+      fs.symlinkSync(elsewhere, elsewhere);
+      await refused(caller);
+      const chromium = path.join(app, "Chromium");
+      fs.symlinkSync(chromium, chromium);
+      await refused({ HOME: root, XDG_CONFIG_HOME: path.join(root, "third-config") });
+      assert.equal(server.of("control.devtoolsEndpoint").length, 1);
+    } finally {
+      releaseControlGrants();
+      await server.stop();
+    }
+  } finally {
+    await beside.stop();
+  }
+});
+
+linuxTest("a lock file that is a pipe or holds more than a pid names no running Ardia", () => {
+  const root = home();
+  const lock = path.join(root, ".local", "share", "ardia-gpui", "ardia.lock");
+  const module = path.join(import.meta.dir, "..", "src", "socket-folder.ts");
+  const appPid = () => {
+    const child = spawnSync(process.execPath, ["-e", `import(${JSON.stringify(module)}).then((folder) => console.log(String(folder.appPid())))`], { env: { HOME: root }, encoding: "utf8", timeout: 10_000 });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(lock, `${process.pid}\n`);
+  assert.equal(appPid(), String(process.pid));
+  fs.writeFileSync(lock, `${process.pid}${" ".repeat(40)}more`);
+  assert.equal(appPid(), "undefined");
+  fs.unlinkSync(lock);
+  assert.equal(spawnSync("mkfifo", [lock], { timeout: 10_000 }).status, 0);
+  assert.equal(appPid(), "undefined");
 });
