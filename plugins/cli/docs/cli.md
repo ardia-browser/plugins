@@ -3976,9 +3976,9 @@ the `js/*` recordings:
   publishes the extension first.
 - `ardia skills install --replace` over a folder ardia didn't install overwrites only the files the skill ships and
   keeps every other file in it (Python deleted the folder first); a linked folder is still replaced by a real one, its
-  target untouched. Every install and refresh is built in a staging folder beside the destination and swapped in whole,
-  marker last, so a failure leaves the old copy as it was, and nothing is done through a symbolic link below the home
-  or project folder (`.agents`, `skills`, …): such a destination is refused or skipped.
+  target untouched. Every install and refresh is built in a staging folder beside the destination and, except on
+  Windows (above), swapped in whole, marker last, so a failure leaves the old copy as it was. Nothing is done through a
+  symbolic link below the home or project folder (`.agents`, `skills`, …): such a destination is refused or skipped.
 - A cached cua-driver skill (`<CLI home>/cua-driver/<version>/skills`) is used only when its files match the pinned
   release's hashes; otherwise it's downloaded again. The download is capped in size, expanded size and entries.
 
