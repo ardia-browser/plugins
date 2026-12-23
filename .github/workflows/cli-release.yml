@@ -6,6 +6,8 @@ on:
       - ".github/workflows/cli-release.yml"
       - "plugins/cli/ts/src/**"
       - "plugins/cli/ts/tests/windows-*.test.ts"
+      - "plugins/cli/ts/tests/skill-commit.test.ts"
+      - "plugins/cli/ts/tests/skills-commit.test.ts"
       - ".github/release/**"
       - "plugins/cli/build.sh"
       - "plugins/cli/scripts/**"
