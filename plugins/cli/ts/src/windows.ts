@@ -126,6 +126,7 @@ export function openWindows(path: string, flags: number, mode = 0o600): number {
   if (before?.isSymbolicLink()) throw winError("ELOOP", errno.ELOOP, path);
   if (folder && !before?.isDirectory()) throw before ? winError("ENOTDIR", errno.ENOTDIR, path) : winError("ENOENT", errno.ENOENT, path);
   if (!folder && before && !before.isFile() && !before.isDirectory()) throw winError("EINVAL", errno.EINVAL, path);
+  if (before?.isDirectory() && flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR)) throw winError("EISDIR", errno.EISDIR, path);
   const fd = fs.openSync(filename, flags & ~(directoryFlag | fs.constants.O_TRUNC), mode);
   try {
     const held = fs.fstatSync(fd, { bigint: true });

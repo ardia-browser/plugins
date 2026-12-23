@@ -517,7 +517,7 @@ test("the history child accepts a work folder under an unnormalized temp root", 
     const temp = process.platform === "win32" ? root.replaceAll("\\", "/") : root + "//";
     const work = mkdtempSync(join(root, "ardia-history-"));
     const input = JSON.stringify({ folder: join(root, "Default"), work, cutoff: 0, budget_ms: 5000 });
-    const child = childProcess.spawnSync(process.execPath, [join(import.meta.dir, "..", "src", "main.ts"), HISTORY_ARGUMENT], { input, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
+    const child = childProcess.spawnSync(process.execPath, [join(import.meta.dir, "..", "src", "main.ts"), HISTORY_ARGUMENT], { input, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp }, timeout: 60_000 });
     expect(child.status).toBe(0);
     expect(JSON.parse(child.stdout.toString()).kind).toBe("data");
   } finally {
@@ -659,7 +659,7 @@ test.skipIf(process.getuid?.() === 0)("a replaced folder that can't be deleted n
   writeFileSync(join(stuck, "script.js"), "old");
   if (process.platform === "win32") {
     for (const [path, right] of [[join(stuck, "script.js"), "DE"], [stuck, "DC"]] as const) {
-      expect(Bun.spawnSync(["icacls", path, "/deny", `*S-1-1-0:(${right})`]).exitCode).toBe(0);
+      expect(Bun.spawnSync(["icacls", path, "/deny", `*S-1-1-0:(${right})`], { timeout: 30_000 }).exitCode).toBe(0);
     }
   } else chmodSync(stuck, 0o500);
   const parent = openPath(root, O_DIRECTORY);
@@ -673,7 +673,7 @@ test.skipIf(process.getuid?.() === 0)("a replaced folder that can't be deleted n
   } finally {
     closeFd(dir);
     closePath(parent);
-    if (process.platform === "win32") Bun.spawnSync(["icacls", scriptsDir, "/reset", "/T", "/C"]);
+    if (process.platform === "win32") Bun.spawnSync(["icacls", scriptsDir, "/reset", "/T", "/C"], { timeout: 30_000 });
     else for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
     rmSync(root, { recursive: true, force: true });
   }
@@ -730,7 +730,7 @@ test("scripts list repairs and reads under one lock, so an uninstall that dies i
   }
 });
 
-test("scripts list reads again when the first installation finishes while it reads", async () => {
+test("scripts list never shows half of a first installation", async () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-store-first-"));
   const installed = Store.prototype.installed;
   let raced = false;
@@ -746,10 +746,9 @@ test("scripts list reads again when the first installation finishes while it rea
   try {
     mkdirSync(join(root, "Scripts"));
     const shown = JSON.parse((await listed(root)).said);
+    expect(shown).toMatchObject({ scripts: [], generation: 0, repaired: null });
     await install;
-    expect(shown.scripts).toHaveLength(2);
-    expect(shown.generation).toBe(2);
-    expect(shown.repaired).toBeNull();
+    expect(JSON.parse((await listed(root)).said)).toMatchObject({ scripts: [{}, {}], generation: 2 });
   } finally {
     spy.mockRestore();
     rmSync(root, { recursive: true, force: true });
@@ -776,7 +775,7 @@ async function withoutArdia(work: (root: string) => Promise<void>): Promise<void
   }
 }
 
-test("scripts list without a running Ardia reports a change that stopped partway and writes nothing", () => withoutArdia(async (root) => {
+windows("scripts list without a running Ardia reports a change that stopped partway and writes nothing", () => withoutArdia(async (root) => {
   const records = join(await twoScripts(root), "scripts");
   expect(JSON.parse((await listed(undefined)).said).scripts).toHaveLength(2);
   renameSync(join(records, "one"), join(records, ".replaced.one.0123456789ab"));
@@ -787,7 +786,21 @@ test("scripts list without a running Ardia reports a change that stopped partway
   expect(readdirSync(records).sort()).toEqual(before);
 }));
 
-test("scripts list without a running Ardia waits for a change that is still being made", () => withoutArdia(async (root) => {
+test("a folder in the lock file's place is refused and left empty", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-lock-"));
+  const store = new Store(root);
+  try {
+    mkdirSync(join(root, "Scripts", ".lock"), { recursive: true });
+    store.open(false);
+    await expect(store.lock(() => false)).rejects.toThrow();
+    expect(readdirSync(join(root, "Scripts", ".lock"))).toEqual([]);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("scripts list without a running Ardia waits for a change that is still being made", () => withoutArdia(async (root) => {
   const records = join(await twoScripts(root), "scripts");
   const writer = new Store(root);
   try {

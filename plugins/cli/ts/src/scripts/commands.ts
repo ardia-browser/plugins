@@ -200,22 +200,19 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
   let status: JsonObject | null;
   let removed: boolean;
   try {
-    do {
-      store.close();
-      try {
-        note = await openForListing(store, trusted, interrupted);
-      } catch (error) {
-        const message = failure(error);
-        if (message === undefined || !trusted) throw error;
-        out.complain(`ardia scripts: can't check the installed scripts (${message})`);
-        return 1;
-      }
-      if (note && !args.json) out.say(`repaired: ${note}`);
-      scripts = store.installed();
-      generation = store.generation();
-      status = store.status();
-      removed = generation > 0n && !store.extensionPresent();
-    } while (store.lockFd === null && store.lockPresent());
+    try {
+      note = await openForListing(store, trusted, interrupted);
+    } catch (error) {
+      const message = failure(error);
+      if (message === undefined || !trusted) throw error;
+      out.complain(`ardia scripts: can't check the installed scripts (${message})`);
+      return 1;
+    }
+    if (note && !args.json) out.say(`repaired: ${note}`);
+    scripts = store.installed();
+    generation = store.generation();
+    status = store.status();
+    removed = generation > 0n && !store.extensionPresent();
     if (!args.json) scripts.forEach(describe);
   } catch (error) {
     const message = failure(error);
