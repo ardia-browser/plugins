@@ -248,7 +248,7 @@ function codeOf(error: unknown): string {
   return typeof error === "object" && error !== null ? String((error as { code?: unknown }).code ?? "") : "";
 }
 
-export function fixtureDir(cwd: string, given: string, home: string | undefined = defaultHome() || undefined): string {
+export function fixtureDir(cwd: string, given: string, home: string | undefined = WINDOWS ? defaultHome() || undefined : process.env["HOME"]): string {
   const expanded = home && (given === "~" || given.startsWith("~/") || (WINDOWS && given.startsWith("~\\"))) ? path.join(home, given.slice(1)) : given;
   return path.resolve(cwd, expanded);
 }

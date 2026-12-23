@@ -560,7 +560,7 @@ export function controlSocket(state: AppTabState): string | null {
   const source = found?.source;
   if (typeof source !== "string") return null;
   if (found?.explicit === false) return pairedSocket(found);
-  const root = state.dataDir ? expandUser(state.dataDir) : null;
+  const root = state.dataDir ? (WINDOWS ? expandUser(state.dataDir) : state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~")) : null;
   if (root === null || !(source.startsWith("--port") || source.startsWith("ARDIA_PORT"))) return null;
   return WINDOWS ? controlPipePaths(root)[0] : path.join(root, SOCKET_FILE);
 }

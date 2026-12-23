@@ -1184,7 +1184,7 @@ export class Daemon {
     const options = record(request["options"]);
     if (!commandWords(argv)) return render(options, null, new BrowseError(INVALID_ARGV, null, "usage"));
     const name = canonical(argv[0]);
-    const cwd = typeof request["cwd"] === "string" && request["cwd"] ? request["cwd"] : (home() || (WINDOWS ? process.cwd() : "/"));
+    const cwd = typeof request["cwd"] === "string" && request["cwd"] ? request["cwd"] : (WINDOWS ? home() || process.cwd() : process.env["HOME"] ?? "/");
     const ctx = new Ctx(this.state, options, cwd, record(request["env"]), typeof request["stdin"] === "string" ? request["stdin"] : null, name);
     if (options["no_auto_dialog"]) this.state.autoDialog = false;
     if (options["pin_tab"] !== undefined && options["pin_tab"] !== null) this.state.pinTab = Boolean(options["pin_tab"]);

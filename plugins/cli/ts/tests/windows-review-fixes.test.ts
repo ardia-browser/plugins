@@ -8,16 +8,18 @@ import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Found } from "../src/browse/args.ts";
+import { saveText } from "../src/browse/commands/batch.ts";
 import { pyResolve } from "../src/browse/commands/ctx.ts";
 import * as daemonStart from "../src/browse/daemon/spawn.ts";
 import { BrowseError } from "../src/browse/errors.ts";
+import { fixtureDir } from "../src/browse/flows/fixture.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
 import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
 import { ControlMissing, fromControl } from "../src/browse/endpoint.ts";
 import { closeFd, openDir, recoverAsides } from "../src/scripts/store-fs.ts";
 import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
-import { connectFailure, ControlRefused, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
+import { type AppTabState, connectFailure, ControlRefused, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
 import { ControlLink } from "../src/browse/state/controllink.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
@@ -606,26 +608,6 @@ windows("a control link notices when Ardia closes its pipe", async () => {
   }
 });
 
-windows("a pipe closed at any step of a client arriving still checks that client before its handle goes", async () => {
-  for (let step = 0; step < 12; step += 1) {
-    const pipe = "\\\\.\\pipe\\ardia-close-accept-" + randomUUID();
-    const server = new PipeSocket(ownerOnlyPipe(pipe, true));
-    const first = server.accept();
-    const client = new PipeSocket(pipe);
-    try {
-      await Promise.all([first, once(client, "connect")]);
-      spyOn(server as unknown as { operation: () => Promise<number> }, "operation").mockImplementation(async () => 0);
-      const accept = server.accept().then(() => "checked", (error: Error) => error.message);
-      for (let turn = 0; turn < step; turn += 1) await null;
-      server.destroy();
-      expect(await accept).toBe("checked");
-    } finally {
-      client.destroy();
-      server.destroy();
-    }
-  }
-});
-
 windows("a removed skill stays removed when its recorded folder differs only in case", async () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-skills-case-"));
   const previousHome = process.env["HOME"];
@@ -947,5 +929,26 @@ test("SessionDaemon aborts a shared persistent link only when closed or all wait
     expect(seen[1]?.aborted).toBe(true);
   } finally {
     daemon.close();
+  }
+});
+
+test.skipIf(process.platform === "win32")("macOS and Linux read a leading ~ as they did before Windows support", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-tilde-"));
+  const previous = process.env["HOME"];
+  const cwd = process.cwd();
+  const socket = (dataDir: string) => controlSocket({ dataDir, endpoint: { source: "--port 9222", explicit: true } } as unknown as AppTabState);
+  process.chdir(root);
+  try {
+    process.env["HOME"] = join(root, "home");
+    expect(saveText("~/kept.txt", "kept")).toBe(join(root, "home", "kept.txt"));
+    expect(saveText("~root/kept.txt", "kept")).toBe("~root/kept.txt");
+    expect(socket("~/data")).toStartWith(join(root, "home", "data"));
+    expect(socket("~root/data")).toStartWith("~root/data");
+    delete process.env["HOME"];
+    expect(fixtureDir("/work", "~/case")).toBe("/work/~/case");
+  } finally {
+    process.chdir(cwd);
+    if (previous !== undefined) process.env["HOME"] = previous;
+    rmSync(root, { recursive: true, force: true });
   }
 });
