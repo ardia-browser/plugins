@@ -41,7 +41,7 @@ import { controlFilePath } from "../src/socket-folder.ts";
 import { extractMembers } from "../src/tar.ts";
 import { mkdirs, nameOf, parentOf } from "../src/util/os-errors.ts";
 import { PipeSocket, WindowsPipeServer } from "../src/windows-pipe.ts";
-import { INVALID_HANDLE, ownerOnlyPipe, WindowsJob } from "../src/windows.ts";
+import { INVALID_HANDLE, ownerOnlyPipe, win32Api, WindowsJob } from "../src/windows.ts";
 
 const windows = test.skipIf(process.platform !== "win32");
 
@@ -222,28 +222,49 @@ windows("a program a hook started keeps running after the hook ends by itself", 
   await assertTreeStops(true, true);
 }, 10_000);
 
-windows("a job whose limit Windows won't lift stays open until its last program ends", async () => {
+async function assertJobStaysOpenAfter(finish: () => Promise<void>): Promise<void> {
+  const shut = WindowsJob.prototype.close;
   let closes = 0;
   const outlive = spyOn(WindowsJob.prototype, "outlive").mockImplementation(() => false);
-  const close = spyOn(WindowsJob.prototype, "close").mockImplementation(() => {
+  const close = spyOn(WindowsJob.prototype, "close").mockImplementation(function (this: WindowsJob) {
     closes += 1;
+    shut.call(this);
   });
   try {
-    await assertTreeStops(true, true);
+    await finish();
     expect(closes).toBe(0);
     let hooks = 0;
     const deadline = performance.now() + 4000;
     do {
       hooks += 1;
-      const hook = await spawnGroup([process.execPath, "-e", ""]);
-      await hook.closed;
-      hook.forget();
+      await finishEmptyHook();
     } while (closes <= hooks && performance.now() < deadline);
     expect(closes).toBe(hooks + 1);
   } finally {
     outlive.mockRestore();
     close.mockRestore();
   }
+}
+
+async function finishEmptyHook(): Promise<void> {
+  const hook = await spawnGroup([process.execPath, "-e", ""]);
+  await hook.closed;
+  hook.forget();
+}
+
+windows("a job whose limit Windows won't lift stays open until its last program ends", async () => {
+  await assertJobStaysOpenAfter(() => assertTreeStops(true, true));
+}, 10_000);
+
+windows("a job Windows can't count stays open until it can", async () => {
+  await assertJobStaysOpenAfter(async () => {
+    const count = spyOn(win32Api(), "QueryInformationJobObject").mockImplementation(() => false);
+    try {
+      await finishEmptyHook();
+    } finally {
+      count.mockRestore();
+    }
+  });
 }, 10_000);
 
 windows("Windows taskkill fallback terminates the real tree when job assignment is denied", async () => {
