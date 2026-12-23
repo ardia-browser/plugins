@@ -4,6 +4,7 @@ import { killLiveGroups } from "./proc/group.ts";
 export class Stopped extends Error {}
 
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+const LISTEN_SIGNALS = process.platform === "win32" ? ["SIGINT"] as const : STOP_SIGNALS;
 const PARENT_POLL_MS = 50;
 
 type StopSignal = (typeof STOP_SIGNALS)[number];
@@ -25,7 +26,7 @@ function die(signal: StopSignal): never {
   }
   rollbacks.clear();
   for (const name of STOP_SIGNALS) process.removeAllListeners(name);
-  process.kill(process.pid, signal);
+  if (process.platform !== "win32") process.kill(process.pid, signal);
   process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const)[signal]);
 }
 
@@ -38,7 +39,7 @@ export function armAfterUpdateGuard(): void {
   if (startedBy !== undefined) return;
   startedBy = process.ppid;
   guardWrites();
-  for (const name of STOP_SIGNALS) if (name !== "SIGINT" || !interruptsIgnored()) process.on(name, () => stopOn(name));
+  for (const name of LISTEN_SIGNALS) if (name !== "SIGINT" || !interruptsIgnored()) process.on(name, () => stopOn(name));
   setInterval(() => {
     if (parentGone()) stopOn("SIGTERM");
   }, PARENT_POLL_MS).unref();

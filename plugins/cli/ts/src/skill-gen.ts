@@ -122,7 +122,7 @@ function readFolder(folder: string): Map<string, string> {
     for (const name of readdirSync(dir)) {
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else files.set(path.relative(folder, full).split(path.sep).join("/"), readFileSync(full, "utf8"));
+      else files.set(path.relative(folder, full).split(path.sep).join("/"), readFileSync(full, "utf8").replace(/\r\n/g, "\n"));
     }
   };
   walk(folder);
