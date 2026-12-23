@@ -749,3 +749,66 @@ linuxTest("an older profile is used from another XDG_CONFIG_HOME only when the A
     await server.stop();
   }
 });
+
+linuxTest("an older profile's control file that another Ardia replaces after the match is refused", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const file = path.join(root, ".config", "ardia", "ArdiaControl.json");
+  const server = granting(await serve(app, "gpui"));
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  const open = fs.openSync;
+  const replacedAfterMatch = async (read: () => unknown) => {
+    writeControl(file, process.pid, TOKEN);
+    let opened = 0;
+    fs.openSync = ((...args: Parameters<typeof open>) => {
+      if (args[0] === file) {
+        opened += 1;
+        if (opened === 2) writeControl(file, process.ppid, TOKEN);
+      }
+      return open(...args);
+    }) as typeof open;
+    try {
+      await assert.rejects(async () => read(), /Ardia isn't running/);
+    } finally {
+      fs.openSync = open;
+    }
+    assert.ok(opened >= 2);
+  };
+  try {
+    await withEnv({ HOME: root, XDG_CONFIG_HOME: path.join(root, "other-config") }, async () => {
+      await replacedAfterMatch(() => resolve({}));
+      await replacedAfterMatch(() => resolveInstance({}));
+      await replacedAfterMatch(() => runningControl(dataRoot(undefined)));
+      assert.equal(server.connections, 0);
+      writeControl(file, process.pid, TOKEN);
+      server.replies.set("control.devtoolsEndpoint", () => {
+        fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(`"pid":${process.pid}`, `"pid":${process.ppid}`).replace('"generation":3', '"generation":4'));
+        return { port: 9222, token: TOKEN, generation: 4 };
+      });
+      await assert.rejects(resolve({}), /Ardia isn't running/);
+      assert.equal(server.of("control.devtoolsEndpoint").length, 1);
+    });
+  } finally {
+    releaseControlGrants();
+    await server.stop();
+  }
+});
+
+linuxTest("a lock file that is a pipe or holds more than a pid names no running Ardia", () => {
+  const root = home();
+  const lock = path.join(root, ".local", "share", "ardia-gpui", "ardia.lock");
+  const module = path.join(import.meta.dir, "..", "src", "socket-folder.ts");
+  const appPid = () => {
+    const child = spawnSync(process.execPath, ["-e", `import(${JSON.stringify(module)}).then((folder) => console.log(String(folder.appPid())))`], { env: { HOME: root }, encoding: "utf8", timeout: 10_000 });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(lock, `${process.pid}\n`);
+  assert.equal(appPid(), String(process.pid));
+  fs.writeFileSync(lock, `${process.pid}${" ".repeat(40)}more`);
+  assert.equal(appPid(), "undefined");
+  fs.unlinkSync(lock);
+  assert.equal(spawnSync("mkfifo", [lock], { timeout: 10_000 }).status, 0);
+  assert.equal(appPid(), "undefined");
+});

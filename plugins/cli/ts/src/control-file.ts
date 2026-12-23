@@ -15,7 +15,8 @@ export function explicitDataRoot(dataDir: string | undefined): string | null {
 }
 
 export function runningControl(root: string, named = false): ControlRecord {
-  return readControlFile(runningControlFile(root, named), undefined, true, named ? root : undefined);
+  const { file, pids } = runningControlFile(root, named);
+  return readControlFile(file, pids, true, named ? root : undefined);
 }
 
 export function requireControl(root: string, named = false): ControlRecord {

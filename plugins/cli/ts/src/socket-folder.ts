@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname } from "node:path";
 import { envSet, home, join, LINUX, purePath } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
@@ -17,6 +17,7 @@ export function gpuiDataDir(): string {
 
 export const CONTROL_FILE = "ArdiaControl.json";
 const LOCK_FILE = "ardia.lock";
+const MAX_LOCK_BYTES = 32;
 
 export function controlFilePath(root: string, linux = LINUX, named = false): string {
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
@@ -38,11 +39,19 @@ export function appSocket(root: string, linux: boolean = LINUX): string | undefi
 }
 
 export function appPid(): bigint | undefined {
+  let fd: number | undefined;
   try {
-    const text = readFileSync(join(gpuiDataDir(), LOCK_FILE), "utf8").trim();
+    fd = openSync(join(gpuiDataDir(), LOCK_FILE), constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const bytes = Buffer.alloc(MAX_LOCK_BYTES + 1);
+    const read = readSync(fd, bytes, 0, bytes.length, 0);
+    if (read > MAX_LOCK_BYTES) return undefined;
+    const text = bytes.toString("utf8", 0, read).trim();
     return /^\d{1,10}$/u.test(text) ? BigInt(text) : undefined;
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

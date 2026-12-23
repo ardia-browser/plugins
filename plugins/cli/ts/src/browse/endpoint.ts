@@ -278,16 +278,23 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   return probed === undefined ? record : { ...record, served: probed.served };
 }
 
-export function runningControlFile(root: string, named = false): string {
+export type RunningControlFile = { readonly file: string; readonly pids?: (pid: number, sig: 0) => unknown };
+
+export function runningControlFile(root: string, named = false): RunningControlFile {
   const file = controlFilePath(root, LINUX, named);
-  if (!LINUX || named || root !== installedDataDir() || present(file)) return file;
+  if (!LINUX || named || root !== installedDataDir() || present(file)) return { file };
   const running = appPid();
-  if (running === undefined) return file;
+  if (running === undefined) return { file };
   const adopted = join(gpuiConfigDir(), CONTROL_FILE);
+  const pids = (pid: number, sig: 0) => {
+    if (BigInt(pid) !== running) throw new EndpointError(NOT_REACHABLE);
+    return process.kill(pid, sig);
+  };
   try {
-    return readControlFile(adopted, undefined, false, undefined, () => ({ running: false })).pid === running ? adopted : file;
+    readControlFile(adopted, pids, false, undefined, () => ({ running: false }));
+    return { file: adopted, pids };
   } catch (error) {
-    if (error instanceof EndpointError) return file;
+    if (error instanceof EndpointError) return { file };
     throw error;
   }
 }
@@ -429,7 +436,8 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   const found = await whileStarting(
     (seen) => {
       checkCancelled(signal);
-      return fromControl(runningControlFile(named ?? installedDataDir(), named !== undefined), signal, undefined, undefined, named, seen);
+      const { file, pids } = runningControlFile(named ?? installedDataDir(), named !== undefined);
+      return fromControl(file, signal, undefined, pids, named, seen);
     },
     (error) => error instanceof ControlMissing,
     watch,
@@ -444,7 +452,8 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
     return (await resolve(config, signal)).instance;
   }
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const record = readControlFile(runningControlFile(named ?? installedDataDir(), named !== undefined), undefined, false);
+  const { file, pids } = runningControlFile(named ?? installedDataDir(), named !== undefined);
+  const record = readControlFile(file, pids, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 
