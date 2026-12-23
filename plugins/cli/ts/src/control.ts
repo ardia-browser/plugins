@@ -206,7 +206,7 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       clearTimeout(timer);
       const errno = errnoOf(error);
       socket.destroy();
-      if (isWindowsPipe(path)) reject(unreachable(error.message));
+      if (isWindowsPipe(path)) reject(errno === ENOENT ? new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${error.message})`, sent: false, missing: true }) : unreachable(error.message));
       else if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
       else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
@@ -397,10 +397,10 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
       remote?.close();
     }
   }
-  const candidates = socketFiles(dataDir);
   const { path, socket } = await whileStarting(
     (seen) => {
       if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      const candidates = socketFiles(dataDir);
       return firstAccepting(
         candidates,
         async (path) => {

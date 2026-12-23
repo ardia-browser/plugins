@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { constants } from "node:os";
 import { win32 } from "node:path";
-import { errnoOf, strerror, WINDOWS } from "../paths.ts";
+import { errnoOf, strerror, WINDOWS, windowsName } from "../paths.ts";
 import { reprText } from "./repr.ts";
 
 const ERRNO = constants.errno as Record<string, number>;
@@ -107,7 +107,7 @@ export function parentOf(path: string): string {
 }
 
 export function nameOf(path: string): string {
-  if (WINDOWS) return win32.basename(path);
+  if (WINDOWS) return windowsName(path);
   const parts = path.split("/").filter((part) => part !== "" && part !== ".");
   return parts.at(-1) ?? "";
 }

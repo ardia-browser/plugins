@@ -99,8 +99,12 @@ export function join(...parts: string[]): string {
   return path;
 }
 
+export function windowsName(path: string): string {
+  return win32.basename(path.replace(/(?:[\\/]+\.)+[\\/]*$/u, ""));
+}
+
 export function baseName(path: string): string {
-  if (WINDOWS) return win32.basename(path);
+  if (WINDOWS) return windowsName(path);
   const parts = path.split("/").filter((part) => part !== "" && part !== ".");
   const last = parts[parts.length - 1];
   return last === undefined || last === ".." ? "" : last;

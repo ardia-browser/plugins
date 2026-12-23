@@ -5,7 +5,7 @@ on:
     paths:
       - ".github/workflows/cli-release.yml"
       - "plugins/cli/ts/src/**"
-      - "plugins/cli/ts/tests/windows-runtime.test.ts"
+      - "plugins/cli/ts/tests/windows-*.test.ts"
       - ".github/release/**"
       - "plugins/cli/build.sh"
       - "plugins/cli/scripts/**"
@@ -100,7 +100,7 @@ jobs:
         run: |
           bun install --frozen-lockfile --ignore-scripts
           bun run typecheck
-          bun test tests/windows-runtime.test.ts
+          bun test tests/windows-runtime.test.ts tests/windows-review-fixes.test.ts
       - name: Build
         run: ARDIA_PLUGIN_VERSION="$VERSION" plugins/cli/build.sh "$RUNNER_TEMP/out"
       - name: Check

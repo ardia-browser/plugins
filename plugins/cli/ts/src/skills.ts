@@ -397,6 +397,10 @@ function normalized(path: string): string {
   return `/${parts.join("/")}`;
 }
 
+function folderKey(folder: string): string {
+  return WINDOWS ? folder.toLowerCase() : folder;
+}
+
 function saveRecord(folders: string[]): void {
   const path = recordPath();
   try {
@@ -459,14 +463,14 @@ function detectedTargets(): string[] {
 }
 
 export async function installDetected(computerUse = true): Promise<Lines> {
-  const recorded = new Set(recordedFolders());
+  const recorded = new Set(recordedFolders().map(folderKey));
   const targets: string[] = [];
   const out: string[] = [];
   const detected = detectedTargets();
   for (const target of detected) {
     const folder = absolute(destination(target, false));
     const there = present(folder);
-    if (!there && recorded.has(folder)) {
+    if (!there && recorded.has(folderKey(folder))) {
       out.push(`${target}: skipped ${folder}: removed after an earlier install`);
       continue;
     }
@@ -503,8 +507,8 @@ export async function refresh(): Promise<Lines> {
   const userFolders = Object.keys(TARGETS).map((target) => destination(target, false));
   let status = 0;
   const recorded = recordedFolders();
-  const userLevel = new Set(userFolders.map(absolute));
-  const remembered = recorded.filter((folder) => userLevel.has(folder));
+  const userLevel = new Set(userFolders.map((folder) => folderKey(absolute(folder))));
+  const remembered = recorded.filter((folder) => userLevel.has(folderKey(folder)));
   const out: string[] = [];
   for (const folder of new Set([...recorded, ...userFolders])) {
     if (!present(folder)) continue;

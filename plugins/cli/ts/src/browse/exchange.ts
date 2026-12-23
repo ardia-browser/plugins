@@ -236,9 +236,9 @@ export async function linkOnFd(fd: number, peerUidOf: (fd: number) => number = p
   return link;
 }
 
-export async function connect(dir: Dir, name: string, deadline: number): Promise<Link> {
+export async function connect(dir: Dir, name: string, deadline: number, signal?: AbortSignal): Promise<Link> {
   if (interrupted()) throw new Interrupted();
-  if (process.platform === "win32") return linkOnPipe(browsePipeName(dirname(windowsPathAt(dir.fd)), name), deadline);
+  if (process.platform === "win32") return linkOnPipe(browsePipeName(dirname(windowsPathAt(dir.fd)), name), deadline, signal);
   return linkOnFd(connectedFd(dir, name, deadline));
 }
 
@@ -285,11 +285,12 @@ function openPipeAttempt(path: string, deadline: number): Promise<Link> {
   });
 }
 
-export async function linkOnPipe(path: string, deadline: number): Promise<Link> {
+export async function linkOnPipe(path: string, deadline: number, signal?: AbortSignal): Promise<Link> {
   let delay = 5;
   let busy: Error | undefined;
   for (;;) {
     if (interrupted()) throw new Interrupted();
+    if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     try {
       return await openPipeAttempt(path, deadline);
     } catch (error) {

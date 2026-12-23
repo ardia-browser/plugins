@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,9 +15,10 @@ import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
 import { controlSocket } from "../src/browse/state/apptabs.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
+import { ControlFailure, socketFile, withSession } from "../src/control.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
-import { PersistentDaemonConn, SessionDaemon } from "../src/mcp/index.ts";
-import { errnoOf, strerror } from "../src/paths.ts";
+import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
+import { errnoOf, strerror, windowsName } from "../src/paths.ts";
 import { spawnGroup } from "../src/proc/group.ts";
 import type { Build } from "../src/scripts/build.ts";
 import { displayPath, relpath } from "../src/scripts/sourcemap.ts";
@@ -491,6 +492,99 @@ windows("skills.install skips fetching cua-driver on Windows", async () => {
   } finally {
     fetchSpy.mockRestore();
     process.chdir(previousCwd);
+    if (previousCliHome === undefined) delete process.env["ARDIA_CLI_HOME"];
+    else process.env["ARDIA_CLI_HOME"] = previousCliHome;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("windowsName names the last real component", () => {
+  expect(windowsName("C:\\alpha\\beta\\.")).toBe("beta");
+  expect(windowsName("a/b/./")).toBe("b");
+  expect(windowsName("a\\b\\.\\.")).toBe("b");
+  expect(windowsName("C:\\alpha\\.config")).toBe(".config");
+  expect(windowsName("C:\\")).toBe("");
+});
+
+test("the history child accepts a work folder under an unnormalized temp root", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-history-temp-"));
+  try {
+    const temp = process.platform === "win32" ? root.replaceAll("\\", "/") : root + "//";
+    const work = mkdtempSync(join(root, "ardia-history-"));
+    const input = JSON.stringify({ folder: join(root, "Default"), work, cutoff: 0, budget_ms: 5000 });
+    const child = childProcess.spawnSync(process.execPath, [join(import.meta.dir, "..", "src", "main.ts"), HISTORY_ARGUMENT], { input, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
+    expect(child.status).toBe(0);
+    expect(JSON.parse(child.stdout.toString()).kind).toBe("data");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("withSession keeps trying a control pipe that isn't there while Ardia starts", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-starting-"));
+  const pipe = socketFile(root);
+  let now = 0;
+  let server: PipeSocket | undefined;
+  let seenAtServer = false;
+  try {
+    const watch = {
+      seen: () => ({ running: true as const, uptime: 1 }),
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+        if (server !== undefined) return;
+        server = new PipeSocket(ownerOnlyPipe(pipe, true));
+        void server.accept().then(() => { seenAtServer = true; server?.destroy(); }, () => {});
+      },
+    };
+    await expect(withSession(root, async () => {}, undefined, watch)).rejects.toBeInstanceOf(ControlFailure);
+    expect(server).toBeDefined();
+    expect(seenAtServer).toBe(true);
+  } finally {
+    server?.destroy();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("socketLink stops waiting for a busy pipe when the call is cancelled", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-browse-busy-cancel-" + randomUUID();
+  const server = new PipeSocket(ownerOnlyPipe(pipe, true));
+  const accept = server.accept();
+  const client = new PipeSocket(pipe);
+  try {
+    await Promise.all([accept, once(client, "connect")]);
+    const cancel = new AbortController();
+    const started = performance.now();
+    setTimeout(() => cancel.abort(), 100);
+    const caught = await socketLink(pipe, undefined, cancel.signal).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(BrowseError);
+    expect((caught as BrowseError).code).toBe("interrupted");
+    expect(performance.now() - started).toBeLessThan(5000);
+  } finally {
+    client.destroy();
+    server.destroy();
+  }
+});
+
+windows("a removed skill stays removed when its recorded folder differs only in case", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-skills-case-"));
+  const previousHome = process.env["HOME"];
+  const previousCliHome = process.env["ARDIA_CLI_HOME"];
+  process.env["HOME"] = root;
+  process.env["ARDIA_CLI_HOME"] = join(root, "cli-home");
+  try {
+    mkdirSync(join(root, ".claude"));
+    mkdirSync(join(root, "cli-home"));
+    const folder = join(root, ".claude", "skills", "ardia");
+    writeFileSync(join(root, "cli-home", "skills.json"), JSON.stringify({ folders: [folder.toUpperCase()] }));
+    const result = await skills.installDetected(false);
+    expect(result.out.join("\n")).toContain("removed after an earlier install");
+    expect(existsSync(folder)).toBe(false);
+    await skills.refresh();
+    expect(JSON.parse(readFileSync(join(root, "cli-home", "skills.json"), "utf8")).folders).toHaveLength(1);
+  } finally {
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
     if (previousCliHome === undefined) delete process.env["ARDIA_CLI_HOME"];
     else process.env["ARDIA_CLI_HOME"] = previousCliHome;
     rmSync(root, { recursive: true, force: true });

@@ -13,7 +13,7 @@ import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
 import { BrowseError, cancelledAfterSend, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
-import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, linkOnPipe, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
+import { Absent, CONNECT_WAIT_MS, connect, exchange, Interrupted, Link, linkOnFd, linkOnPipe, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
 import { autoSessionsOn, claimAutoSession } from "../browse/serve.ts";
@@ -392,11 +392,12 @@ export class PersistentDaemonConn {
   }
 }
 
-export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid): Promise<Link> {
+export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid, signal?: AbortSignal): Promise<Link> {
   if (isWindowsPipe(path)) {
     try {
-      return await linkOnPipe(path, performance.now() + CONNECT_WAIT_MS);
+      return await linkOnPipe(path, performance.now() + CONNECT_WAIT_MS, signal);
     } catch (error) {
+      if (error instanceof Interrupted || signal?.aborted) throw error;
       const detail = error instanceof Absent ? "no daemon pipe is listening" : error instanceof Error ? error.message : String(error);
       throw new BrowseError("Can't reach the daemon at " + path + ": " + detail, 1, "daemon_unreachable");
     }
@@ -481,11 +482,11 @@ export class SessionDaemon implements Daemon {
     ]);
   }
 
-  private async openIfLive(): Promise<Link | null> {
+  private async openIfLive(signal?: AbortSignal): Promise<Link | null> {
     const dir = openBrowseDir(this.root);
     try {
       checkSocket(dir, `${this.key}.sock`);
-      return await connect(dir, `${this.key}.sock`, performance.now() + CONNECT_WAIT_MS);
+      return await connect(dir, `${this.key}.sock`, performance.now() + CONNECT_WAIT_MS, signal);
     } catch (error) {
       if (error instanceof NoDaemon || error instanceof Absent) return null;
       throw error;
@@ -496,13 +497,13 @@ export class SessionDaemon implements Daemon {
 
   private async link(signal?: AbortSignal): Promise<Link> {
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
-    if (this.socket !== undefined) return socketLink(this.socket);
-    const live = await this.openIfLive();
+    if (this.socket !== undefined) return socketLink(this.socket, peerUid, signal);
+    const live = await this.openIfLive(signal);
     if (live !== null) return live;
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     const dir = openBrowseDir(this.root);
     try {
-      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive());
+      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive(signal));
     } finally {
       closeDir(dir);
     }

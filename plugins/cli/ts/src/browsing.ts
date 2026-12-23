@@ -365,7 +365,7 @@ function clear(work: string): void {
 }
 
 function ownWorkDir(work: unknown): work is string {
-  if (typeof work !== "string" || dirname(work) !== tmpdir() || !basename(work).startsWith(SNAPSHOT_PREFIX)) return false;
+  if (typeof work !== "string" || dirname(work) !== dirname(join(tmpdir(), SNAPSHOT_PREFIX)) || !basename(work).startsWith(SNAPSHOT_PREFIX)) return false;
   try {
     const info = lstatSync(work);
     return info.isDirectory() && (WINDOWS || (info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700));
