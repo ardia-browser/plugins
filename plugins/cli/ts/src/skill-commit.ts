@@ -79,24 +79,47 @@ function carry(from: string, into: string, skip: Set<string>, relative = ""): vo
   }
 }
 
-function writeInto(stage: string, shown: string, name: string, data: Buffer): void {
-  let at = stage;
+function landing(root: string, shown: string, name: string): string {
+  let at = root;
   let display = shown;
   for (const part of name.split("/").slice(0, -1)) {
     at = join(at, part);
     display = join(display, part);
-    const info = lstatOrUndefined(at);
+    const info = lstatSync(at, { throwIfNoEntry: false });
     if (info === undefined) mkdirSync(at);
     else if (info.isSymbolicLink() || !info.isDirectory()) throw new SkillError(`${display} isn't a plain folder; move it away first`);
   }
-  const target = join(at, name.split("/").at(-1) as string);
-  const existing = lstatOrUndefined(target);
-  if (existing !== undefined) {
-    if (existing.isDirectory() && !existing.isSymbolicLink()) throw new SkillError(`${join(display, name.split("/").at(-1) as string)} is a folder; move it away first`);
-    rmSync(target, { force: true });
-  }
+  const last = name.split("/").at(-1) as string;
+  const existing = lstatSync(join(at, last), { throwIfNoEntry: false });
+  if (existing?.isDirectory() && !existing.isSymbolicLink()) throw new SkillError(`${join(display, last)} is a folder; move it away first`);
+  return join(at, last);
+}
+
+function writeInto(stage: string, shown: string, name: string, data: Buffer): void {
+  const target = landing(stage, shown, name);
+  rmSync(target, { force: true });
   writeFileSync(target, data, { flag: "wx", mode: 0o644 });
   chmodSync(target, 0o644);
+}
+
+function holdsFile(folder: string, name: string): boolean {
+  const parts = name.split("/");
+  return parts.every((_, index) => {
+    const info = lstatSync(join(folder, ...parts.slice(0, index + 1)), { throwIfNoEntry: false });
+    const plainFolder = info?.isDirectory() && !info.isSymbolicLink();
+    return info !== undefined && (index < parts.length - 1 ? plainFolder : !plainFolder);
+  });
+}
+
+export function updateInPlace(stage: string, folder: string, previous: string[], names: string[], markerName: string, claim: Buffer): void {
+  const all = [...names, markerName];
+  const obsolete = previous.filter((name) => !all.includes(name) && holdsFile(folder, name));
+  for (const name of all) if (!obsolete.some((old) => name.startsWith(`${old}/`))) landing(folder, folder, name);
+  const claimed = join(stage, `${markerName}.claim`);
+  writeFileSync(claimed, claim, { flag: "wx", mode: 0o644 });
+  renameSync(claimed, landing(folder, folder, markerName));
+  for (const name of obsolete) rmSync(join(folder, name), { force: true });
+  for (const name of all) renameSync(join(stage, name), landing(folder, folder, name));
 }
 
 const SWAP_UNSUPPORTED = new Set(["ENOTSUP", "EOPNOTSUPP", "EINVAL", "ENOSYS", "EXDEV"]);
@@ -127,7 +150,7 @@ function swapped(parent: string, stageName: string, name: string): boolean {
   }
 }
 
-export function commitPack(folder: string, dirs: string[], previous: string[], files: [string, Buffer][], markerName: string, marker: Buffer): void {
+export function commitPack(folder: string, dirs: string[], previous: string[], files: [string, Buffer][], markerName: string, marker: Buffer, claim: Buffer): void {
   const parent = safeParent(folder, dirs, true);
   const found = lstatOrUndefined(folder);
   if (found !== undefined && !found.isDirectory() && !found.isSymbolicLink()) throw new SkillError(`${folder} isn't a folder; move it away first`);
@@ -136,7 +159,8 @@ export function commitPack(folder: string, dirs: string[], previous: string[], f
   const stage = mkdtempSync(join(parent, `.${name}.stage-`));
   try {
     const existing = lstatOrUndefined(folder);
-    if (existing !== undefined && existing.isDirectory() && !existing.isSymbolicLink()) {
+    const inPlace = WINDOWS && existing !== undefined && !existing.isSymbolicLink();
+    if (!inPlace && existing !== undefined && existing.isDirectory() && !existing.isSymbolicLink()) {
       carry(folder, stage, new Set([...previous, ...files.map(([file]) => file), markerName]));
     }
     for (const [file, data] of files) {
@@ -148,6 +172,7 @@ export function commitPack(folder: string, dirs: string[], previous: string[], f
     chmodSync(stage, existing !== undefined && existing.isDirectory() && !existing.isSymbolicLink() ? existing.mode & 0o7777 : 0o777 & ~process.umask());
     stopPoint();
     if (existing === undefined) renameSync(stage, folder);
+    else if (inPlace) updateInPlace(stage, folder, previous, files.map(([file]) => file), markerName, claim);
     else if (!swapped(parent, baseName(stage), name)) {
       const old = asideOf(parent, name);
       renameSync(folder, old);

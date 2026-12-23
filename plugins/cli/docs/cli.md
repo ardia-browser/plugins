@@ -74,8 +74,9 @@ that is CPython 3.13 behaviour the program reproduces on purpose, in the shared 
   written from ardia's history up to the commit it names, which no history holds any more). Anything else, a foreign skill named ardia
   included, is refused with the folder's path; `--replace` removes that one folder (a link itself, never its target)
   and installs fresh. Each folder it wrote goes into `$ARDIA_CLI_HOME/skills.json`. `ardia skills refresh` never
-  adopts: it rewrites every marked folder in that list and every marked user-level folder above, prints
-  `skipped <folder>` for the rest, refuses a linked subfolder, and keeps our folders in the list plus every user-level one it
+  adopts: it rewrites every marked folder in that list, every marked user-level folder above and any copy in the current
+  project whose update was cut off on Windows (its marker says `"unfinished": true`), prints
+  `skipped <folder>` for the rest, reports a marker it can't read as an error and keeps that folder in the list, refuses a linked subfolder, and keeps our folders in the list plus every user-level one it
   recorded, so `install --auto` keeps skipping a copy the user removed, or took over by deleting its marker, after later
   updates. `install.sh` runs it after each upgrade, so installed copies follow the CLI. Both also install cua-driver's
   skill next to ours (see Computer use); `--no-cua` skips it and records `"companions": []` in the marker. `refresh` and `install --auto` keep
@@ -3967,7 +3968,9 @@ the `js/*` recordings:
   or a known type name (else `other`), and stack frames are sent empty. Python's flusher sends what the spool holds. The TS flusher also notes the events the service took before it rewrites the
   spool, so a crash in between doesn't send them twice.
 - Skill copies are replaced in one atomic swap (`renameatx_np`/`renameat2`); where the filesystem can't swap, the old
-  folder waits beside it as `.<name>.old`, which the next run restores or removes. `ardia scripts install` and
+  folder waits beside it as `.<name>.old`, which the next run restores or removes. Windows can't swap folders, so there
+  the installed copy is updated in place, file by file: its marker says `unfinished` until the last file has landed, and
+  `ardia skills refresh` finishes one that was cut off. `ardia scripts install` and
   `uninstall` commit the script record before publishing the extension, so a crash between the two is completed by
   the next repair (`ardia scripts list`) or install. Python moves the old skill folder aside under a random name and
   publishes the extension first.

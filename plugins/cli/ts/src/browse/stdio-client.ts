@@ -7,7 +7,7 @@ import { cachedCaller } from "../caller.ts";
 import { type Call, shareable } from "../telemetry.ts";
 import type { Found } from "./args.ts";
 import { parse } from "./commands/parse.ts";
-import { MAX_RESPONSE, type OutgoingFrame } from "./exchange.ts";
+import { MAX_RESPONSE, type FrameState, type OutgoingFrame } from "./exchange.ts";
 import { inlineCode, MAX_SCRIPT_SOURCE } from "./local.ts";
 import { opaqueSlot } from "./opaque.ts";
 import { agentEnv } from "./request.ts";
@@ -53,6 +53,11 @@ export function lostSlotResult(callerId: CallerId, command: string, code: string
     return { id: callerId, ok: false, exit: unknown.exit, code: unknown.code, error: unknown.text };
   }
   return { id: callerId, ok: false, exit: 1, code, error };
+}
+
+export function cutSlotResult(callerId: CallerId, command: string, state: FrameState): Record<string, unknown> {
+  if (state === "flushing" && mutatingCommand(command)) return lostSlotResult(callerId, command, "interrupted", "cancelled while the command was being sent");
+  return { id: callerId, ok: false, exit: 130, out: "", err: "cancelled\n", code: "interrupted" };
 }
 
 export function untakenSlotResult(callerId: CallerId, seconds: number): Record<string, unknown> {
@@ -841,7 +846,7 @@ export async function runStdio(found: Found, secrets: Secrets, call: Call): Prom
       }
       if (slot.frame !== null && (slot.frame.state === "partial" || slot.frame.state === "flushing")) {
         releaseSlot(slot);
-        writer.writeLine({ id: slot.callerId, ok: false, exit: 130, out: "", err: "cancelled\n", code: "interrupted" });
+        writer.writeLine(cutSlotResult(slot.callerId, slot.command, slot.frame.state));
         cutLinks.get(slot.link)?.("a cancelled request was cut off mid-write, so its connection to the browse daemon was closed");
         checkInputBudget();
         maybeDrainComplete();

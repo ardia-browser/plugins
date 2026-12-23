@@ -75,7 +75,7 @@ export function expandUser(text: string): string {
   const slash = WINDOWS ? text.search(/[\\/]/u) : text.indexOf("/");
   const user = slash < 0 ? text.slice(1) : text.slice(1, slash);
   const rest = slash < 0 ? "" : text.slice(slash);
-  if (WINDOWS) return user ? text : join(home(), rest.slice(1));
+  if (WINDOWS) return user ? text : win32.join(home(), rest.replace(/^[\\/]+/u, ""));
   const found = user === "" ? undefined : accountHomeOf(user);
   if (found === null) return text;
   const base = found === undefined ? (env("HOME") ?? accountHome()) : decodeSurrogateEscape(found);

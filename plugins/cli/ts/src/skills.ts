@@ -213,14 +213,17 @@ export function plainBytes(path: string, limit: number): Buffer | undefined {
   }
 }
 
-function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObject | undefined {
-  if (recover) recoverFolder(folder);
+function inspectMarker(folder: string, skill = SKILL_NAME): JsonObject | "unreadable" | undefined {
   const marker = join(folder, MARKER);
-  if (isLink(marker) || !isFile(marker)) return undefined;
   let data: Value | undefined;
   try {
-    const raw = plainBytes(marker, MARKER_MAX_BYTES);
-    if (raw === undefined) return undefined;
+    if (lstatSync(marker, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
+  } catch {
+    return "unreadable";
+  }
+  const raw = plainBytes(marker, MARKER_MAX_BYTES);
+  if (raw === undefined) return "unreadable";
+  try {
     data = parseText(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw).replace(/\r\n?/g, "\n"));
   } catch {
     return undefined;
@@ -228,6 +231,12 @@ function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObj
   if (!(data instanceof Map) || data.get("vendor") !== "ardia" || !Array.isArray(data.get("files"))) return undefined;
   const named = data.has("skill") ? data.get("skill") : SKILL_NAME;
   return named === skill ? data : undefined;
+}
+
+function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObject | undefined {
+  if (recover) recoverFolder(folder);
+  const marker = inspectMarker(folder, skill);
+  return marker === "unreadable" ? undefined : marker;
 }
 
 function markedFiles(folder: string, skill = SKILL_NAME): string[] | undefined {
@@ -302,7 +311,11 @@ function writePack(folder: string, previous: string[], pack: Map<string, Buffer>
   const files = [...pack.keys()].sort();
   const written: JsonObject = new Map(marker);
   written.set("files", files);
-  commitPack(folder, SKILL_DIRS, previous, files.map((name) => [name, pack.get(name) as Buffer]), MARKER, markerText(written));
+  const claim: JsonObject = new Map(marker);
+  claim.delete("hash");
+  claim.set("unfinished", true);
+  claim.set("files", [...new Set([...previous, ...files])].sort());
+  commitPack(folder, SKILL_DIRS, previous, files.map((name) => [name, pack.get(name) as Buffer]), MARKER, markerText(written), markerText(claim));
 }
 
 function installInto(folder: string, companions: Value | undefined, adopt = false, replace = false): void {
@@ -403,10 +416,12 @@ function folderKey(folder: string): string {
 
 function saveRecord(folders: string[]): void {
   const path = recordPath();
+  const text = markerText(object([["folders", [...new Set(folders)]]]));
+  if (text.length > MARKER_MAX_BYTES) return;
   try {
     mkdirSync(dirname(path), { recursive: true });
     const staging = join(dirname(path), `.skills.${process.pid}.json`);
-    writeFileSync(staging, markerText(object([["folders", [...new Set(folders)]]])));
+    writeFileSync(staging, text);
     renameSync(staging, path);
   } catch {}
 }
@@ -510,14 +525,25 @@ export async function refresh(): Promise<Lines> {
   const userLevel = new Set(userFolders.map((folder) => folderKey(absolute(folder))));
   const remembered = recorded.filter((folder) => userLevel.has(folderKey(folder)));
   const out: string[] = [];
-  for (const folder of new Set([...recorded, ...userFolders])) {
+  const listed = new Set([...recorded, ...userFolders]);
+  const projectFolders = Object.keys(TARGETS).map((target) => absolute(destination(target, true)));
+  for (const folder of new Set([...listed, ...projectFolders])) {
     if (!present(folder)) continue;
-    if (ownedFiles(folder) === undefined) {
+    await stepBoundary();
+    if (listed.has(folder)) recoverFolder(folder);
+    const marker = chainIsSafe(folder, SKILL_DIRS) && !isLink(folder) && isDir(folder) ? inspectMarker(folder) : undefined;
+    if (marker === "unreadable") {
+      if (recorded.includes(folder)) remembered.push(folder);
+      out.push(`error ${folder}: can't read ${MARKER}; run \`ardia skills refresh\` again`);
+      status = 1;
+      continue;
+    }
+    if (!listed.has(folder) && marker?.get("unfinished") !== true) continue;
+    if (marker === undefined) {
       out.push(`skipped ${folder}: not installed by ardia skills install (no ${MARKER} marker)`);
       continue;
     }
     remembered.push(folder);
-    await stepBoundary();
     try {
       installInto(folder, undefined);
     } catch (error) {

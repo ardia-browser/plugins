@@ -16,6 +16,7 @@ import { fixtureDir } from "../src/browse/flows/fixture.ts";
 import { defaultPath } from "../src/browse/media/paths.ts";
 import { encodePng, Image } from "../src/browse/media/png.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
+import { cutSlotResult } from "../src/browse/stdio-client.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
 import { rememberShot, shotTaken, snapshotShot } from "../src/browse/script/script.ts";
 import { ControlMissing, fromControl } from "../src/browse/endpoint.ts";
@@ -30,7 +31,7 @@ import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
 import { PersistentDaemonConn, SessionDaemon, socketLink } from "../src/mcp/index.ts";
 import { readDisplayImage, screenshotRoots } from "../src/mcp/server.ts";
 import type { DisplayRef } from "../src/mcp/tools.ts";
-import { errnoOf, strerror, windowsName } from "../src/paths.ts";
+import { errnoOf, expandUser, home, strerror, windowsName } from "../src/paths.ts";
 import { copyTree } from "../src/plugins-cli.ts";
 import { spawnGroup } from "../src/proc/group.ts";
 import type { Build } from "../src/scripts/build.ts";
@@ -1026,6 +1027,18 @@ test("a kept screenshot in a folder under ~ is still shown", async () => {
     if (previous === undefined) delete process.env["HOME"];
     else process.env["HOME"] = previous;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("extra slashes after ~ keep the home folder", () => {
+  for (const gap of ["\\", "/", "\\\\", "//", "/\\"]) expect(expandUser(`~${gap}shots`)).toBe(join(home(), "shots"));
+  expect(expandUser("~//C:/shots")).toBe(`${join(home(), "C:")}\\shots`);
+});
+
+test("a cancelled change that was already on its way reports an unknown outcome", () => {
+  expect(cutSlotResult("m", "click", "flushing")).toMatchObject({ id: "m", ok: false, exit: 1, code: "outcome_unknown" });
+  for (const [command, state] of [["click", "partial"], ["get", "flushing"]] as const) {
+    expect(cutSlotResult("m", command, state)).toMatchObject({ id: "m", ok: false, exit: 130, code: "interrupted" });
   }
 });
 

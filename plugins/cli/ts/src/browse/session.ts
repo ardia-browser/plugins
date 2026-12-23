@@ -98,7 +98,7 @@ export const AUTO_REGISTRY = ".auto-sessions.json";
 export const EVICTED_KEEP = 64;
 const MAX_WALK = 24;
 const WRAPPERS = new Set([
-  "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "env", "timeout", "gtimeout", "nohup", "nice",
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd", "env", "timeout", "gtimeout", "nohup", "nice",
   "xargs", "time", "sudo", "doas", "login", "script", "caffeinate", "stdbuf", "unbuffer", "direnv", "mise", "asdf", "rtx", "rtk", "chronic", "flock",
   "python", "python3", "uv", "sandbox-exec",
 ]);
