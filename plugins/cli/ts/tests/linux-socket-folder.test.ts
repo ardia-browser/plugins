@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
-import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve, resolveInstance } from "../src/browse/endpoint.ts";
+import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, EndpointError, fromControl, resolve, resolveInstance } from "../src/browse/endpoint.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
 import { history, pinned } from "../src/browsing.ts";
@@ -800,6 +800,51 @@ linuxTest("an older profile's control file that another Ardia replaces after the
   } finally {
     releaseControlGrants();
     await server.stop();
+  }
+});
+
+linuxTest("an older profile is used from another XDG_CONFIG_HOME only through the Ardia socket in the caller's data folder", async () => {
+  const root = home();
+  const app = path.join(root, ".local", "share", "ardia-gpui");
+  const profile = path.join(root, ".config", "ardia");
+  const elsewhere = path.join(root, "other-config", "ardia");
+  const socket = path.join(app, "ArdiaControl.sock");
+  const caller = { HOME: root, XDG_CONFIG_HOME: path.dirname(elsewhere) };
+  const refused = async (env: Env) =>
+    withEnv(env, async () => {
+      await assert.rejects(resolve({}), EndpointError);
+      await assert.rejects(resolveInstance({}), EndpointError);
+      assert.throws(() => runningControl(dataRoot(undefined)), EndpointError);
+    });
+  writeControl(path.join(profile, "ArdiaControl.json"), process.pid, TOKEN);
+  await withEnv(caller, async () => assert.ok((await resolve({ data_dir: profile })).ws.includes(TOKEN)));
+  const beside = granting(await serve(profile, "webui"));
+  fs.mkdirSync(app, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(app, "ardia.lock"), `${process.pid}\n`, { mode: 0o600 });
+  try {
+    await refused(caller);
+    const left = spawnSync(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(socket)}, () => process.kill(process.pid, "SIGKILL"))`], { timeout: 10_000 });
+    assert.equal(left.signal, "SIGKILL");
+    await withEnv(caller, () => assert.rejects(resolve({}), EndpointError));
+    assert.equal(beside.connections, 0);
+    fs.unlinkSync(socket);
+    const server = granting(await serve(app, "gpui"));
+    try {
+      await withEnv(caller, async () => assert.equal((await resolve({})).control, socket));
+      await refused({ ...caller, XDG_DATA_HOME: path.relative(process.cwd(), path.dirname(app)) });
+      fs.mkdirSync(path.dirname(elsewhere));
+      fs.symlinkSync(elsewhere, elsewhere);
+      await refused(caller);
+      const chromium = path.join(app, "Chromium");
+      fs.symlinkSync(chromium, chromium);
+      await refused({ HOME: root, XDG_CONFIG_HOME: path.join(root, "third-config") });
+      assert.equal(server.of("control.devtoolsEndpoint").length, 1);
+    } finally {
+      releaseControlGrants();
+      await server.stop();
+    }
+  } finally {
+    await beside.stop();
   }
 });
 

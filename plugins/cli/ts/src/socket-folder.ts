@@ -23,13 +23,7 @@ export function controlFilePath(root: string, linux = LINUX, named = false): str
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
   const nested = join(current, "Chromium", CONTROL_FILE);
   if (!linux) return nested;
-  try {
-    lstatSync(nested);
-    return nested;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return nested;
-  }
+  if (!absent(nested)) return nested;
   const flat = join(root, CONTROL_FILE);
   return present(flat) || present(join(root, "Local State")) ? flat : nested;
 }
@@ -63,7 +57,21 @@ export function gpuiConfigDir(): string {
   return join(home(), ".config", "ardia");
 }
 
-export function present(path: string): boolean {
+export function fromAnotherConfigHome(root: string, linux: boolean = LINUX): boolean {
+  return linux && root === gpuiConfigDir() && root !== webuiDataDir();
+}
+
+export function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+function present(path: string): boolean {
   try {
     lstatSync(path);
     return true;

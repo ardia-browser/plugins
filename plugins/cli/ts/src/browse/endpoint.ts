@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
+import { dirname } from "node:path";
 import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, join, LINUX, uid } from "../paths.ts";
@@ -10,7 +11,7 @@ import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
 import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
-import { appPid, CONTROL_FILE, controlFilePath, firstAccepting, gpuiConfigDir, present } from "../socket-folder.ts";
+import { absent, appPid, CONTROL_FILE, controlFilePath, firstAccepting, fromAnotherConfigHome, gpuiConfigDir, gpuiDataDir } from "../socket-folder.ts";
 import { parseQsl, quote, urlsplit } from "../util/url.ts";
 import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
@@ -282,7 +283,9 @@ export type RunningControlFile = { readonly file: string; readonly pids?: (pid: 
 
 export function runningControlFile(root: string, named = false): RunningControlFile {
   const file = controlFilePath(root, LINUX, named);
-  if (!LINUX || named || root !== installedDataDir() || present(file)) return { file };
+  if (!LINUX || named || root !== installedDataDir() || !absent(file) || !absent(join(root, CONTROL_FILE))) return { file };
+  const app = gpuiDataDir();
+  if (!app.startsWith("/") || socketProblem(join(app, SOCKET_FILE)) !== null) return { file };
   const running = appPid();
   if (running === undefined) return { file };
   const adopted = join(gpuiConfigDir(), CONTROL_FILE);
@@ -358,6 +361,7 @@ export async function fromControl(
   seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined }),
 ): Promise<Endpoint> {
   let record = readControlFile(file, pids, true, named, seen);
+  const socketOnly = named === undefined && fromAnotherConfigHome(dirname(file));
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
   const servedBy = Number(record.pid);
   const others = new Set<string>();
@@ -384,7 +388,7 @@ export async function fromControl(
     const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
-    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
+    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null && !socketOnly)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }

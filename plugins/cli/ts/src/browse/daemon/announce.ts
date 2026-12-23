@@ -3,7 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
-import { appSocket, socketOrder } from "../../socket-folder.ts";
+import { appSocket, fromAnotherConfigHome, socketOrder } from "../../socket-folder.ts";
 
 export const ANNOUNCE_TIMEOUT = 1.0;
 export const SOCKET_FILE = "ArdiaControl.sock";
@@ -95,7 +95,8 @@ export function announcePaths(controlFile: string, linux: boolean = LINUX, named
   const root = namedRoot ?? (linux && path.basename(folder) !== "Chromium" ? folder : path.dirname(folder));
   const beside = path.join(root, SOCKET_FILE);
   const app = namedRoot === undefined ? appSocket(root, linux) : undefined;
-  return app === undefined ? [beside] : socketOrder([app, beside]);
+  if (app === undefined) return [beside];
+  return fromAnotherConfigHome(root, linux) ? [app] : socketOrder([app, beside]);
 }
 
 export function announcePath(controlFile: string, linux: boolean = LINUX): string {
