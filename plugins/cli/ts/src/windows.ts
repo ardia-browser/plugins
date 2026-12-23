@@ -84,8 +84,8 @@ export class WindowsJob {
     return win32Api().SetInformationJobObject(this.handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ptr(limits), limits.length);
   }
 
-  outlive(): void {
-    this.limit(0);
+  outlive(): boolean {
+    return this.limit(0);
   }
 
   assign(pid: number): boolean {

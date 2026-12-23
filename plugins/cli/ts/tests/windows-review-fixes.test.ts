@@ -222,6 +222,15 @@ windows("a program a hook started keeps running after the hook ends by itself", 
   await assertTreeStops(true, true);
 }, 10_000);
 
+windows("a program a hook started isn't stopped at once when Windows won't lift the job's limit", async () => {
+  const outlive = spyOn(WindowsJob.prototype, "outlive").mockImplementation(() => false);
+  try {
+    await assertTreeStops(true, true);
+  } finally {
+    outlive.mockRestore();
+  }
+}, 10_000);
+
 windows("Windows taskkill fallback terminates the real tree when job assignment is denied", async () => {
   const assign = spyOn(WindowsJob.prototype, "assign").mockImplementation(() => false);
   try {

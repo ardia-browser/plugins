@@ -159,7 +159,7 @@ export class GroupChild {
 
   forget(): void {
     if (this.stopping !== undefined) return;
-    if (this.live) JOBS.get(this.pid)?.outlive();
+    if (this.live && JOBS.get(this.pid)?.outlive() === false) JOBS.delete(this.pid);
     this.unregister();
   }
 
