@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { Database } from "bun:sqlite";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
 import { announcePath, announcePaths } from "../src/browse/daemon/announce.ts";
@@ -707,7 +708,15 @@ linuxTest("browse, history and pinned find the running Ardia's older profile whe
   try {
     await withEnv({ HOME: root, XDG_CONFIG_HOME: elsewhere }, async () => {
       assert.deepEqual(pinned(dataRoot(undefined)).map((row) => row.get("title")), ["Pin"]);
-      assert.deepEqual(history(dataRoot(undefined), { days: 1, limit: undefined, profile: undefined, domains: false }), []);
+      const visits = () => history(dataRoot(undefined), { days: 1, limit: undefined, profile: undefined, domains: false }).map((row) => [row.get("title"), row.get("url")]);
+      assert.deepEqual(visits(), []);
+      const db = new Database(path.join(profile, "Default", "History"));
+      db.run("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER)");
+      db.run("CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER)");
+      db.run("INSERT INTO urls VALUES (1, 'https://example.com/visited', 'Visited', 1, 0)");
+      db.run(`INSERT INTO visits VALUES (1, 1, ${(Date.now() + 11_644_473_600_000) * 1000}, 0)`);
+      db.close();
+      assert.deepEqual(visits(), [["Visited", "https://example.com/visited"]]);
       assert.deepEqual(await windows(), ["gpui"]);
       const endpoint = await resolve({});
       assert.equal(endpoint.source, file);
