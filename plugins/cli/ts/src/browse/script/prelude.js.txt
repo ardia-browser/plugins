@@ -231,6 +231,13 @@
     const found = typeof value === "string" ? UNIT_TIME.exec(value) : null;
     return found === null ? value : Number((Number(found[1]) * (found[2] === "ms" ? 1 : found[2] === "s" ? 1000 : 60000)).toPrecision(15));
   };
+  const MAX_READ_URLS_SECONDS = 60;
+  const readUrlsTime = (timeout) => {
+    if (timeout === undefined || timeout === null || timeout === false) return undefined;
+    const given = millisOf(timeout);
+    const seconds = given === timeout ? Number(timeout) : given / 1000;
+    return `${Math.min(Math.max(seconds, 1), MAX_READ_URLS_SECONDS)}s`;
+  };
   const stepTimeout = (options, label) => {
     if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
     const ms = millisOf(options.timeout);
@@ -1292,7 +1299,7 @@
         const code = error && typeof error === "object" ? error.code : null;
         const msg = String(error && typeof error === "object" && error.message ? error.message : error || "");
         if (!target && list.every((u) => /^https?:\/\//i.test(u)) && (code === "no_session_tab" || code === "not_web_page" || /isn't on a web page|not on a web page/i.test(msg))) {
-          const pages = await read(list, { selector: options.selector, timeout: options.timeout });
+          const pages = await read(list, { selector: options.selector, timeout: readUrlsTime(options.timeout) });
           const limit = Number(options.maxChars) > 0 ? Number(options.maxChars) : 0;
           const results = (Array.isArray(pages) ? pages : []).map((entry) => {
             const raw = String((entry && (entry.text ?? entry.content)) || "");
