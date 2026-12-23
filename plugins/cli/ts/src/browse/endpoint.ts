@@ -181,7 +181,7 @@ function inPidNamespace(): boolean {
   try {
     return fs.readlinkSync("/proc/self/ns/pid") !== INITIAL_PID_NAMESPACE;
   } catch {
-    return true;
+    return false;
   }
 }
 
