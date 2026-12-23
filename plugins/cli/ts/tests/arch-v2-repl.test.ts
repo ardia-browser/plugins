@@ -6,7 +6,6 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import "./libc-loaded.ts";
-import { parseReadUrls } from "../src/browse/commands/read-urls.ts";
 import { Runner, whenReady } from "../src/browse/script/host.ts";
 import { declaredNames, replSource } from "../src/browse/script/repl.ts";
 import { SPILL_CHARS } from "../src/browse/script/runner.ts";
@@ -547,36 +546,6 @@ describe("page and tab helpers", () => {
       ["read-urls", "https://a.test", "https://b.test", "-s", "main", "--max-chars", "500"],
     ]);
     expect(result["value"]).toEqual(["https://x.test/a", [{ tabId: "t1" }], [{ url: "https://a.test" }]]);
-  });
-
-  test("readUrls takes timeout in milliseconds, as the other script timeouts do, and read-urls gets the same time", async () => {
-    const { requests } = await once(`
-      await readUrls(['https://a.test'], { timeout: 5000 });
-      await page.readUrls(['https://a.test'], { timeout: 2500 });
-    `, () => ({ ok: true, text: "", data: { results: [] } }));
-    const sent = argvOf(requests) as string[][];
-    expect(sent.map((argv) => argv[0])).toEqual(["read-urls", "read-urls"]);
-    expect(sent.map((argv) => parseReadUrls(argv.slice(1)).timeout)).toEqual([5, 2.5]);
-  });
-
-  test("readUrls keeps milliseconds when it falls back to read, which takes milliseconds", async () => {
-    const { requests } = await once("await readUrls(['https://a.test'], { timeout: 5000 });", (request) =>
-      (request["argv"] as string[])[0] === "read-urls" ? { ok: false, error: "The user isn't on a web page right now", code: "not_web_page" } : { ok: true, text: "", data: { pages: [] } },
-    );
-    expect(argvOf(requests).at(-1)).toEqual(["read", "https://a.test", "--timeout", "5000"]);
-  });
-
-  test("readUrls with a timeout still reads the options its object inherits", async () => {
-    const { requests } = await once("await readUrls(['https://a.test'], Object.create({ selector: 'main', concurrency: 2, maxChars: 500, timeout: 5000 }));", () => ({ ok: true, text: "", data: { results: [] } }));
-    expect(parseReadUrls((argvOf(requests)[0] as string[]).slice(1))).toEqual({ args: ["https://a.test"], selector: "main", concurrency: 2, timeout: 5, given: 500 });
-  });
-
-  test("readUrls refuses a timeout read-urls would clamp or read would refuse, before it fetches anything", async () => {
-    for (const given of ["20", "999", "2500.5", "60001", "0", "NaN", "'5s'"]) {
-      const { requests, result } = await once(`await readUrls(['https://a.test'], { timeout: ${given} });`);
-      expect(requests).toEqual([]);
-      expect(JSON.stringify(result)).toContain("readUrls() takes timeout as whole milliseconds from 1000 to 60000, not ");
-    }
   });
 
   test("page.fetch runs fetch in the page with the tab's cookies and parses JSON", async () => {

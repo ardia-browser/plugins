@@ -108,12 +108,12 @@ Locator chaining & actions:
 Prefer these over manual DOM scraping when they fit:
 
 - `p.read(opts?)`: clean main content with nav chrome folded (`{ selector, nav, raw, outline, filter, limit, scroll, full, data }`).
-- `p.form(opts?)`: returns `{ text, fields, submits, count, url }` for all fields and submit buttons. Pass `{ all: true }` to include hidden fields and gently scroll tall forms to auto-discover lazy-mounted sections (restoring scroll position afterwards; pass `{ all: true, noScroll: true }` to skip scrolling).
+- `p.form(opts?)`: returns `{ text, fields, submits, count, url }` for all fields and submit buttons. Pass `{ all: true }` to include hidden fields, and `{ all: true, scroll: true }` to also gently scroll tall forms so lazy-mounted sections are found (the scroll position is restored afterwards).
 - `p.query(sel, { fields?, limit?, all? })`: extracts matching cards/rows or HTML tables directly into JS objects.
 - `p.runPlan(steps, { stopOnError? })`: runs a declarative sequence of actions (`click`, `fill`, `fillForm`, `select`, `check`, `uncheck`, `press`, `hover`, `goto`, `wait`, `assertText`, `snapshot`, `read`, `query`, `evaluate`, `sleep`) in one turn with per-step `expect` assertions and timing.
 - `p.paginateAll({ extract, next, maxPages?, dedupeBy?, waitMs?, changeTimeoutMs?, waitForSelector? })`: extracts and deduplicates structured rows across multiple pages in one turn, stopping when `next` disappears, disables, or rows stop changing.
 - `p.fetch(url, { method?, headers?, body? })`: runs `fetch()` inside the page with browser cookies and parses `.json` automatically.
-- `readUrls(urls, { selector?, concurrency?, timeout?, maxChars? })`: fetches multiple same-site URLs in parallel using the tab's cookies without opening tabs. `timeout` is whole milliseconds per address, 1000 to 60000 (15000 by default).
+- `readUrls(urls, { selector?, concurrency?, maxChars? })`: fetches multiple same-site URLs in parallel using the tab's cookies without opening tabs.
 - `read(urls | { links, selector, limit, http, auto, tabs, fetch, maxChars })`: reads multiple pages in parallel, as `ardia browse read` does: same-origin URLs through an in-tab fetch first, everything else (and any page the fetch can't read whole) in background tabs. `tabs: true` always uses background tabs (pages that need their scripts to run), `fetch: true` uses only the in-tab fetch, `maxChars` caps each page's text, and `auto: true` reads over plain HTTP only and never opens a tab: a JS app shell (even one with a prerendered placeholder), a sign-in redirect or a bot check comes back with code `auto_needs_browser`, so read those pages again without `auto`.
 
 ## Page Methods & DOM Evaluation
