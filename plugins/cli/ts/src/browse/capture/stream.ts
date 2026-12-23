@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { dumps, type Value } from "../../json.ts";
-import { O_DIRECTORY, openPath, mkdirAt, removeDirAt, renameExclusiveAt, statAt } from "../../libc.ts";
+import { closePath, O_DIRECTORY, openPath, mkdirAt, removeDirAt, renameExclusiveAt, statAt } from "../../libc.ts";
 import { expandUser } from "../../paths.ts";
 import { osError } from "../../util/os-errors.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
@@ -249,7 +249,7 @@ function writeStreamUrl(file: string, url: string): void {
     try {
       fs.writeFileSync(fd, `${url}\n`);
     } finally {
-      fs.closeSync(fd);
+      closePath(fd);
     }
     renameExclusiveAt(staging, "url", parent, path.basename(file));
     stagedFile = false;

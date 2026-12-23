@@ -9,6 +9,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Found } from "../src/browse/args.ts";
 import { pyResolve } from "../src/browse/commands/ctx.ts";
+import * as daemonStart from "../src/browse/daemon/spawn.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
@@ -16,7 +17,8 @@ import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
 import { ControlMissing, fromControl } from "../src/browse/endpoint.ts";
 import { closeFd, openDir, recoverAsides } from "../src/scripts/store-fs.ts";
 import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
-import { connectFailure, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
+import { connectFailure, ControlRefused, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
+import { ControlLink } from "../src/browse/state/controllink.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
 import { ControlFailure, dataRoot, socketFile, withSession } from "../src/control.ts";
@@ -571,6 +573,47 @@ windows("socketLink stops waiting for a busy pipe when the call is cancelled", a
   }
 });
 
+windows("a control link notices when Ardia closes its pipe", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-control-close-" + randomUUID();
+  let asked = 0;
+  const server = new WindowsPipeServer(pipe, (socket) => {
+    socket.on("data", () => {
+      asked += 1;
+      if (asked === 1) socket.write('{"id":1,"result":{"app":"Ardia"}}\n');
+      else socket.destroy();
+    });
+  }, (error) => { throw error; });
+  try {
+    const link = await ControlLink.open(pipe, null);
+    const closed = new Promise<void>((done) => link.onClose(done));
+    const waiting = link.call("ping", null, 60).catch((error: unknown) => error);
+    await closed;
+    expect(link.closed).toBe(true);
+    expect(await waiting).toBeInstanceOf(ControlRefused);
+  } finally {
+    server.close();
+  }
+});
+
+windows("a pipe closed as its client arrives still checks that client before its handle goes", async () => {
+  const pipe = "\\\\.\\pipe\\ardia-close-accept-" + randomUUID();
+  const server = new PipeSocket(ownerOnlyPipe(pipe, true));
+  const first = server.accept();
+  const client = new PipeSocket(pipe);
+  try {
+    await Promise.all([first, once(client, "connect")]);
+    const { promise, resolve } = Promise.withResolvers<number>();
+    spyOn(server as unknown as { operation: () => Promise<number> }, "operation").mockImplementation(() => promise);
+    const accept = server.accept();
+    server.destroy();
+    resolve(0);
+    await expect(accept).resolves.toBeUndefined();
+  } finally {
+    client.destroy();
+    server.destroy();
+  }
+});
+
 windows("a removed skill stays removed when its recorded folder differs only in case", async () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-skills-case-"));
   const previousHome = process.env["HOME"];
@@ -815,6 +858,38 @@ windows("scripts list without a running Ardia waits for a change that is still b
     writer.close();
   }
 }));
+
+test("a cancelled MCP call leaves the daemon it was starting to come up", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-mcp-start-"));
+  const child = childProcess.spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { detached: true, stdio: "ignore" });
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  const start = spyOn(daemonStart, "spawnDaemon").mockImplementation(() => ({ child, written: Promise.resolve(), exited }));
+  const daemon = new SessionDaemon(new Found(), undefined);
+  Object.assign(daemon, { root });
+  let up = false;
+  let tries = 0;
+  const { promise: joined, resolve: destroy } = Promise.withResolvers<void>();
+  spyOn(daemon as unknown as { openIfLive: () => Promise<Link | null> }, "openIfLive").mockImplementation(async () => {
+    tries += 1;
+    return up ? ({ destroy } as unknown as Link) : null;
+  });
+  try {
+    const cancel = new AbortController();
+    const call = (daemon as unknown as { persistentConn: (signal?: AbortSignal) => Promise<unknown> }).persistentConn(cancel.signal).catch((error: unknown) => error);
+    while (tries < 2) await Bun.sleep(1);
+    cancel.abort();
+    expect(((await call) as BrowseError).code).toBe("interrupted");
+    up = true;
+    await Promise.race([joined, once(child, "exit")]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(exited()).toBe(false);
+  } finally {
+    daemon.close();
+    start.mockRestore();
+    child.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("SessionDaemon aborts a shared persistent link only when closed or all waiters cancel", async () => {
   const seen: AbortSignal[] = [];

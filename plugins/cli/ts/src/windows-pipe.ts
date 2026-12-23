@@ -90,8 +90,8 @@ export class PipeSocket extends Duplex {
   private readonly polls = new Set<ReturnType<typeof setTimeout>>();
   private referenced = true;
 
-  constructor(file: string | bigint) {
-    super({ allowHalfOpen: true });
+  constructor(file: string | bigint, allowHalfOpen = true) {
+    super({ allowHalfOpen });
     if (typeof file === "bigint") {
       this.handle = file;
       return;
@@ -138,14 +138,14 @@ export class PipeSocket extends Duplex {
   accept(): Promise<void> {
     const api = win32Api();
     const handle = this.handle;
-    const connecting = this.operation((io) => api.ConnectNamedPipe(handle, ptr(io.state)), false, true);
-    this.pending.add(connecting);
-    return connecting.finally(() => this.pending.delete(connecting)).then(() => {
+    const accepted = this.operation((io) => api.ConnectNamedPipe(handle, ptr(io.state)), false, true).then(() => {
       const client = Buffer.alloc(4);
       if (!api.GetNamedPipeClientProcessId(handle, ptr(client)) || processSid(client.readUInt32LE()) !== windowsSid()) {
         throw pipeError("EACCES", "the named-pipe client belongs to another user");
       }
     });
+    this.pending.add(accepted);
+    return accepted.finally(() => this.pending.delete(accepted));
   }
 
   private transfer(bytes: Buffer, read: boolean): Promise<number> {
@@ -187,7 +187,7 @@ export class PipeSocket extends Duplex {
     }
   }
 
-  private pending = new Set<Promise<number>>();
+  private pending = new Set<Promise<unknown>>();
 
   private io(bytes: Buffer, read: boolean): Promise<number> {
     const transfer = this.transfer(bytes, read);
@@ -301,6 +301,6 @@ export class WindowsPipeServer {
 export type LocalSocket = Socket | PipeSocket;
 
 export function connectLocal(path: string, allowHalfOpen = false): LocalSocket {
-  if (isWindowsPipe(path)) return new PipeSocket(path);
+  if (isWindowsPipe(path)) return new PipeSocket(path, allowHalfOpen);
   return allowHalfOpen ? net.connect({ path, allowHalfOpen: true }) : net.connect(path);
 }

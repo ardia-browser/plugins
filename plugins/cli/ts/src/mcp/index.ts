@@ -503,7 +503,7 @@ export class SessionDaemon implements Daemon {
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     const dir = openBrowseDir(this.root);
     try {
-      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive(signal), undefined, signal ?? null);
+      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive());
     } finally {
       closeDir(dir);
     }
