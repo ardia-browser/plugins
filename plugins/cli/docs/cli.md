@@ -1307,13 +1307,15 @@ XHR, and open → `get text` on three pages in a row, print a one-time tip on st
 script sees only its API: `page`, `browse`, `read`, `log`, `sleep`, `state`, `console`, timers, `URL`,
 `URLSearchParams`, `atob`, `btoa` and `structuredClone`, in a `node:vm` context whose global has no prototype from the
 runner (every object it can reach is its own realm's, and `import()` is refused with its own error). The runner talks
-to the daemon only over its IPC channel, starts with an empty environment and `/` as its folder, and confines itself
-before it runs anything: on macOS a Seatbelt profile (`ardia-libc.so` `confineProcess`) denies network, file writes,
-file reads outside `/usr` and `/System`, process exec and fork, Mach lookups and POSIX IPC; on Linux Landlock (where
-the kernel has it) denies the file system, TCP and, from ABI 6, abstract sockets and signals. A runner that can't
-confine itself on macOS refuses the script. Each script gets a fresh runner; the daemon keeps one started and
-waiting (killed after 5 idle minutes), so a script starts without a tab or a page load. A script past its
-`--timeout`, one using more than 1 GB (polled every 200 ms: `proc_pid_rusage` on macOS, `/proc` on Linux) and one
+to the daemon only over its IPC channel, starts with only the time zone and locale in its environment and `/` as its
+folder (on Windows the folder of its own program), and confines itself before it runs anything: on macOS a Seatbelt
+profile (`ardia-libc.so` `confineProcess`) denies network, file writes, file reads outside `/usr` and `/System`,
+process exec and fork, Mach lookups and POSIX IPC; on Linux Landlock (where the kernel has it) denies the file system,
+TCP and, from ABI 6, abstract sockets and signals. Windows has no system sandbox here, so there, as on Linux without
+Landlock, only the `node:vm` context and the bare environment hold a script back. A runner that can't confine itself
+on macOS refuses the script. Each script gets a fresh runner; the daemon keeps one started and waiting (killed after 5
+idle minutes), so a script starts without a tab or a page load. A script past its `--timeout`, one using more than
+1 GB (polled every 200 ms: `proc_pid_rusage` on macOS, `/proc` on Linux) and one
 interrupted are killed with SIGKILL; `state` survives each, since the runner sends it as it goes.
 
 When a script fails, the error names the line and the call (`✗ line 3: Element not found: #go (in call 3, \`click\`)`) and
@@ -2579,9 +2581,9 @@ from a checkout), `$geoip_disable`, `$process_person_profile: false` and `$sessi
   change report because the script didn't ask for one) and the flags `script_runner_warm` (it started on the daemon's
   waiting runner), `script_eval_args` (`page.evaluate` got more than one argument), `script_selector_eval`
   (`page.$eval` or `page.$$eval`), `script_frames_listed`, `script_frame_eval`, `script_missing_api` (it called a
-  `page` method the API doesn't have; the name isn't sent), `script_runner_unconfined` (Linux without Landlock),
-  `script_runner_crashed`, `script_memory_limit` and `script_sandbox_hint` (a `require`, `fetch` or `process` the
-  sandbox lacks got a hint), and for `script --repl` the flag `script_repl`, `script_repl_runs` (which call this is in
+  `page` method the API doesn't have; the name isn't sent), `script_runner_unconfined` (Windows, or
+  Linux without Landlock), `script_runner_crashed`, `script_memory_limit` and `script_sandbox_hint` (a
+  `require`, `fetch` or `process` the sandbox lacks got a hint), and for `script --repl` the flag `script_repl`, `script_repl_runs` (which call this is in
   the session's scope), `script_repl_auto_tab` (a fresh REPL auto-adopted the user's active tab on first page access),
   `script_repl_lost` (the scope was gone and a fresh one started), `script_repl_reset`,
   `script_repl_value_spilled` and `script_repl_logs_spilled` (a result or logs over 8,192 characters went to `$outN`),
