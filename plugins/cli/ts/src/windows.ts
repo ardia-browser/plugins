@@ -101,8 +101,8 @@ export class WindowsJob {
 
   alive(): boolean {
     const counts = Buffer.alloc(48);
-    return win32Api().QueryInformationJobObject(this.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, ptr(counts), counts.length, null)
-      && counts.readUInt32LE(40) > 0;
+    return !win32Api().QueryInformationJobObject(this.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, ptr(counts), counts.length, null)
+      || counts.readUInt32LE(40) > 0;
   }
 
   terminate(): boolean {

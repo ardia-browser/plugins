@@ -222,12 +222,27 @@ windows("a program a hook started keeps running after the hook ends by itself", 
   await assertTreeStops(true, true);
 }, 10_000);
 
-windows("a program a hook started isn't stopped at once when Windows won't lift the job's limit", async () => {
+windows("a job whose limit Windows won't lift stays open until its last program ends", async () => {
+  let closes = 0;
   const outlive = spyOn(WindowsJob.prototype, "outlive").mockImplementation(() => false);
+  const close = spyOn(WindowsJob.prototype, "close").mockImplementation(() => {
+    closes += 1;
+  });
   try {
     await assertTreeStops(true, true);
+    expect(closes).toBe(0);
+    let hooks = 0;
+    const deadline = performance.now() + 4000;
+    do {
+      hooks += 1;
+      const hook = await spawnGroup([process.execPath, "-e", ""]);
+      await hook.closed;
+      hook.forget();
+    } while (closes <= hooks && performance.now() < deadline);
+    expect(closes).toBe(hooks + 1);
   } finally {
     outlive.mockRestore();
+    close.mockRestore();
   }
 }, 10_000);
 

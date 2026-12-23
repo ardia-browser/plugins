@@ -56,6 +56,7 @@ function describe(error: unknown): SpawnFailed {
 }
 
 const JOBS = new Map<number, WindowsJob>();
+const FINISHED = new Set<WindowsJob>();
 
 export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   const job = JOBS.get(pid);
@@ -159,8 +160,17 @@ export class GroupChild {
 
   forget(): void {
     if (this.stopping !== undefined) return;
-    if (this.live && JOBS.get(this.pid)?.outlive() === false) JOBS.delete(this.pid);
+    const job = this.live ? JOBS.get(this.pid) : undefined;
+    if (job) {
+      JOBS.delete(this.pid);
+      FINISHED.add(job);
+    }
     this.unregister();
+    for (const finished of FINISHED) {
+      if (finished.alive() && !finished.outlive()) continue;
+      finished.close();
+      FINISHED.delete(finished);
+    }
   }
 
   private unregister(): void {
