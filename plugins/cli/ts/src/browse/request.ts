@@ -144,7 +144,8 @@ export function endpointChoice(found: Found): Endpoint {
     number = parsed.value;
   }
   if (!ws && number === undefined) checkEnvEndpoint(process.env);
-  return { ws, port: number, dataDir: found.value("data_dir") };
+  const dataDir = found.value("data_dir");
+  return { ws, port: number, dataDir: process.platform === "win32" && dataDir ? resolvePath(dataRoot(dataDir)) : dataDir };
 }
 
 export function checkEnvEndpoint(environment: NodeJS.ProcessEnv): void {

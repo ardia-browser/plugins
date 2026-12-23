@@ -36,7 +36,8 @@ function absoluteCwd(cwd: string): string {
     return WINDOWS && cwdRoot.length === 1 ? appendRaw(path.resolve(cwdRoot), cwd.slice(1)) : cwd;
   }
   if (WINDOWS && cwdRoot.length === 2 && /^[a-z]:$/iu.test(cwdRoot)) {
-    return appendRaw(path.resolve(cwdRoot), cwd.slice(2));
+    const here = process.cwd();
+    return appendRaw(here.slice(0, 2).toLowerCase() === cwdRoot.toLowerCase() ? here : path.resolve(cwdRoot), cwd.slice(2));
   }
   return appendRaw(process.cwd(), cwd);
 }

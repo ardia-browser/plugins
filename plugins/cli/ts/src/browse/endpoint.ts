@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import http from "node:http";
 import { constants } from "node:os";
 import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
+import { isWindowsPipe } from "../windows-pipe.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid, WINDOWS } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
@@ -342,6 +343,7 @@ export async function fromControl(
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
   const servedBy = Number(record.pid);
   const others = new Set<string>();
+  const missing = new Set<string>();
   const used: { socket: string | null; unsafe: UnsafeSocket | null } = { socket: null, unsafe: null };
   let answer: unknown;
   try {
@@ -355,7 +357,9 @@ export async function fromControl(
         } catch (error) {
           if (error instanceof OtherInstance) others.add(candidate);
           else if (error instanceof UnsafeSocket) used.unsafe ??= error;
-          else if (!(error instanceof NotConnected)) used.socket = candidate;
+          else if (error instanceof NotConnected) {
+            if (error.missing) missing.add(candidate);
+          } else used.socket = candidate;
           throw error;
         }
       },
@@ -369,7 +373,7 @@ export async function fromControl(
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
-    if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
+    if (error instanceof NotConnected && candidates.every((candidate) => (isWindowsPipe(candidate) ? missing.has(candidate) : socketProblem(candidate) === "missing"))) {
       throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);

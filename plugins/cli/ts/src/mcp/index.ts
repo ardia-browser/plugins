@@ -442,7 +442,7 @@ export class SessionDaemon implements Daemon {
   private claiming: { promise: Promise<string | null>; controller: AbortController; waiters: number; aborted: boolean } | null = null;
   private cleanup: Promise<void> | null = null;
   private persistent: PersistentDaemonConn | null = null;
-  private opening: Promise<PersistentDaemonConn> | null = null;
+  private opening: { promise: Promise<PersistentDaemonConn>; controller: AbortController; waiters: number } | null = null;
   private probing: Promise<void> | null = null;
   private keepAlive: "unknown" | "yes" | "no" = "unknown";
   private closed = false;
@@ -503,7 +503,7 @@ export class SessionDaemon implements Daemon {
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     const dir = openBrowseDir(this.root);
     try {
-      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive(signal));
+      return await awaitDaemon(dir.fd, this.key, spawnDaemon(dir.fd, this.key, this.config, process.execPath), () => this.openIfLive(signal), undefined, signal ?? null);
     } finally {
       closeDir(dir);
     }
@@ -581,6 +581,7 @@ export class SessionDaemon implements Daemon {
 
   close(): void {
     this.closed = true;
+    this.opening?.controller.abort();
     const conn = this.persistent;
     this.persistent = null;
     conn?.destroy();
@@ -625,12 +626,19 @@ export class SessionDaemon implements Daemon {
     if (this.closed) throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
     if (this.persistent !== null && this.persistent.alive) return { conn: this.persistent, reused: true };
     let pending = this.opening;
-    if (pending === null) {
-      pending = (async () => {
-        const link = await this.link();
-        if (this.closed) {
+    if (pending === null || pending.controller.signal.aborted) {
+      const controller = new AbortController();
+      const entry: { promise: Promise<PersistentDaemonConn>; controller: AbortController; waiters: number } = {
+        controller,
+        waiters: 0,
+        promise: Promise.resolve(null as unknown as PersistentDaemonConn),
+      };
+      entry.promise = (async () => {
+        const link = await this.link(controller.signal);
+        if (this.closed || controller.signal.aborted) {
           link.destroy();
-          throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
+          if (this.closed) throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
+          throw new BrowseError("cancelled", 130, "interrupted");
         }
         const conn = new PersistentDaemonConn(
           link,
@@ -647,24 +655,47 @@ export class SessionDaemon implements Daemon {
         this.persistent = conn;
         return conn;
       })();
-      this.opening = pending;
+      this.opening = entry;
       const clearOpening = () => {
-        if (this.opening === pending) this.opening = null;
+        if (this.opening === entry) this.opening = null;
       };
-      pending.then(clearOpening, clearOpening);
+      entry.promise.then(clearOpening, clearOpening);
+      pending = entry;
     }
-    if (signal === undefined) return { conn: await pending, reused: false };
+    pending.waiters += 1;
+    let released = false;
+    const release = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      pending.waiters -= 1;
+      if (aborted && pending.waiters === 0 && !pending.controller.signal.aborted) {
+        if (this.opening === pending) this.opening = null;
+        pending.controller.abort();
+      }
+    };
+    if (signal === undefined) {
+      try {
+        return { conn: await pending.promise, reused: false };
+      } finally {
+        release(false);
+      }
+    }
     const conn = await new Promise<PersistentDaemonConn>((resolve, reject) => {
-      const onAbort = () => reject(new BrowseError("cancelled", 130, "interrupted"));
+      const onAbort = () => {
+        release(true);
+        reject(new BrowseError("cancelled", 130, "interrupted"));
+      };
       signal.addEventListener("abort", onAbort, { once: true });
-      pending.then(
+      pending.promise.then(
         (opened) => {
           signal.removeEventListener("abort", onAbort);
+          release(false);
           if (signal.aborted) reject(new BrowseError("cancelled", 130, "interrupted"));
           else resolve(opened);
         },
         (error) => {
           signal.removeEventListener("abort", onAbort);
+          release(false);
           reject(error);
         },
       );

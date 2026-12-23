@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve as resolvePath } from "node:path";
 import { dumps, type JsonObject } from "../../json.ts";
 import { EndpointError, envEndpoint } from "../endpoint.ts";
 import { closeFd, entryInfo, lockHeld, O_CREAT, O_RDONLY, O_WRONLY, openPrivateFile } from "../paths.ts";
+import { expandUser } from "../../paths.ts";
 import { utf8 } from "../../util/codepoints.ts";
 
 export const START_TIMEOUT_MS = 15_000;
@@ -20,6 +21,8 @@ export function daemonEnvironment(config: JsonObject, env: NodeJS.ProcessEnv = p
   for (const [name, value] of Object.entries(env)) {
     if (!(ENDPOINT_ENV as readonly string[]).includes(name)) kept[name] = value;
   }
+  const folder = env["ARDIA_DATA_DIR"];
+  if (process.platform === "win32" && folder) kept["ARDIA_DATA_DIR"] = resolvePath(expandUser(folder));
   const unset = (field: string) => folded.get(field) === undefined || folded.get(field) === null;
   if (!unset("ws") || !unset("port")) return { config: folded, env: kept };
   let found;

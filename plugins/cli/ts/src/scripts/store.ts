@@ -6,7 +6,7 @@ import type { Build } from "./build.ts";
 import { Interrupted } from "./output.ts";
 import { entriesFor, entryValue, isGeneration, MAX_MANIFEST, manifestValue, metaValue, now, readIntText, recordId, validateManifest } from "./records.ts";
 import {
-  closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, removeTree, renameIn, replaceDir, StoreError, stagingDir, tokenHex, tryLock, writeAtomic, writeFile,
+  closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, recoverAsides, removeTree, renameIn, replaceDir, StoreError, stagingDir, tokenHex, tryLock, writeAtomic, writeFile,
 } from "./store-fs.ts";
 import { fileName } from "./userscript.ts";
 import { compareText, utf8 } from "../util/codepoints.ts";
@@ -108,6 +108,10 @@ export class Store {
       }
     }
     this.lockFd = fd;
+    if (process.platform === "win32") {
+      if (this.rootFd !== null) recoverAsides(this.rootFd);
+      if (this.recordsFd !== null) recoverAsides(this.recordsFd);
+    }
   }
 
   unlock(): void {

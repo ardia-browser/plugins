@@ -216,12 +216,32 @@ export function swap(dir: number, first: string, second: string): void {
   }
 }
 
+const REPLACED = /^\.replaced\.([^./\\][^/\\]*)\.[0-9a-f]{12}$/u;
+
+export function recoverAsides(dir: number): void {
+  for (const entry of listNames(dir).sort()) {
+    const match = REPLACED.exec(entry);
+    if (match === null) continue;
+    const info = lstatAt(dir, entry);
+    if (isLink(info.mode) || !isDir(info.mode)) continue;
+    const target = match[1] as string;
+    if (!exists(dir, target)) renameIn(dir, entry, target);
+    else removeTree(dir, retire(dir, entry, target));
+  }
+}
+
+function retire(dir: number, aside: string, current: string): string {
+  const retired = `.old-${current}-${tokenHex()}`;
+  renameIn(dir, aside, retired);
+  return retired;
+}
+
 export function replaceDir(dir: number, staged: string, current: string): string {
   if (process.platform !== "win32") {
     swap(dir, staged, current);
     return staged;
   }
-  const aside = `.${current}-old-${tokenHex()}`;
+  const aside = `.replaced.${current}.${tokenHex()}`;
   renameIn(dir, current, aside);
   try {
     renameIn(dir, staged, current);
@@ -233,7 +253,11 @@ export function replaceDir(dir: number, staged: string, current: string): string
     }
     throw error;
   }
-  return aside;
+  try {
+    return retire(dir, aside, current);
+  } catch {
+    return aside;
+  }
 }
 
 export function stagingDir(parent: number, prefix: string): [string, number] {

@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import "./libc-loaded.ts";
 import * as childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +13,10 @@ import { BrowseError } from "../src/browse/errors.ts";
 import { Absent, Link, linkOnPipe } from "../src/browse/exchange.ts";
 import { launcherOf, processRows } from "../src/browse/session.ts";
 import { rememberShot, shotTaken } from "../src/browse/script/script.ts";
-import { controlSocket } from "../src/browse/state/apptabs.ts";
+import { ControlMissing, fromControl } from "../src/browse/endpoint.ts";
+import { closeFd, openDir, recoverAsides } from "../src/scripts/store-fs.ts";
+import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
+import { connectFailure, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { history } from "../src/browsing.ts";
 import { ControlFailure, socketFile, withSession } from "../src/control.ts";
@@ -22,6 +26,7 @@ import { errnoOf, strerror, windowsName } from "../src/paths.ts";
 import { spawnGroup } from "../src/proc/group.ts";
 import type { Build } from "../src/scripts/build.ts";
 import { displayPath, relpath } from "../src/scripts/sourcemap.ts";
+import { runList } from "../src/scripts/commands.ts";
 import { Store } from "../src/scripts/store.ts";
 import { newMeta } from "../src/scripts/userscript.ts";
 import { SKILL_FILES } from "../src/skill-files.ts";
@@ -588,5 +593,133 @@ windows("a removed skill stays removed when its recorded folder differs only in 
     if (previousCliHome === undefined) delete process.env["ARDIA_CLI_HOME"];
     else process.env["ARDIA_CLI_HOME"] = previousCliHome;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("connectFailure marks only ENOENT as missing", () => {
+  expect(connectFailure(Object.assign(new Error("gone"), { code: "ENOENT" })).missing).toBe(true);
+  for (const code of ["EACCES", "EBUSY", "ECONNREFUSED"]) {
+    expect(connectFailure(Object.assign(new Error(code), { code })).missing).toBe(false);
+  }
+});
+
+windows("fromControl reports ControlMissing only when every Windows pipe candidate is missing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-endpoint-missing-"));
+  const file = controlFilePath(root, false, true);
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ pid: process.pid, browser: "/devtools/browser/test", port: 9222, generation: 1 }));
+    writeFileSync(join(root, "ardia.pipes"), "f".repeat(32) + "\n");
+    await expect(fromControl(file, null, async () => { throw new NotConnected("missing", true); }, undefined, root)).rejects.toBeInstanceOf(ControlMissing);
+    let calls = 0;
+    const mixed = await fromControl(file, null, async () => {
+      calls += 1;
+      throw new NotConnected(calls === 1 ? "missing" : "busy", calls === 1);
+    }, undefined, root).catch((error: unknown) => error);
+    expect(mixed).not.toBeInstanceOf(ControlMissing);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("recoverAsides restores replaced folders, removes leftovers and never brings back a removed one", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-recover-"));
+  const scriptsDir = join(root, "Scripts");
+  mkdirSync(join(scriptsDir, ".replaced.extension.0123456789ab"), { recursive: true });
+  writeFileSync(join(scriptsDir, ".replaced.extension.0123456789ab", "generation"), "1\n");
+  mkdirSync(join(scriptsDir, "one"));
+  writeFileSync(join(scriptsDir, "one", "script.js"), "new");
+  mkdirSync(join(scriptsDir, ".replaced.one.abcdef012345"));
+  writeFileSync(join(scriptsDir, ".replaced.one.abcdef012345", "script.js"), "old");
+  symlinkSync(join(scriptsDir, "one"), join(scriptsDir, ".replaced.two.111111111111"), "junction");
+  for (const removed of [".old-three-old-222222222222", ".four-old-333333333333"]) mkdirSync(join(scriptsDir, removed));
+  const parent = openPath(root, O_DIRECTORY);
+  const dir = openDir(parent, "Scripts", false);
+  try {
+    recoverAsides(dir);
+    expect(readFileSync(join(scriptsDir, "extension", "generation"), "utf8")).toBe("1\n");
+    expect(readFileSync(join(scriptsDir, "one", "script.js"), "utf8")).toBe("new");
+    expect(existsSync(join(scriptsDir, ".replaced.extension.0123456789ab"))).toBe(false);
+    expect(existsSync(join(scriptsDir, ".replaced.one.abcdef012345"))).toBe(false);
+    expect(existsSync(join(scriptsDir, "two"))).toBe(false);
+    for (const name of ["old-three", "four"]) expect(existsSync(join(scriptsDir, name))).toBe(false);
+  } finally {
+    closeFd(dir);
+    closePath(parent);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a replaced folder that can't be deleted never comes back after its script is removed", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-stuck-"));
+  const scriptsDir = join(root, "Scripts");
+  const stuck = join(scriptsDir, ".replaced.one.abcdef012345");
+  mkdirSync(join(scriptsDir, "one"), { recursive: true });
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "script.js"), "old");
+  chmodSync(stuck, 0o500);
+  const parent = openPath(root, O_DIRECTORY);
+  const dir = openDir(parent, "Scripts", false);
+  try {
+    recoverAsides(dir);
+    rmSync(join(scriptsDir, "one"), { recursive: true });
+    recoverAsides(dir);
+    expect(existsSync(join(scriptsDir, "one"))).toBe(false);
+  } finally {
+    closeFd(dir);
+    closePath(parent);
+    for (const name of readdirSync(scriptsDir)) chmodSync(join(scriptsDir, name), 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("scripts list reads the store under its lock", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-list-"));
+  mkdirSync(join(root, "Scripts", "scripts"), { recursive: true });
+  const held: boolean[] = [];
+  const installed = Store.prototype.installed;
+  const spy = spyOn(Store.prototype, "installed").mockImplementation(function (this: Store) {
+    held.push(this.lockFd !== null);
+    return installed.call(this);
+  });
+  try {
+    const out = { say: () => {}, complain: () => {} } as unknown as Parameters<typeof runList>[1];
+    expect(await runList({ sub: "list", dataDir: root, json: true } as unknown as Parameters<typeof runList>[0], out)).toBe(0);
+    expect(held.at(-1)).toBe(true);
+  } finally {
+    spy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("SessionDaemon aborts a shared persistent link only when closed or all waiters cancel", async () => {
+  const seen: AbortSignal[] = [];
+  const daemon = new SessionDaemon(new Found(), undefined);
+  spyOn(daemon as unknown as { link: (signal?: AbortSignal) => Promise<Link> }, "link").mockImplementation((signal?: AbortSignal) => {
+    if (signal) seen.push(signal);
+    return new Promise<Link>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new BrowseError("cancelled", 130, "interrupted")), { once: true });
+    });
+  });
+  const open = (signal: AbortSignal) => (daemon as unknown as { persistentConn: (signal?: AbortSignal) => Promise<unknown> }).persistentConn(signal).catch((error: unknown) => error);
+  try {
+    const first = new AbortController();
+    const second = new AbortController();
+    const p1 = open(first.signal);
+    const p2 = open(second.signal);
+    expect(seen).toHaveLength(1);
+    first.abort();
+    expect(((await p1) as BrowseError).code).toBe("interrupted");
+    expect(seen[0]?.aborted).toBe(false);
+    second.abort();
+    expect(((await p2) as BrowseError).code).toBe("interrupted");
+    expect(seen[0]?.aborted).toBe(true);
+    const p3 = open(new AbortController().signal);
+    expect(seen).toHaveLength(2);
+    daemon.close();
+    expect(((await p3) as BrowseError).code).toBe("interrupted");
+    expect(seen[1]?.aborted).toBe(true);
+  } finally {
+    daemon.close();
   }
 });

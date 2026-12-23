@@ -211,7 +211,7 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
   let status: JsonObject | null;
   let removed: boolean;
   try {
-    store.open(false);
+    if (store.open(false) && trusted && store.recordsFd !== null && process.platform === "win32") await store.lock(interrupted);
     scripts = store.installed();
     generation = store.generation();
     status = store.status();

@@ -4,7 +4,6 @@
 # By default <out> is the native C launcher (native/thin) and the Bun executable is ardia-core beside it, both
 # stamped with one build id; a launcher that doesn't compile stops the build. --bun-only (or ARDIA_BUN_ONLY=1)
 # makes <out> the Bun executable itself with no launcher and no ardia-core.
-# Windows always ships one .exe and uses the Win32 APIs through Bun FFI.
 #
 #   plugins/cli/ts/scripts/build.sh [--version <version>] [--target bun-darwin-arm64|bun-darwin-x64|bun-linux-x64-baseline|bun-linux-arm64|bun-windows-x64-baseline|bun-windows-arm64]
 #                                   [--out <file>]

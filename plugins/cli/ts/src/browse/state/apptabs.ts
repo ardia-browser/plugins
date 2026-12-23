@@ -511,7 +511,10 @@ export class ControlRefused extends Error {
 }
 
 export class NotConnected extends ControlRefused {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly missing = false,
+  ) {
     super("not_connected", message);
   }
 }
@@ -531,7 +534,7 @@ export class SocketFull extends NotConnected {
 }
 
 export function connectFailure(error: Error): NotConnected {
-  return turnedAway(error) ? new SocketFull() : new NotConnected(error.message);
+  return turnedAway(error) ? new SocketFull() : new NotConnected(error.message, (error as NodeJS.ErrnoException).code === "ENOENT");
 }
 
 function turnedAway(error: Error): boolean {

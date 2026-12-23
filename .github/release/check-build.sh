@@ -39,7 +39,12 @@ else
     if ! compgen -G "$smoke/Browse/*.json" >/dev/null; then break; fi
     sleep 1
   done
-  ! compgen -G "$smoke/Browse/*.json" >/dev/null
+  leftover=$(compgen -G "$smoke/Browse/*.json" || true)
+  if [ -n "$leftover" ]; then
+    echo "::error::release smoke check left files behind:" >&2
+    printf '%s\n' "$leftover" >&2
+    exit 1
+  fi
 fi
 test "$("$out/cli/libexec/esbuild$suffix" --version)" = 0.28.2
 test ! -e "$out/cli/python"
