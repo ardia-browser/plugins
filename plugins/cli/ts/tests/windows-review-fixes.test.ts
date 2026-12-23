@@ -650,7 +650,7 @@ test("recoverAsides restores replaced folders, removes leftovers and never bring
   }
 });
 
-test("a replaced folder that can't be deleted never comes back after its script is removed", () => {
+test.skipIf(process.getuid?.() === 0)("a replaced folder that can't be deleted never comes back after its script is removed", () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-store-stuck-"));
   const scriptsDir = join(root, "Scripts");
   const stuck = join(scriptsDir, ".replaced.one.abcdef012345");
@@ -687,10 +687,11 @@ async function listed(dataDir: string | undefined): Promise<{ code: number; said
   return { code, said: said.join("\n"), complained: complained.join("\n") };
 }
 
-function twoScripts(root: string): string {
+async function twoScripts(root: string): Promise<string> {
   const store = new Store(root);
   try {
     store.open(true);
+    await store.lock(() => false);
     for (const name of ["one", "two"]) store.apply(script(root, name, name));
     return store.path;
   } finally {
@@ -703,7 +704,7 @@ test("scripts list repairs and reads under one lock, so an uninstall that dies i
   const unlock = Store.prototype.unlock;
   let damaged = false;
   try {
-    const folder = twoScripts(root);
+    const folder = await twoScripts(root);
     const spy = spyOn(Store.prototype, "unlock").mockImplementation(function (this: Store) {
       const held = this.lockFd !== null;
       unlock.call(this);
@@ -729,25 +730,43 @@ test("scripts list repairs and reads under one lock, so an uninstall that dies i
   }
 });
 
-test("scripts list without a running Ardia reports a change that stopped partway and writes nothing", async () => {
+test("scripts list reads again when the first installation finishes while it reads", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-store-first-"));
+  const installed = Store.prototype.installed;
+  let raced = false;
+  let install = Promise.resolve("");
+  const spy = spyOn(Store.prototype, "installed").mockImplementation(function (this: Store) {
+    const found = installed.call(this);
+    if (!raced) {
+      raced = true;
+      install = twoScripts(root);
+    }
+    return found;
+  });
+  try {
+    mkdirSync(join(root, "Scripts"));
+    const shown = JSON.parse((await listed(root)).said);
+    await install;
+    expect(shown.scripts).toHaveLength(2);
+    expect(shown.generation).toBe(2);
+    expect(shown.repaired).toBeNull();
+  } finally {
+    spy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+async function withoutArdia(work: (root: string) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "ardia-store-offline-"));
-  const names = ["ARDIA_DATA_DIR", "HOME", "LOCALAPPDATA", "XDG_DATA_HOME"];
+  const names = ["ARDIA_DATA_DIR", "ARDIA_CONFIG_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME", "LOCALAPPDATA"];
   const previous = names.map((name) => process.env[name]);
-  delete process.env["ARDIA_DATA_DIR"];
-  delete process.env["XDG_DATA_HOME"];
+  for (const name of names) delete process.env[name];
   process.env["HOME"] = process.env["LOCALAPPDATA"] = home;
   try {
     const root = dataRoot(undefined);
     expect(relpath(root, home)).not.toStartWith("..");
     mkdirSync(root, { recursive: true });
-    const records = join(twoScripts(root), "scripts");
-    expect(JSON.parse((await listed(undefined)).said).scripts).toHaveLength(2);
-    renameSync(join(records, "one"), join(records, ".replaced.one.0123456789ab"));
-    const before = readdirSync(records).sort();
-    const result = await listed(undefined);
-    expect(result.code).toBe(1);
-    expect(result.complained).toContain("stopped partway");
-    expect(readdirSync(records).sort()).toEqual(before);
+    await work(root);
   } finally {
     names.forEach((name, index) => {
       if (previous[index] === undefined) delete process.env[name];
@@ -755,7 +774,37 @@ test("scripts list without a running Ardia reports a change that stopped partway
     });
     rmSync(home, { recursive: true, force: true });
   }
-});
+}
+
+test("scripts list without a running Ardia reports a change that stopped partway and writes nothing", () => withoutArdia(async (root) => {
+  const records = join(await twoScripts(root), "scripts");
+  expect(JSON.parse((await listed(undefined)).said).scripts).toHaveLength(2);
+  renameSync(join(records, "one"), join(records, ".replaced.one.0123456789ab"));
+  const before = readdirSync(records).sort();
+  const result = await listed(undefined);
+  expect(result.code).toBe(1);
+  expect(result.complained).toContain("stopped partway");
+  expect(readdirSync(records).sort()).toEqual(before);
+}));
+
+test("scripts list without a running Ardia waits for a change that is still being made", () => withoutArdia(async (root) => {
+  const records = join(await twoScripts(root), "scripts");
+  const writer = new Store(root);
+  try {
+    writer.open(false);
+    await writer.lock(() => false);
+    renameSync(join(records, "one"), join(records, ".replaced.one.0123456789ab"));
+    const listing = listed(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    renameSync(join(records, ".replaced.one.0123456789ab"), join(records, "one"));
+    writer.unlock();
+    const result = await listing;
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.said).scripts).toHaveLength(2);
+  } finally {
+    writer.close();
+  }
+}));
 
 test("SessionDaemon aborts a shared persistent link only when closed or all waiters cancel", async () => {
   const seen: AbortSignal[] = [];

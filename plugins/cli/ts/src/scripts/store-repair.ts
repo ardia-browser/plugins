@@ -87,9 +87,14 @@ export async function waitStatus(store: Store, generation: bigint, alive: () => 
   }
 }
 
-export async function openRepaired(store: Store, stopped: () => boolean): Promise<string | null> {
-  if (!store.open(false) || (store.recordsFd === null && !store.extensionPresent() && !store.generation())) return null;
-  await store.lock(stopped);
+export async function openForListing(store: Store, trusted: boolean, stopped: () => boolean): Promise<string | null> {
+  if (!store.open(false)) return null;
+  if (store.lockPresent() || (trusted && !store.empty())) await store.lock(stopped, !trusted);
+  if (!trusted) {
+    if (store.stoppedPartway()) throw new StoreError("a change to the installed scripts stopped partway; run this again while Ardia is open and CLI control is on");
+    return null;
+  }
+  if (store.lockFd === null || store.empty()) return null;
   if (store.recordsFd === null) store.recordsFd = openDir(store.rootFd as number, "scripts", true);
   return repair(store);
 }

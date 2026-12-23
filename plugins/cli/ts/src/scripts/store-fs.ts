@@ -277,10 +277,12 @@ export function listNames(dir: number): string[] {
   return os(() => listAt(dir)).map((name) => name.toString("utf8"));
 }
 
-export function openLock(dir: number): number {
-  return os(() => openAt(dir, ".lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0o600), ".lock");
+export const LOCK = ".lock";
+
+export function openLock(dir: number, readOnly: boolean): number {
+  return os(() => openAt(dir, LOCK, (readOnly ? O_RDONLY : O_RDWR | O_CREAT) | O_NOFOLLOW, 0o600), LOCK);
 }
 
-export function tryLock(fd: number): boolean {
-  return os(() => flock(fd, true, false));
+export function tryLock(fd: number, shared: boolean): boolean {
+  return os(() => flock(fd, !shared, false));
 }

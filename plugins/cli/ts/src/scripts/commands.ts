@@ -9,7 +9,7 @@ import { describe, profileLines } from "./describe.ts";
 import { BrokenPipe, Interrupted, type Say } from "./output.ts";
 import { recordId } from "./records.ts";
 import { OsError, Store } from "./store.ts";
-import { openRepaired, waitStatus } from "./store-repair.ts";
+import { openForListing, waitStatus } from "./store-repair.ts";
 import { StoreError } from "./store-fs.ts";
 import { checkMatch, ScriptError, slug } from "./userscript.ts";
 import { trimSpace } from "../util/space.ts";
@@ -200,23 +200,22 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
   let status: JsonObject | null;
   let removed: boolean;
   try {
-    if (trusted) {
+    do {
+      store.close();
       try {
-        note = await openRepaired(store, interrupted);
+        note = await openForListing(store, trusted, interrupted);
       } catch (error) {
         const message = failure(error);
-        if (message === undefined) throw error;
+        if (message === undefined || !trusted) throw error;
         out.complain(`ardia scripts: can't check the installed scripts (${message})`);
         return 1;
       }
       if (note && !args.json) out.say(`repaired: ${note}`);
-    } else if (store.open(false) && store.stoppedPartway()) {
-      throw new StoreError("a change to the installed scripts stopped partway; run this again while Ardia is open and CLI control is on");
-    }
-    scripts = store.installed();
-    generation = store.generation();
-    status = store.status();
-    removed = generation > 0n && !store.extensionPresent();
+      scripts = store.installed();
+      generation = store.generation();
+      status = store.status();
+      removed = generation > 0n && !store.extensionPresent();
+    } while (store.lockFd === null && store.lockPresent());
     if (!args.json) scripts.forEach(describe);
   } catch (error) {
     const message = failure(error);

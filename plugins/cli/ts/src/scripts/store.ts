@@ -6,7 +6,7 @@ import type { Build } from "./build.ts";
 import { Interrupted } from "./output.ts";
 import { entriesFor, entryValue, isGeneration, MAX_MANIFEST, manifestValue, metaValue, now, readIntText, recordId, validateManifest } from "./records.ts";
 import {
-  asides, closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, recoverAsides, removeTree, renameIn, replaceDir, StoreError, stagingDir, tokenHex, tryLock, writeAtomic, writeFile,
+  asides, closeFd, exists, isDir, isLink, listNames, LOCK, lstatAt, makeDir, openDir, openLock, readFile, recoverAsides, removeTree, renameIn, replaceDir, StoreError, stagingDir, tokenHex, tryLock, writeAtomic, writeFile,
 } from "./store-fs.ts";
 import { fileName } from "./userscript.ts";
 import { compareText, utf8 } from "../util/codepoints.ts";
@@ -92,11 +92,12 @@ export class Store {
     return true;
   }
 
-  async lock(stopped: () => boolean): Promise<void> {
-    const fd = openLock(this.rootFd as number);
+  async lock(stopped: () => boolean, readOnly = false): Promise<void> {
+    const root = this.rootFd as number;
+    const fd = openLock(root, readOnly);
     const deadline = performance.now() + LOCK_TIMEOUT_MS;
     for (;;) {
-      if (tryLock(fd)) break;
+      if (tryLock(fd, readOnly)) break;
       if (performance.now() >= deadline) {
         closeFd(fd);
         throw new StoreError(`another ardia scripts command or Ardia has held ${this.path}/.lock for ${LOCK_TIMEOUT_MS / 1000}s`);
@@ -108,10 +109,19 @@ export class Store {
       }
     }
     this.lockFd = fd;
-    if (process.platform === "win32") {
-      if (this.rootFd !== null) recoverAsides(this.rootFd);
+    if (this.recordsFd === null && exists(root, "scripts")) this.recordsFd = openDir(root, "scripts", false);
+    if (process.platform === "win32" && !readOnly) {
+      recoverAsides(root);
       if (this.recordsFd !== null) recoverAsides(this.recordsFd);
     }
+  }
+
+  lockPresent(): boolean {
+    return this.rootFd !== null && exists(this.rootFd, LOCK);
+  }
+
+  empty(): boolean {
+    return this.recordsFd === null && !this.extensionPresent() && !this.generation();
   }
 
   stoppedPartway(): boolean {
