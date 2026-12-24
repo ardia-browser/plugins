@@ -98,18 +98,23 @@ function configInit(_args: Args, where: Places, io: Io): number {
   create(where.config, files.dump(files.newConfig()), io);
   for (const name of [files.CONFIG_SCHEMA, files.THEME_SCHEMA]) {
     const target = join(where.folder, name);
-    const source = join(where.data, files.SCHEMA_FOLDER, name);
     if (lexists(target)) {
       io.say(`kept ${target}`);
       continue;
     }
-    let text: string;
-    try {
-      files.readObject(source, source);
-      text = files.readText(source);
-    } catch (error) {
-      if (!(error instanceof OsError && error.notFound)) throw error;
-      io.complain(`ardia config: no ${name} in ${parentOf(source)} yet; Ardia writes it at launch and copies it here`);
+    const sources = where.writtenSchemas(name);
+    let text: string | undefined;
+    for (const source of sources) {
+      try {
+        files.readObject(source, source);
+        text = files.readText(source);
+        break;
+      } catch (error) {
+        if (!(error instanceof OsError && error.notFound)) throw error;
+      }
+    }
+    if (text === undefined) {
+      io.complain(`ardia config: no ${name} in ${parentOf(sources[0] as string)} yet; Ardia writes it at launch and copies it here`);
       continue;
     }
     create(target, text, io);

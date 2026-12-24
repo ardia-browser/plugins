@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { installedDataDir } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { envSet, expandUser, home, join, LINUX, purePath, realpath } from "./paths.ts";
+import { gpuiDataDir } from "./socket-folder.ts";
 import { PythonError } from "./util/exceptions.ts";
 import { codePoints, hasLoneSurrogate } from "./util/codepoints.ts";
 import { JsonDecodeError, JsonValueError, loadJson, noConstants } from "./util/json-decode.ts";
@@ -42,6 +43,7 @@ export class Places {
   constructor(
     readonly folder: string,
     readonly data: string,
+    readonly appData?: string,
   ) {}
 
   get config(): string {
@@ -57,8 +59,13 @@ export class Places {
     return join(this.themes, `${name as string}.json`);
   }
 
+  writtenSchemas(name: string): string[] {
+    const dirs = this.appData === undefined ? [this.data] : [this.data, this.appData];
+    return dirs.map((dir) => join(dir, SCHEMA_FOLDER, name));
+  }
+
   schemaCandidates(name: string): string[] {
-    return [join(this.folder, name), join(this.data, SCHEMA_FOLDER, name)];
+    return [join(this.folder, name), ...this.writtenSchemas(name)];
   }
 
   show(path: string): string {
@@ -76,7 +83,7 @@ export function explicitDataRoot(dataDir: string | undefined): string | undefine
 export function places(dataDir: string | undefined): Places {
   const explicit = explicitDataRoot(dataDir);
   if (explicit !== undefined) return new Places(join(explicit, "config"), explicit);
-  return new Places(defaultFolder(), installedDataDir());
+  return new Places(defaultFolder(), installedDataDir(), LINUX ? gpuiDataDir() : undefined);
 }
 
 export function defaultFolder(): string {
