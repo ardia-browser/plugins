@@ -198,7 +198,7 @@ class ControlConn {
         this.bumpRef();
         if (reply["error"] !== undefined) {
           const code = String(failed["code"] || "failed");
-          const message = String(failed["message"] || "failed");
+          const message = explained(String(failed["message"] || "failed"));
           call.reject(code === "unknown_method" ? new MethodUnknown(message) : new ControlRefused(code === "not_connected" ? "failed" : code, message));
         } else {
           call.resolve(reply["result"] ?? null);
@@ -510,7 +510,7 @@ export class ControlRefused extends Error {
 }
 
 export function helloRefused(message: unknown): ControlRefused {
-  const off = explained(String(message)) === CONTROL_OFF_HELP;
+  const off = typeof message === "string" && explained(message) === CONTROL_OFF_HELP;
   return new ControlRefused("unreachable", off ? CONTROL_OFF_HELP : "something other than Ardia answers on the control socket");
 }
 

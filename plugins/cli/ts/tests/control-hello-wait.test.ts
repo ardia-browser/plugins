@@ -251,6 +251,7 @@ test("control being off is explained when it answers the hello or a later call",
     const stream = await connectStream(ardia.path, caller, undefined, quick);
     await assert.rejects(stream.call("windows"), (error: unknown) => error instanceof MethodError && error.code === "failed" && error.message === CONTROL_OFF_HELP);
     stream.close();
+    await assert.rejects(controlCall(ardia.path, null, "windows", null, 5), (error: unknown) => error instanceof ControlRefused && error.code === "failed" && error.message === CONTROL_OFF_HELP);
     ardia.replies.set("hello", off);
     await assert.rejects(
       withSession(dir, async () => "answered", quick),
