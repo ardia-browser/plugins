@@ -1847,8 +1847,10 @@ version of that unsound: e7f251520 and the commits before it).
   `--port` server sets the override where the tab is, as before. Telemetry: `viewport_set` on the command event;
   watch `error_code` `viewport_needs_hidden_tab` and `viewport_unsupported` on `set`.
 - Ardia takes a limited number of control connections and turns the next one away before reading anything (on Linux Bun
-  reports that as `connect ECONNRESET`, or sometimes `EPIPE` on the first write, `connectFailure`). `controlCall` tries again every 100 ms for up to 2 s, within
-  its own timeout. If none frees up, `set viewport` answers `unreachable` and says too many programs are connected, never
+  reports that as `connect ECONNRESET`, or sometimes `EPIPE` on the first write, and macOS can report `ENOTCONN` there,
+  `connectFailure`). Until Ardia has answered `hello` nothing else was sent, so `controlCall` tries again every 100 ms
+  for up to 2 s, within its own timeout; after that answer only reads such as `windows` are sent a second time. If none
+  frees up, `set viewport` answers `unreachable` and says too many programs are connected, never
   `viewport_needs_hidden_tab`.
 
 A refused `Target.attachToTarget` also says what Ardia's own tab list has for that page (`ardia windows`): the tab and
