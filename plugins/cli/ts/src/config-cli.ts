@@ -110,7 +110,8 @@ function configInit(_args: Args, where: Places, io: Io): number {
         text = files.readText(source);
         break;
       } catch (error) {
-        if (!(error instanceof OsError && error.notFound)) throw error;
+        if (error instanceof ConfigError && source !== sources[0]) io.complain(`ardia config: skipped ${error.message}`);
+        else if (!(error instanceof OsError && error.notFound)) throw error;
       }
     }
     if (text === undefined) {

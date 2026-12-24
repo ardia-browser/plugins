@@ -63,6 +63,20 @@ linuxTest("config init copies the schemas from the app's folder, wherever XDG_DA
   });
 });
 
+linuxTest("config init goes on when a schema the app wrote is damaged", () => {
+  afterOneLaunch(() => ({}), (home) => {
+    const written = path.join(home, ".local", "share", "ardia-gpui", "config-schema");
+    fs.writeFileSync(path.join(written, "config.schema.json"), "{");
+    const io = new Io(false, []);
+    const said: string[] = [];
+    io.complain = (text) => void said.push(text);
+    assert.equal(runConfig("init", {}, io), 0);
+    const folder = path.join(home, ".config", "ardia", "config");
+    assert.deepEqual(["config.json", "config.schema.json", "theme.schema.json"].map((name) => fs.existsSync(path.join(folder, name))), [true, false, true]);
+    assert.match(said[0] ?? "", /^ardia config: skipped .*config-schema\/config\.schema\.json doesn't parse/);
+  });
+});
+
 linuxTest("a folder named with --data-dir never takes schemas from the installed app", () => {
   afterOneLaunch(() => ({}), (home) => {
     const named = path.join(home, "named");
