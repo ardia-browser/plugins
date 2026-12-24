@@ -4017,7 +4017,8 @@ The same CLI, with these differences:
   `$WAYLAND_DISPLAY` set) it opens the file with `xdg-open`, which returns at once, so it prints a reminder to run
   `ardia config check` instead of checking. Without a display (an SSH session) or without `xdg-open` it uses `vi`.
 - `ardia scripts install|uninstall|list` use `<data dir>/Scripts`, which is where the engine's scripts policy looks on
-  Linux (the Mac's `Chromium/..` parent would be `~/.config` here). The Linux host reads, watches and reports the
+  Linux. Without `--data-dir` or `$ARDIA_DATA_DIR` that is the folder the app reads, `$XDG_DATA_HOME/ardia-gpui`
+  (`~/.local/share/ardia-gpui`), or `~/.config/ardia` for an older app that keeps its control file there. The Linux host reads, watches and reports the
   folder with the same contract as the Mac (`ac_linux_user_scripts*.cc`, see [linux-port.md](linux-port.md) › "The
   `ardia` command"); one regular window applies the scripts, and another takes over when it closes.
 - `ardia browse` runs on Linux for opening, reading, snapshots and screenshots, with two gaps. `open --show` and

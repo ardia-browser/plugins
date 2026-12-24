@@ -9,11 +9,15 @@ import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl, resolve } from 
 import { endpointKey } from "../src/browse/request.ts";
 import { NotConnected, releaseControlGrant, releaseControlGrants } from "../src/browse/state/apptabs.ts";
 import { call, ControlFailure, type Failure, HELLO_WAIT, socketFiles } from "../src/control.ts";
+import { appDataRoot } from "../src/control-file.ts";
 import { agentPaths, serviceUnit } from "../src/hooks/agent.ts";
 import { hooksFile } from "../src/hooks/cli.ts";
 import { hooksService } from "../src/hooks/commands.ts";
 import { watchHooks } from "../src/hooks/service.ts";
 import { LINUX } from "../src/paths.ts";
+import type { ScriptsArgs } from "../src/scripts/args.ts";
+import { runList } from "../src/scripts/commands.ts";
+import type { Say } from "../src/scripts/output.ts";
 import { socketOrder } from "../src/socket-folder.ts";
 import { connectStream } from "../src/stream.ts";
 import { FakeArdia, until } from "./fake-ardia.ts";
@@ -287,6 +291,42 @@ linuxTest("browse announces itself to the app's socket, not to one beside the co
     }
   });
   assert.equal(announcePath("/Users/me/Library/Application Support/com.ardia.browser/Chromium/ArdiaControl.json", false), "/Users/me/Library/Application Support/com.ardia.browser/ArdiaControl.sock");
+});
+
+test("ardia scripts uses the folder the Linux app reads, and ~/.config/ardia only for an app that keeps its control file there", async () => {
+  const root = home();
+  const old = path.join(root, ".config", "ardia");
+  const current = path.join(root, ".local", "share", "ardia-gpui");
+  await withEnv({ HOME: root }, () => {
+    assert.equal(appDataRoot(undefined, true), current, "before Ardia has run");
+    fs.mkdirSync(old, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(old, "Local State"), "{}");
+    assert.equal(appDataRoot(undefined, true), current, "what an old version left behind doesn't count");
+    fs.writeFileSync(path.join(old, "ArdiaControl.json"), "{}", { mode: 0o600 });
+    assert.equal(appDataRoot(undefined, true), old);
+    fs.mkdirSync(path.join(current, "Chromium"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(current, "Chromium", "ArdiaControl.json"), "{}", { mode: 0o600 });
+    assert.equal(appDataRoot(undefined, true), current);
+    assert.equal(appDataRoot("/named", true), "/named");
+  });
+  await withEnv({ HOME: root, XDG_DATA_HOME: path.join(root, "data") }, () => {
+    assert.equal(appDataRoot(undefined, true), old);
+    fs.rmSync(path.join(old, "ArdiaControl.json"));
+    assert.equal(appDataRoot(undefined, true), path.join(root, "data", "ardia-gpui"));
+  });
+  await withEnv({ HOME: root, ARDIA_DATA_DIR: "/chosen" }, () => assert.equal(appDataRoot(undefined, true), "/chosen"));
+});
+
+linuxTest("ardia scripts list reads the scripts the Linux app reads", async () => {
+  const root = home();
+  const scripts = path.join(root, ".local", "share", "ardia-gpui", "Scripts");
+  fs.mkdirSync(path.join(scripts, "scripts"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(scripts, "generation"), "7\n", { mode: 0o600 });
+  const said: string[] = [];
+  const out = { say: (line: string) => void said.push(line), complain: (line: string) => void said.push(line) };
+  const status = await withEnv({ HOME: root }, () => runList({ sub: "list", json: true } as ScriptsArgs, out as unknown as Say));
+  assert.equal(status, 0, said.join("\n"));
+  assert.match(said.join("\n"), /"generation": 7/);
 });
 
 function staleSocket(folder: string): string {

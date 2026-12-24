@@ -44,7 +44,7 @@ export function gpuiConfigDir(): string {
   return join(home(), ".config", "ardia");
 }
 
-function present(path: string): boolean {
+export function present(path: string): boolean {
   try {
     lstatSync(path);
     return true;
