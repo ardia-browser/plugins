@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { connectAt, peerUid } from "../libc.ts";
@@ -43,7 +44,7 @@ const FALLBACK_DEADLINE_S = 960;
 const PLUGIN_REFUSED = 77;
 const USAGE_STATUS = 2;
 
-export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
+export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--background-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
 
 Runs a Model Context Protocol server on stdin/stdout (newline-delimited JSON-RPC or Content-Length framing)
 that drives the Ardia browser through the browse daemon, with browser_profiles, browser_repl and browser_act
@@ -54,6 +55,7 @@ that drives the Ardia browser through the browse daemon, with browser_profiles, 
   codex mcp add ardia -- ardia mcp
 
 --read-only restricts the server to read-only inspection tools (browser_profiles, browser_read).
+--background-only blocks window/tab activation (--show, tab focus, window new, bringToFront) so user focus stays untouched.
 --socket PATH talks to an already running daemon socket instead of starting one.
 --timeout and --idle-timeout take 500ms, 30s or 2m; a plain number is milliseconds. --idle-timeout forgets the REPL's
 variables after that long without a call; without it they stay.
@@ -62,12 +64,13 @@ variables after that long without a call; without it they stay.
 export const MANAGE_ACTIONS: ReadonlySet<string> = new Set(["install", "uninstall", "status"]);
 export const CLAIM_EVERY_MS = 5_000;
 
-export type McpArgs = { found: Found; socket: string | undefined; readOnly: boolean; help: boolean };
+export type McpArgs = { found: Found; socket: string | undefined; readOnly: boolean; backgroundOnly: boolean; help: boolean };
 
-function takeFlags(argv: readonly string[], from: number, found: Found, allowSocket: boolean): { at: number; socket: string | undefined; readOnly: boolean; help: boolean } | { error: string } {
+function takeFlags(argv: readonly string[], from: number, found: Found, allowSocket: boolean): { at: number; socket: string | undefined; readOnly: boolean; backgroundOnly: boolean; help: boolean } | { error: string } {
   let at = from;
   let socket: string | undefined;
   let readOnly = false;
+  let backgroundOnly = false;
   let help = false;
   while (at < argv.length) {
     const token = argv[at] as string;
@@ -77,6 +80,11 @@ function takeFlags(argv: readonly string[], from: number, found: Found, allowSoc
     }
     if (allowSocket && token === "--read-only") {
       readOnly = true;
+      at += 1;
+      continue;
+    }
+    if (allowSocket && token === "--background-only") {
+      backgroundOnly = true;
       at += 1;
       continue;
     }
@@ -103,7 +111,7 @@ function takeFlags(argv: readonly string[], from: number, found: Found, allowSoc
     if (known === "socket") socket = value;
     else found.values.set(known, value);
   }
-  return { at, socket, readOnly, help };
+  return { at, socket, readOnly, backgroundOnly, help };
 }
 
 export type ManageCall = { manage: ManageArgs };
@@ -123,7 +131,7 @@ export function mcpArgv(argv: readonly string[]): McpArgs | { error: string } | 
   if ("error" in leading || argv[leading.at] !== "mcp") return undefined;
   const trailing = takeFlags(argv, leading.at + 1, found, true);
   if ("error" in trailing) return trailing;
-  return { found, socket: trailing.socket, readOnly: trailing.readOnly, help: trailing.help };
+  return { found, socket: trailing.socket, readOnly: trailing.readOnly, backgroundOnly: trailing.backgroundOnly, help: trailing.help };
 }
 
 function endpointLabel(endpoint: Endpoint): string {
@@ -135,8 +143,28 @@ function endpointLabel(endpoint: Endpoint): string {
   return endpoint.port !== undefined ? `--port ${endpoint.port}` : "Ardia";
 }
 
-function chooseSession(found: Found, derive: (cwd: string) => string | null = deriveAutoSession): string | null {
-  if (found.value("session") || envSession() || !autoSessionsOn(found)) return null;
+function agentThreadId(): string | null {
+  return (
+    process.env["T3CODE_THREAD_ID"] ||
+    process.env["CODEX_THREAD_ID"] ||
+    process.env["CODEX_SESSION_ID"] ||
+    process.env["CLAUDE_SESSION_ID"] ||
+    process.env["ARDIA_AGENT_SESSION"] ||
+    null
+  );
+}
+
+function chooseSession(found: Found, derive: (cwd: string) => string | null = deriveAutoSession, backgroundOnly = false): string | null {
+  if (found.value("session") || envSession()) return null;
+  const thread = agentThreadId();
+  if (thread || backgroundOnly) {
+    const tag = thread
+      ? createHash("sha256").update(thread, "utf8").digest("hex").slice(0, 8)
+      : randomBytes(4).toString("hex");
+    found.values.set("session", `agent-${tag}-${process.pid}`.slice(0, 64));
+    return null;
+  }
+  if (!autoSessionsOn(found)) return null;
   const id = derive(process.cwd());
   if (id !== null) found.values.set("session", id);
   return id;
@@ -443,8 +471,9 @@ export class SessionDaemon implements Daemon {
     private readonly socket: string | undefined,
     derive: (cwd: string) => string | null = deriveAutoSession,
     private readonly claim: SessionClaim = claimRegistry,
+    backgroundOnly = false,
   ) {
-    this.auto = chooseSession(found, derive);
+    this.auto = chooseSession(found, derive, backgroundOnly);
     this.session = sessionName(found);
     const namespace = namespaceName(found);
     this.namespace = namespace;
@@ -467,6 +496,7 @@ export class SessionDaemon implements Daemon {
       ["debug", false],
       ["no_auto_dialog", false],
       ["pin_tab", null],
+      ["background_only", backgroundOnly],
       ["for_plugin", forPlugin],
       ["owner", sessionOwner(namespace, keySource, this.session, forPlugin)],
     ]);
@@ -567,6 +597,16 @@ export class SessionDaemon implements Daemon {
       body["req_id"] = reqId;
     }
     return { line: Buffer.from(`${JSON.stringify(body)}\n`, "utf8"), timeout };
+  }
+
+  async releaseLeases(): Promise<void> {
+    if (this.closed) return;
+    try {
+      const live = this.persistent ?? (await this.openIfLive());
+      if (live === null) return;
+      if (live !== this.persistent) live.destroy();
+      await this.run({ argv: ["tab", "release", "all"], stdin: null, json: true, full: false, maxOutput: 0 }, undefined, 2000);
+    } catch {}
   }
 
   close(): void {
@@ -916,7 +956,7 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
   }
   let daemon: SessionDaemon;
   try {
-    daemon = new SessionDaemon(parsed.found, parsed.socket);
+    daemon = new SessionDaemon(parsed.found, parsed.socket, deriveAutoSession, claimRegistry, parsed.backgroundOnly);
   } catch (error) {
     stderr(`ardia: ${error instanceof Error ? error.message : String(error)}\n`);
     return USAGE_STATUS;
@@ -925,6 +965,7 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
     daemon,
     version: cliVersion(),
     readOnly: parsed.readOnly,
+    backgroundOnly: parsed.backgroundOnly,
     replIdleTimeoutMs,
     log: (line) => stderr(`${line}\n`),
   });
@@ -932,6 +973,7 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
   stderr(
     lifecycleLog("startup", {
       readOnly: parsed.readOnly,
+      backgroundOnly: parsed.backgroundOnly,
       replIdleTimeoutMs,
     }),
   );
@@ -947,6 +989,7 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
   try {
     await session.done;
   } finally {
+    await daemon.releaseLeases();
     daemon.close();
     stderr(lifecycleLog("shutdown", { reason: shutdownReason, exitCode: 0 }));
   }

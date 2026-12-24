@@ -7,7 +7,7 @@ import { Cancelled, currentSignal, shield, sleep, untilCancelled, withSignal } f
 import { envelopeGone } from "../cdp/raw.ts";
 import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import { announce, type Caller, pairedSocket, sameCaller } from "../daemon/announce.ts";
-import { release as releaseClaims } from "../daemon/claims.ts";
+import { claim as acquireClaim, holders as claimHolders, release as releaseClaims } from "../daemon/claims.ts";
 import { type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
 import { wallSeconds } from "../tokens.ts";
@@ -90,6 +90,7 @@ export type StateConfig = {
   browseFd: number | null;
   noAutoDialog: boolean;
   pinTab: boolean;
+  backgroundOnly?: boolean;
   dataDir?: string | null;
   dataRoot?: string | null;
 };
@@ -320,6 +321,7 @@ export class State extends Refs implements temptabs.TempTabState {
   restarted = false;
   autoDialog: boolean;
   pinTab: boolean;
+  readonly backgroundOnly: boolean;
   backgroundLive: boolean | null = null;
   hadTab = false;
   readonly openingTabs = new Set<string>();
@@ -348,6 +350,7 @@ export class State extends Refs implements temptabs.TempTabState {
     this.registry = new Registry(config.browseFd, config.key, config.session, config.owner ?? config.key);
     this.autoDialog = !config.noAutoDialog;
     this.pinTab = config.pinTab;
+    this.backgroundOnly = config.backgroundOnly === true;
   }
 
   get dataDir(): string | null {
@@ -363,6 +366,9 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   set current(targetId: string | null) {
+    if (this.currentTarget !== null && this.currentTarget !== targetId && !this.opened.has(this.currentTarget)) {
+      this.releaseControl(this.currentTarget);
+    }
     if (targetId !== this.currentTarget) this.registry.noteUsing(this.instance, targetId);
     this.currentTarget = targetId;
   }
@@ -374,7 +380,12 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   makeBrowser(endpoint: Endpoint): Browser {
-    return new Browser(endpoint, (method, params, session) => this.onEvent(method, params, session), (error) => unreachableMessage(endpoint, error));
+    return new Browser(
+      endpoint,
+      (method, params, session) => this.onEvent(method, params, session),
+      (error) => unreachableMessage(endpoint, error),
+      this.backgroundOnly,
+    );
   }
 
   addNotice(notice: string): void {
@@ -504,6 +515,7 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   forgetTarget(targetId: string): void {
+    this.releaseControl(targetId);
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
     const lastUrl = page?.url || String(this.targetInfos.get(targetId)?.["url"] ?? "");
@@ -674,6 +686,22 @@ export class State extends Refs implements temptabs.TempTabState {
     else this.offscreen.delete(targetId);
     if (this.offscreen.size > 0) this.leases.add("offscreen");
     else this.leases.delete("offscreen");
+  }
+
+  claimControl(targetId: string): void {
+    const fd = this.config.browseFd;
+    if (fd === null || !this.config.key) return;
+    acquireClaim(fd, this.config.key, this.session, targetId, "control");
+  }
+
+  releaseControl(targetId: string | null = null): void {
+    const fd = this.config.browseFd;
+    if (fd === null || !this.config.key) return;
+    try {
+      releaseClaims(fd, this.config.key, targetId, "control");
+    } catch (error) {
+      if (!(error instanceof BrowseError) && !(error instanceof Error && "code" in error)) throw error;
+    }
   }
 
   releaseClaim(targetId: string, kind: string): void {
@@ -981,6 +1009,7 @@ export class State extends Refs implements temptabs.TempTabState {
         throw new BrowseError("That tab was closed", { targetId }, "tab_gone");
       }
     }
+    this.claimControl(targetId);
     this.noteUsed(targetId);
     let page = this.pages.get(targetId);
     if (page === undefined) {
@@ -1212,6 +1241,7 @@ export class State extends Refs implements temptabs.TempTabState {
       }
     }
     if (!this.targetInfos.has(targetId)) throw new BrowseError(NO_PAGE, null, "no_tab");
+    this.claimControl(targetId);
     this.current = targetId;
     this.attached = targetId;
     if (this.pinTab) this.pinnedTarget = targetId;
@@ -1400,12 +1430,14 @@ export class State extends Refs implements temptabs.TempTabState {
   describeTabs(appTabs: ReadonlyMap<string, string> | null = null): TabRow[] {
     this.adoptHandedOffTabs();
     const [openedElsewhere, usedElsewhere] = this.registry.others(this.instance);
+    const leases = this.config.browseFd !== null ? claimHolders(this.config.browseFd, "control") : new Map<string, { owner: string; session: string }>();
     const hidden = this.registry.hidden(this.instance);
     if (this.current !== null) hidden.delete(this.current);
     const rows: TabRow[] = [];
     for (const [targetId, info] of this.targetInfos) {
       if ((info["url"] === "about:blank" && !this.opened.has(targetId) && targetId !== this.current) || hidden.has(targetId)) continue;
       const meta = this.appTabMeta.get(targetId);
+      const lease = leases.get(targetId);
       rows.push({
         tabId: this.tabId(targetId),
         appTabId: appTabs?.get(targetId) || this.appTabs.get(targetId) || null,
@@ -1418,6 +1450,8 @@ export class State extends Refs implements temptabs.TempTabState {
         openedBySession: this.opened.has(targetId),
         openedBy: this.opened.has(targetId) ? this.session : (openedElsewhere.get(targetId) ?? null),
         usedBy: usedElsewhere.get(targetId) ?? [],
+        leasedBy: lease?.session ?? null,
+        leasedBySession: lease?.owner === this.config.key,
         ...(meta?.profile ? { profile: meta.profile } : {}),
         ...(meta?.container ? { container: meta.container } : {}),
       });

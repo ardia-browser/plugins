@@ -82,6 +82,7 @@ export type ServerOptions = {
   daemon: Daemon;
   version: string;
   readOnly?: boolean;
+  backgroundOnly?: boolean;
   replIdleTimeoutMs?: number;
   now?: () => number;
   onCaller?: (next: { agent?: string | undefined; title?: string | undefined }) => void;
@@ -162,6 +163,7 @@ export class McpServer {
   readonly daemon: Daemon;
   readonly version: string;
   readonly readOnly: boolean;
+  readonly backgroundOnly: boolean;
   readonly replIdleTimeoutMs: number;
   protocolVersion: string = DEFAULT_PROTOCOL;
   initialized = false;
@@ -182,6 +184,7 @@ export class McpServer {
     this.daemon = options.daemon;
     this.version = options.version;
     this.readOnly = options.readOnly === true;
+    this.backgroundOnly = options.backgroundOnly === true;
     this.replIdleTimeoutMs = options.replIdleTimeoutMs ?? DEFAULT_REPL_IDLE_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
     this.onCaller = options.onCaller ?? (() => undefined);
@@ -258,11 +261,15 @@ export class McpServer {
   private initialize(params: Record<string, unknown>): Record<string, unknown> {
     const asked = params["protocolVersion"];
     this.protocolVersion = typeof asked === "string" && (PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : DEFAULT_PROTOCOL;
+    const baseInstructions = this.readOnly ? READ_ONLY_INSTRUCTIONS : INSTRUCTIONS;
+    const instructions = this.backgroundOnly
+      ? `${baseInstructions}\nBackground-only mode (--background-only): do not pass --show or activate tabs/windows; tabs are exclusively leased per session until released (\`tab release\`) or disconnect.`
+      : baseInstructions;
     return {
       protocolVersion: this.protocolVersion,
       capabilities: { tools: {}, resources: {} },
       serverInfo: { name: "ardia-browser", version: this.version },
-      instructions: this.readOnly ? READ_ONLY_INSTRUCTIONS : INSTRUCTIONS,
+      instructions,
     };
   }
 
