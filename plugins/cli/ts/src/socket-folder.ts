@@ -1,7 +1,9 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { envSet, home, join, LINUX, purePath } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
+
+const CLI_FOLDERS = ["Browse", "Flows", "Notes", "Telemetry"];
 
 export function webuiDataDir(): string {
   const configHome = envSet("ARDIA_CONFIG_HOME");
@@ -53,8 +55,17 @@ function present(path: string): boolean {
   }
 }
 
+function holdsAnInstall(folder: string): boolean {
+  try {
+    const names = readdirSync(folder);
+    return names.length === 0 || names.some((name) => !CLI_FOLDERS.includes(name));
+  } catch {
+    return present(folder);
+  }
+}
+
 export function chooseSocket(candidates: readonly [string, ...string[]]): string {
-  return candidates.find(present) ?? candidates.find((file) => present(dirname(file))) ?? candidates[0];
+  return candidates.find(present) ?? candidates.find((file) => holdsAnInstall(dirname(file))) ?? candidates[0];
 }
 
 export function socketOrder(candidates: readonly [string, ...string[]]): readonly [string, ...string[]] {

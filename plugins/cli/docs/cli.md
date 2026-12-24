@@ -280,7 +280,9 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
 
 - Everything lives in `<data dir>/Browse/` (`--data-dir`, else `$ARDIA_DATA_DIR`, else the installed app's, with
   `--port` and `--ws` too). The folder is created 0700 and must be a real folder the
-  user owns (`O_NOFOLLOW`, checked by `fstat`); every file in it is opened relative to it.
+  user owns (`O_NOFOLLOW`, checked by `fstat`); every file in it is opened relative to it. The installed app's data
+  folder is created 0700 too when it is missing, except at a relative path or inside another user's folder. One named
+  with `--data-dir` or `$ARDIA_DATA_DIR` is never created.
 - A session's files are named by `sha256(namespace, endpoint, session)`, never by the session name, which must match
   `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`: `<key>.lock`, `<key>.sock`, `<key>.json` (session name, pid) and `<key>.log`
   (the daemon's redacted stderr). The socket is bound and connected by a relative name after `fchdir` into the
@@ -2212,7 +2214,7 @@ the daemon gives none:
 |---|---|
 | `usage_error` | an option or flag the client can't read (`--max-output lots`, a value flag with no value) |
 | `invalid_name` | a session name or namespace that isn't 1 to 64 letters, digits, `.`, `_` or `-` |
-| `unsafe_path` | the data dir or its `Browse` folder is missing, a link, another user's or not private |
+| `unsafe_path` | the data dir or its `Browse` folder is missing, a link, another user's or not private (a missing installed app's data dir is created first where it can be) |
 | `socket_refused` | the session socket isn't a socket of yours with mode 0600, or another user serves it |
 | `daemon_unreachable` | the daemon closed the connection, didn't take the command, or didn't start |
 | `daemon_timeout` | the daemon didn't answer a read in time (a mutating step answers `outcome_unknown`) |
@@ -2433,9 +2435,10 @@ Ardia).
    beside the control file, for an Ardia that still binds it there, always both, starting with the first that holds
    anything, and passes over one nothing accepts on (a crashed app's leftover), a regular file or a symlink (without
    connecting through it) to the next. A refusal from an Ardia it reached ends the search. When none answers, the line
-   names the first one tried: an existing entry before a missing one, and with none, the first whose folder exists, so it
-   names the folder of the Ardia that is installed (`ardia browse` names a file that isn't a usable socket over a dead
-   one). A folder named with
+   names the first one tried: an existing entry before a missing one, and with none, the first whose folder exists (one
+   holding only the CLI's own `Browse`, `Flows`, `Notes` and `Telemetry` doesn't count), so it names the folder of the
+   Ardia that is installed
+   (`ardia browse` names a file that isn't a usable socket over a dead one). A folder named with
    `--data-dir` or `$ARDIA_DATA_DIR` is the only one the socket commands and `ardia browse` look in, even when it is that same folder
    (`ardia browse` then runs a daemon of its own, apart from the one plain `ardia browse` uses).
    `ardia browse` asks the socket of the app that wrote the `ArdiaControl.json` it read, found the same way, for its DevTools
