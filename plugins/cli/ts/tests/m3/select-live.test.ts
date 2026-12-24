@@ -13,6 +13,7 @@ const PORT = Number(process.env["ARDIA_M3_PORT_BASE"] ?? "9400") + 16;
 const FIXTURES = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "fixtures", "browse");
 const PAGE = fs.readFileSync(path.join(FIXTURES, "typeahead.html"), "utf8");
 const REGION = fs.readFileSync(path.join(FIXTURES, "region.html"), "utf8");
+const CONTAINERS = fs.readFileSync(path.join(FIXTURES, "combobox-containers.html"), "utf8");
 
 let root = "";
 let chrome: ChildProcess | null = null;
@@ -375,5 +376,81 @@ describe.skipIf(!CHROME)("select on a typeahead against headless Chrome", () => 
     expect(picked.status).toBe(0);
     expect(picked.out).toContain('✓ Picked "EU"');
     expect(browse("eval", "window.clicks.join('|')").out).toContain('\n"EU"\n');
+  });
+  test("select on a react-select container picks from the one combobox inside it, single and multi", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const single = browse("select", "#state", "Haryana");
+    expect(single.status).toBe(0);
+    expect(single.out).toContain('✓ Picked "Haryana"');
+    const multi = browse("select", "#hobbies", "Reading", "Music");
+    expect(multi.status).toBe(0);
+    expect(multi.out).toContain('✓ Picked "Music"');
+    expect(browse("eval", "[...document.querySelectorAll('#state .value, #hobbies .chip')].map((el) => el.textContent).join('|')").out).toContain('\n"Haryana|Reading|Music"\n');
+  });
+
+  test("a popup button outside the tab order counts as part of the field it opens", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const picked = browse("select", "#assignee", "Tom Cook");
+    expect(picked.status).toBe(0);
+    expect(browse("eval", "document.getElementById('assignee-input').value").out).toContain('\n"Tom Cook"\n');
+  });
+
+  test("a wrapper around a <select> selects in it", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    expect(browse("select", "#fruit-wrap", "Cherry").status).toBe(0);
+    expect(browse("eval", "document.getElementById('fruit').value").out).toContain('\n"Cherry"\n');
+    expect(browse("select", "#fruit-wrap", "--index", "1").status).toBe(0);
+    expect(browse("eval", "document.getElementById('fruit').value").out).toContain('\n"Banana"\n');
+  });
+
+  test("a <select> kept out of the tab order behind a custom combobox doesn't count", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const picked = browse("select", "#size-picker", "Large");
+    expect(picked.status).toBe(0);
+    expect(browse("eval", "document.getElementById('size-button').textContent").out).toContain('\n"Large"\n');
+  });
+
+  test("a combobox wrapper around its own input counts once, and the input takes the text", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const picked = browse("select", "#city", "Porto");
+    expect(picked.status).toBe(0);
+    expect(picked.out).toContain('✓ Picked "Porto"');
+    expect(browse("eval", "document.getElementById('city-input').value").out).toContain('\n"Porto"\n');
+  });
+
+  test("a hidden <select> kept beside the widget doesn't count", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const picked = browse("select", "#tags", "Green");
+    expect(picked.status).toBe(0);
+    expect(browse("eval", "document.querySelector('#tags-widget .value').textContent").out).toContain('\n"Green"\n');
+  });
+
+  test("a container holding two comboboxes refuses as ambiguous, names both and picks nothing", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    const refused = browse("select", "#route", "NCR");
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("#route holds 2 comboboxes, so select won't guess which: #react-select-3-input, #react-select-4-input");
+    expect(refused.err).toContain("(ambiguous)");
+    expect(browse("eval", "document.getElementById('route').textContent").out).toContain('\n"Select...Select..."\n');
+    const labelled = browse("select", "#filters", "Newest");
+    expect(labelled.status).toBe(1);
+    expect(labelled.err).toContain('#filters holds 2 comboboxes, so select won\'t guess which: "Search" (#search), ');
+    expect(labelled.err).toContain("#sort");
+    expect(browse("eval", "document.getElementById('search').value").out).toContain('\n""\n');
+    const iconNamed = browse("select", "#icon-filters", "Newest");
+    expect(iconNamed.err).toContain('#icon-filters holds 2 comboboxes, so select won\'t guess which: "Find" (#find), "Order" (#order)');
+    const twoSelects = browse("select", "#colours", "Blue");
+    expect(twoSelects.err).toContain("#colours holds 2 comboboxes, so select won't guess which:");
+    expect(browse("eval", "[document.getElementById('paint').value, document.getElementById('trim').value].join('|')").out).toContain('\n"Red|Red"\n');
+  });
+
+  test("a container holding no combobox, or only an aria-hidden one, still isn't selectable", () => {
+    expect(browse("open", `data:text/html,${encodeURIComponent(CONTAINERS)}`).status).toBe(0);
+    for (const target of ["#plain", "#ghost-only"]) {
+      const refused = browse("select", target, "x");
+      expect(refused.status).toBe(1);
+      expect(refused.err).toContain(`${target} isn't a <select> or a combobox`);
+      expect(refused.err).toContain("(not_selectable)");
+    }
   });
 });
