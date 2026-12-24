@@ -1,0 +1,67 @@
+{
+  "light": {
+    "commandBarPanel": "#F9F9F9",
+    "commandBarBorder": "#00000026",
+    "commandBarHover": "#0000000D",
+    "commandBarDivider": "#0000001A",
+    "commandBarText": "#000000CC",
+    "commandBarSecondaryText": "#00000054",
+    "commandBarPlaceholder": "#0000004D",
+    "commandBarShadowBlur": 14,
+    "commandBarShadowY": 16,
+    "commandBarSelectedOpacity": 0.62,
+    "commandBarSelectedText": "#FFFFFF",
+    "commandBarSelectedSecondaryText": "#FFFFFF99",
+    "commandBarIconTile": "#FFFFFF",
+    "commandBarMaterialTint": "#F9F9F9F5",
+    "commandBarHintKey": "#0000000D"
+  },
+  "dark": {
+    "commandBarPanel": "#161616",
+    "commandBarBorder": "#FFFFFF33",
+    "commandBarHover": "#FFFFFF0D",
+    "commandBarDivider": "#FFFFFF1A",
+    "commandBarText": "#FFFFFFCC",
+    "commandBarSecondaryText": "#FFFFFF54",
+    "commandBarPlaceholder": "#FFFFFF4D",
+    "commandBarShadowBlur": 14,
+    "commandBarShadowY": 16,
+    "commandBarSelectedOpacity": 0.8,
+    "commandBarSelectedText": "#FFFFFF",
+    "commandBarSelectedSecondaryText": "#FFFFFF4D",
+    "commandBarIconTile": "#FFFFFF",
+    "commandBarMaterialTint": "#161616F2",
+    "commandBarHintKey": "#FFFFFF14"
+  },
+  "metrics": {
+    "commandBar": {
+      "width": 765,
+      "inputHeight": 64,
+      "rowHeight": 46,
+      "rowGap": 4,
+      "rowRadius": 7,
+      "radius": 14,
+      "rowInset": 9.5,
+      "top": 0.33,
+      "inputText": 20,
+      "rowText": 14,
+      "iconLeft": 23,
+      "textLeft": 53,
+      "iconSize": 13,
+      "dividerInset": 9.5,
+      "iconTile": 24,
+      "iconTileRadius": 5,
+      "rowWeight": 500,
+      "maxRows": 5
+    }
+  },
+  "layout": {
+    "commandBarHint": "field",
+    "openTabLabel": "host",
+    "hide": [
+      "scrollBar",
+      "commandBarFooter",
+      "emptyCard"
+    ]
+  }
+}
