@@ -4,6 +4,8 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
+import { controlCall, ControlRefused } from "../src/browse/state/apptabs.ts";
+import { ControlLink } from "../src/browse/state/controllink.ts";
 import { ControlFailure, HELLO_WAIT, NOT_REACHABLE, withSession } from "../src/control.ts";
 import { Service } from "../src/hooks/service.ts";
 import { type Value } from "../src/json.ts";
@@ -255,6 +257,9 @@ test("control being off is explained when it answers the hello or a later call",
       (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && !error.failure.sent && error.failure.message === CONTROL_OFF_HELP,
     );
     await assert.rejects(connectStream(ardia.path, caller, undefined, quick), (error: unknown) => error instanceof Unreachable && !error.sent && error.message === CONTROL_OFF_HELP);
+    const explainsOff = (error: unknown) => error instanceof ControlRefused && error.code === "unreachable" && error.message === CONTROL_OFF_HELP;
+    await assert.rejects(controlCall(ardia.path, null, "windows", null, 5), explainsOff);
+    await assert.rejects(ControlLink.open(ardia.path, null), explainsOff);
   } finally {
     await ardia.stop();
   }

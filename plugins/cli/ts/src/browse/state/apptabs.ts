@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { peerPid, peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
+import { CONTROL_OFF_HELP, explained } from "../../protocol.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { type Caller, pairedSocket, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
@@ -180,7 +181,7 @@ class ControlConn {
       }
       if (reply["id"] === 1 && !this.greeted) {
         if (reply["error"] !== undefined || record(reply["result"])["app"] !== "Ardia") {
-          this.failAll(new ControlRefused("unreachable", "something other than Ardia answers on the control socket"));
+          this.failAll(helloRefused(failed["message"]));
           return;
         }
         this.greeted = true;
@@ -506,6 +507,11 @@ export class ControlRefused extends Error {
   ) {
     super(message);
   }
+}
+
+export function helloRefused(message: unknown): ControlRefused {
+  const off = explained(String(message)) === CONTROL_OFF_HELP;
+  return new ControlRefused("unreachable", off ? CONTROL_OFF_HELP : "something other than Ardia answers on the control socket");
 }
 
 export class NotConnected extends ControlRefused {
