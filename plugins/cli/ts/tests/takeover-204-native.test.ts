@@ -438,3 +438,121 @@ describe.skipIf(!BUILT)("the native client derives the automatic session the way
     expect((seen[0]?.["options"] as Record<string, unknown>)?.["_session"]).toBe(expected);
   });
 });
+
+describe.skipIf(!BUILT)("native stdio serializes cold daemon start with the start lock", () => {
+  test("stdio waits when .start.lock is held instead of spawning a second daemon or truncating the log", async () => {
+    const { loadLibc } = await import("../src/libc.ts");
+    loadLibc(path.join(TS_DIR, "dist", "ardia-libc.so"));
+    const { browseDir, closeFd, takeLock } = await import("../src/browse/paths.ts");
+    const data = scratch("ardia-t204-slock-");
+    const browse = path.join(data, "Browse");
+    fs.mkdirSync(browse, { mode: 0o700, recursive: true });
+    const session = "slock";
+    const build = `t204-slock-${process.pid}`;
+    const key = crypto.createHash("sha256").update(Buffer.from(`\0token:${data}\0${session}\0build:${build}`, "utf8")).digest("hex").slice(0, 24);
+    const logPath = path.join(browse, `${key}.log`);
+    fs.writeFileSync(logPath, "winner startup log\n", { mode: 0o600 });
+    const isolated = scratch("ardia-t204-slockbin-");
+    const marker = path.join(isolated, "spawned.txt");
+    fs.copyFileSync(BIN, path.join(isolated, "ardia-ts"));
+    fs.chmodSync(path.join(isolated, "ardia-ts"), 0o755);
+    fs.copyFileSync(path.join(TS_DIR, "dist", "ardia-libc.so"), path.join(isolated, "ardia-libc.so"));
+    fs.writeFileSync(path.join(isolated, "ardia-core"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(marker)}\nexit 1\n`, { mode: 0o755 });
+    const dir = browseDir(data);
+    const startLock = takeLock(`.${key}.start.lock`, dir);
+    expect(startLock).not.toBeNull();
+    let released = false;
+    const release = () => {
+      if (!released && startLock !== null) {
+        released = true;
+        closeFd(startLock);
+      }
+    };
+    cleanups.push(() => {
+      release();
+      closeFd(dir);
+    });
+    const env: Record<string, string> = {};
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === undefined || name.startsWith("ARDIA_") || name.startsWith("AGENT_BROWSER_")) continue;
+      env[name] = value;
+    }
+    Object.assign(env, { ARDIA_TELEMETRY: "off", ARDIA_DATA_DIR: data, ARDIA_BROWSE_BUILD: build });
+    const proc = Bun.spawn([path.join(isolated, "ardia-ts"), "browse", "--session", session, "stdio"], {
+      env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let exited = false;
+    const finished = proc.exited.then((code) => {
+      exited = true;
+      return code;
+    });
+    cleanups.push(async () => {
+      if (!exited) proc.kill("SIGKILL");
+      await finished;
+    });
+    const sink = proc.stdin as import("bun").FileSink;
+    const reader = proc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let buffered = "";
+    const nextReply = async (): Promise<Record<string, unknown>> => {
+      for (;;) {
+        const nl = buffered.indexOf("\n");
+        if (nl >= 0) {
+          const line = buffered.slice(0, nl);
+          buffered = buffered.slice(nl + 1);
+          if (line.trim()) return JSON.parse(line) as Record<string, unknown>;
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("stdio closed before answering");
+        buffered += decoder.decode(chunk.value, { stream: true });
+      }
+    };
+    sink.write(`${JSON.stringify({ id: "1", argv: ["get", "title"] })}\n`);
+    sink.write(`${JSON.stringify({ id: "barrier", argv: [] })}\n`);
+    await sink.flush();
+    const barrier = await nextReply();
+    expect(barrier["id"]).toBe("barrier");
+    expect(barrier["ok"]).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(logPath, "utf8")).toBe("winner startup log\n");
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+      let pending = Buffer.alloc(0);
+      socket.on("data", (chunk: Buffer) => {
+        pending = Buffer.concat([pending, chunk]);
+        for (let nl = pending.indexOf(0x0a); nl >= 0; nl = pending.indexOf(0x0a)) {
+          const line = pending.subarray(0, nl).toString("utf8");
+          pending = pending.subarray(nl + 1);
+          if (!line.trim()) continue;
+          const req = JSON.parse(line) as Record<string, unknown>;
+          socket.write(`${JSON.stringify({ req_id: req["req_id"], exit: 0, out: "ok title\n", err: "" })}\n`);
+        }
+      });
+    });
+    const sockPath = path.join(browse, `${key}.sock`);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(sockPath, () => resolve());
+    });
+    fs.chmodSync(sockPath, 0o600);
+    cleanups.push(async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    release();
+    await sink.end();
+    const reply = await nextReply();
+    reader.releaseLock();
+    const code = await finished;
+    expect(code).toBe(0);
+    expect(reply).toEqual({ id: "1", ok: true, out: "ok title\n", err: "", exit: 0 });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(logPath, "utf8")).toBe("winner startup log\n");
+  });
+});
