@@ -328,7 +328,9 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
 - **Idle disconnect.** After 30 s with no admitted or queued command, no held key or button and no capture lease
   (console or errors, network log, HAR, route, trace, record, stream, init scripts, emulation; an action's own network
   watch, see Changes after actions, ends with the action and never counts), the daemon drops the
-  CDP connection so the control pill goes away, but keeps its state. The next command reconnects: it re-reads and
+  CDP connection so the control pill goes away, and closes the control-socket connection its DevTools token rides on, so
+  an idle session takes none of the socket's connection slots (ardia-browser/ardia#10546), but keeps its state. The next
+  command reconnects: it asks the control socket for a fresh token, re-reads and
   re-checks `ArdiaControl.json` (or `/json/version`) and refuses, ending the session, if the browser instance
   (`pid:generation:browser path`, or the browser WebSocket path) changed. Admission and the idle check run on one
   event loop under the command lock, so a disconnect never races a command.

@@ -8,10 +8,10 @@ import { envelopeGone } from "../cdp/raw.ts";
 import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import { announce, type Caller, pairedSocket, sameCaller } from "../daemon/announce.ts";
 import { release as releaseClaims } from "../daemon/claims.ts";
-import { type Endpoint, unreachableMessage } from "../endpoint.ts";
+import { DEVTOOLS_ENDPOINT_METHOD, type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
 import { wallSeconds } from "../tokens.ts";
-import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget } from "./apptabs.ts";
+import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget, releaseControlGrant } from "./apptabs.ts";
 import { detachedError, type Element, Page, quiet, WORLD_NAME } from "./page.ts";
 import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
@@ -423,7 +423,7 @@ export class State extends Refs implements temptabs.TempTabState {
     try {
       await browser.open();
     } catch (error) {
-      await shield(() => browser.close());
+      await shield(() => this.closeLink(browser, endpoint));
       throw error;
     } finally {
       await announcing;
@@ -442,7 +442,7 @@ export class State extends Refs implements temptabs.TempTabState {
         this.browser = null;
         for (const page of this.pages.values()) page.detach();
         this.sessions.clear();
-        await shield(() => browser.close());
+        await shield(() => this.closeLink(browser, endpoint));
       }
       throw error;
     } finally {
@@ -472,7 +472,16 @@ export class State extends Refs implements temptabs.TempTabState {
     this.browser = null;
     for (const page of this.pages.values()) page.detach();
     this.sessions.clear();
-    if (browser !== null) await browser.close();
+    if (browser !== null) await this.closeLink(browser, this.endpoint);
+  }
+
+  private async closeLink(browser: Browser, endpoint: Endpoint | null): Promise<void> {
+    try {
+      await browser.close();
+    } finally {
+      const control = endpoint?.control;
+      if (typeof control === "string") releaseControlGrant(control, null, DEVTOOLS_ENDPOINT_METHOD);
+    }
   }
 
   async refreshTargets(): Promise<Json[]> {
