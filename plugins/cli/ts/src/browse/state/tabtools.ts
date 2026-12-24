@@ -2,6 +2,7 @@ import { untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError, OutcomeUnknown } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
 import { appCall, appTabMap, controlCall, ControlRefused, controlSocket, MethodUnknown, NotConnected, WINDOWS_TIMEOUT } from "./apptabs.ts";
+import { NO_FRAMES, NOT_DRAWING, notDrawing } from "./frames-drawn.ts";
 import { DOCUMENT_CHANGED, type Page } from "./page.ts";
 import { imageSize } from "../media/marks.ts";
 import { pngSizeOf } from "../media/png.ts";
@@ -298,6 +299,11 @@ async function pinchZoomed(page: Page): Promise<boolean> {
   }
 }
 
+async function unacknowledged(page: Page, action: string): Promise<OutcomeUnknown> {
+  const sent = `Ardia sent the ${action}, but the renderer didn't acknowledge it in time`;
+  return (await notDrawing(page)) ? new OutcomeUnknown(action, `${sent}: ${NOT_DRAWING}`, { reason: NO_FRAMES }) : new OutcomeUnknown(action, sent);
+}
+
 async function sendTabInput(page: Page, actionLabel: string, params: Record<string, unknown>, expectSent = false): Promise<boolean> {
   if (page.crashed) return false;
   const caps = await tabCapabilities(page.state);
@@ -311,7 +317,7 @@ async function sendTabInput(page: Page, actionLabel: string, params: Record<stri
       flag("tab_input_used", true);
       return true;
     }
-    throw new OutcomeUnknown(actionLabel, `Ardia sent the ${actionLabel}, but the renderer didn't acknowledge it in time`);
+    throw await unacknowledged(page, actionLabel);
   } catch (error) {
     if (unsupported(error)) {
       disableTabTool(page.state, "input");
@@ -400,7 +406,7 @@ export async function nativeMouseClickBatch(
       const parts = [reason, completed !== null ? `${completed} of ${points.length} completed` : null].filter(Boolean);
       throw new OutcomeUnknown(label, `Ardia started the ${label} (${parts.join("; ")})`);
     }
-    throw new OutcomeUnknown(label, `Ardia sent the ${label}, but the renderer didn't acknowledge it in time`);
+    throw await unacknowledged(page, label);
   } catch (error) {
     if (clickBatchActionUnsupported(error)) {
       clickBatchUnsupported.add(page.state);

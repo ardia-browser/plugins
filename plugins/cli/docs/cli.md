@@ -601,6 +601,14 @@ frame focused inside it), as after a press into that button. Chrome delivers thi
 on screen; a failure there is a frame this check missed, not a hidden tab. The listeners add no DOM and nothing the
 page's world can enumerate.
 
+After a navigation the browser holds back clicks and keys until the new page has shown its first frame, for up to 4 s
+(inserted text and `eval` still get through). When frames are late, as they can be with the display asleep, a command
+that came right after `open` lost its input there. So the first input to each document waits for the page's first
+`paint` entry, or until 4.5 s after the navigation's answer; a page that has painted, or is older, costs one read. Lost
+or unacknowledged input is followed by one more check: when no animation frame comes within 0.4 s, the error keeps its
+code (`input_not_delivered` or `outcome_unknown`), carries `reason: "no_frames"` in its data and says that the page
+isn't drawing frames, instead of suspecting an overlay.
+
 Held keys and buttons are tracked before each dispatch, and a gesture that's interrupted releases them in a
 bounded (2 s), shielded `finally`; `keydown` and `mouse down` stay held across commands on purpose (and keep the
 connection up). An interrupted drag reports an unknown outcome.
