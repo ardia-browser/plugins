@@ -1,11 +1,11 @@
 import { writeSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
+import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, helloFailedText, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
 import { turnedAway } from "./connection.ts";
 import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value } from "./json.ts";
 import { peerUid } from "./libc.ts";
 import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
-import { MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
+import { explained, MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
 import { firstAccepting } from "./socket-folder.ts";
 import { formatG } from "./util/numbers.ts";
 import { strOf } from "./util/repr.ts";
@@ -203,7 +203,7 @@ export class StreamConnection {
             const details = error instanceof Map ? error : new Map<string, Value>();
             const code = details.get("code");
             const message = details.get("message");
-            reject(new MethodError(truthy(code) ? strOf(code) : "failed", truthy(message) ? strOf(message) : "failed"));
+            reject(new MethodError(truthy(code) ? strOf(code) : "failed", truthy(message) ? explained(strOf(message)) : "failed"));
             return;
           }
           if (requireOutcome && !reply.has("result")) {
@@ -396,7 +396,7 @@ export async function connectStream(paths: string | readonly [string, ...string[
     connection.close();
     if (error instanceof MethodError) {
       if (error.code === "unsupported_protocol") throw new Incompatible(error.message);
-      throw unreachable(`hello failed: ${error.message}`);
+      throw new Unreachable(helloFailedText(error.message));
     }
     if (error instanceof Unreachable) error.sent = false;
     throw error;

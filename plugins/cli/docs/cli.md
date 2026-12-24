@@ -2463,7 +2463,8 @@ Ardia).
    answers, or no window can show the prompt, Ardia sends `{"id": null, "error": {"code": "refused", "message": …}}` (or
    `failed` when control is off) before it closes the socket; the commands, `ardia browse` and the hooks log report
    that message (`Ardia didn't let this program control it (…)`) rather than a closed connection, also when Ardia
-   refuses at once and closes before the `hello` is written.
+   refuses at once and closes before the `hello` is written. When control is off they say that Ardia is running and
+   where to turn control on, instead of `Ardia isn't running…`.
 
 The active-page route is `GET http://127.0.0.1:P/ardia/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
 New Tab or an Ardia view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)

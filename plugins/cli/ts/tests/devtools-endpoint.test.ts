@@ -8,6 +8,7 @@ import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, type EndpointCall, EndpointError, fromControl, readControlFile, resolveInstance } from "../src/browse/endpoint.ts";
 import { ControlRefused, controlCall, MethodUnknown, NotConnected } from "../src/browse/state/apptabs.ts";
+import { CONTROL_OFF_HELP } from "../src/protocol.ts";
 
 const FILE_TOKEN = "f".repeat(32);
 const SOCKET_TOKEN = "s".repeat(43);
@@ -68,7 +69,8 @@ test("a program Ardia turns away never falls back to the file, even when it hold
   try {
     const file = writeControl(root, { token: FILE_TOKEN });
     await assert.rejects(fromControl(file, null, refusing("refused", "Not allowed")), (error: Error) => error instanceof EndpointError && /didn't let this program control it/.test(error.message) && !error.message.includes(FILE_TOKEN));
-    await assert.rejects(fromControl(file, null, refusing("failed", "Control is off.")), (error: Error) => error instanceof EndpointError && error.message.includes("Control is off."));
+    await assert.rejects(fromControl(file, null, refusing("failed", "Control is off.")), (error: Error) => error instanceof EndpointError && error.message === CONTROL_OFF_HELP);
+    await assert.rejects(fromControl(file, null, refusing("refused", "Control is off.")), (error: Error) => error instanceof EndpointError && error.message === CONTROL_OFF_HELP);
     for (const code of ["unreachable", "timeout", "bad_reply"]) {
       await assert.rejects(fromControl(file, null, refusing(code, "after connecting")), (error: Error) => error instanceof EndpointError && !error.message.includes(FILE_TOKEN), code);
     }
