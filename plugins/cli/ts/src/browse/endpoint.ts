@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
-import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
+import { dataTarget, installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketDenied, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
 import { CONTROL_FILE, controlFilePath, firstAccepting } from "../socket-folder.ts";
@@ -16,7 +16,7 @@ import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
 import { reprText } from "../util/repr.ts";
 import { decimalValue } from "../util/unicode.ts";
-import { scopedSeen, type SeenProbe, type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
+import { scopedSeen, type SeenProbe, type StartupWatch, SYSTEM_WATCH, UNSEEN, whileStarting } from "../startup.ts";
 
 export { CONTROL_FILE, controlFilePath };
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
@@ -178,6 +178,13 @@ export type SocketProbe = (folder: string, name: string, pid: number) => void;
 
 export class SocketUntrusted extends Error {
   override readonly name = "SocketUntrusted";
+
+  constructor(
+    message: string,
+    readonly stale = false,
+  ) {
+    super(message);
+  }
 }
 
 function verifiedSocket(folder: string, name: string, pid: number): void {
@@ -189,7 +196,7 @@ function verifiedSocket(folder: string, name: string, pid: number): void {
     const fd = connectAt(dir, name, SOCKET_PROBE_MS);
     try {
       if (peerUid(fd) !== uid()) throw new SocketUntrusted("isn't served by your user");
-      if (peerPid(fd) !== pid) throw new SocketUntrusted(`is served by another process than pid ${pid}, so the control file is stale`);
+      if (peerPid(fd) !== pid) throw new SocketUntrusted(`is served by another process than pid ${pid}, so the control file is stale`, true);
     } finally {
       closeFd(fd);
     }
@@ -198,21 +205,27 @@ function verifiedSocket(folder: string, name: string, pid: number): void {
   }
 }
 
-export function sandboxHint(pid: number, socketPath: string, probe: SocketProbe = verifiedSocket): string | undefined {
+type SocketTrouble = { readonly text: string; readonly startupCanFix: boolean };
+
+function socketTrouble(pid: number, socketPath: string, probe: SocketProbe): SocketTrouble | undefined {
   const at = socketPath.lastIndexOf("/");
   const lead = `pid ${pid} can't be signalled`;
   try {
     probe(at <= 0 ? "/" : socketPath.slice(0, at), socketPath.slice(at + 1), pid);
     return undefined;
   } catch (error) {
-    if (error instanceof SocketUntrusted) return `${lead} and ${socketPath} ${error.message}`;
+    if (error instanceof SocketUntrusted) return { text: `${lead} and ${socketPath} ${error.message}`, startupCanFix: error.stale };
     const errno = errnoOf(error);
-    if (errno === ENOENT) return `${lead} and there's no ${socketPath}`;
-    if (errno === ECONNREFUSED) return `${lead} and nothing accepts on ${socketPath}`;
+    if (errno === ENOENT) return { text: `${lead} and there's no ${socketPath}`, startupCanFix: true };
+    if (errno === ECONNREFUSED) return { text: `${lead} and nothing accepts on ${socketPath}`, startupCanFix: true };
     const reason = errno > 0 ? strerror(errno) : "couldn't connect";
-    if (errno === EPERM || errno === EACCES) return `${lead} and ${socketPath} refused a connection (${reason}); a sandbox or the folder's permissions may be blocking it`;
-    return `${lead} and ${socketPath} couldn't be reached (${reason})`;
+    if (errno === EPERM || errno === EACCES) return { text: `${lead} and ${socketPath} refused a connection (${reason}); a sandbox or the folder's permissions may be blocking it`, startupCanFix: false };
+    return { text: `${lead} and ${socketPath} couldn't be reached (${reason})`, startupCanFix: false };
   }
+}
+
+export function sandboxHint(pid: number, socketPath: string, probe: SocketProbe = verifiedSocket): string | undefined {
+  return socketTrouble(pid, socketPath, probe)?.text;
 }
 
 function pyInt(value: unknown): bigint | undefined {
@@ -236,7 +249,7 @@ export type ControlRecord = {
   readonly served?: string;
 };
 
-export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined })): ControlRecord {
+export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = scopedSeen(dataTarget(named))): ControlRecord {
   const label = file.slice(file.lastIndexOf("/") + 1);
   let fd: number;
   try {
@@ -271,19 +284,25 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
   if (typeof token === "string") addSecret(token);
   if (!(pid !== undefined && pid > 1n && pid < 2n ** 31n)) throw new EndpointError(NOT_REACHABLE);
   const state = pidState(Number(pid), signal);
-  if (state === "gone") throw new EndpointError(NOT_REACHABLE);
-  const probed = state === "unsignalable" && probeSocket ? servedSocket(Number(pid), announcePaths(file, LINUX, named)) : undefined;
-  if (probed !== undefined && "problem" in probed) throw new EndpointError(`${NOT_REACHABLE} (${probed.problem})`);
+  if (state === "gone") throw new ControlMissing(NOT_REACHABLE);
+  const sockets = announcePaths(file, LINUX, named);
+  const probed = state === "unsignalable" && probeSocket ? servedSocket(Number(pid), sockets) : undefined;
+  if (probed !== undefined && "problem" in probed) {
+    const message = `${NOT_REACHABLE} (${probed.problem})`;
+    throw probed.startupCanFix ? new ControlMissing(message) : new EndpointError(message);
+  }
   const record = { file, label, port, browser, token: typeof token === "string" ? token : null, pid, generation: pyInt(control.get("generation")) ?? null };
   return probed === undefined ? record : { ...record, served: probed.served };
 }
 
-function servedSocket(pid: number, candidates: readonly [string, ...string[]]): { served: string } | { problem: string } {
-  const [first, ...rest] = candidates;
-  const problem = sandboxHint(pid, first);
-  if (problem === undefined) return { served: first };
-  for (const candidate of rest) if (sandboxHint(pid, candidate) === undefined) return { served: candidate };
-  return { problem };
+function servedSocket(pid: number, candidates: readonly [string, ...string[]]): { served: string } | { problem: string; startupCanFix: boolean } {
+  const troubles: SocketTrouble[] = [];
+  for (const candidate of candidates) {
+    const trouble = socketTrouble(pid, candidate, verifiedSocket);
+    if (trouble === undefined) return { served: candidate };
+    troubles.push(trouble);
+  }
+  return { problem: (troubles[0] as SocketTrouble).text, startupCanFix: troubles.some((trouble) => trouble.startupCanFix) };
 }
 
 function endpointOf(record: ControlRecord, port: bigint, token: string, control: string | null): Endpoint {
@@ -306,6 +325,7 @@ export function fromControlFile(file: string, signal: (pid: number, sig: 0) => u
 
 export const DEVTOOLS_ENDPOINT_METHOD = "control.devtoolsEndpoint";
 export const DEVTOOLS_ENDPOINT_TIMEOUT = 70;
+const DEVTOOLS_NOT_UP = "The DevTools token connection isn't running.";
 
 export type EndpointCall = (socketFile: string, signal: AbortSignal | null, servedBy: number) => Promise<unknown>;
 
@@ -334,12 +354,14 @@ export async function fromControl(
   call: EndpointCall = askSocket,
   pids?: (pid: number, sig: 0) => unknown,
   named?: string,
-  seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined }),
+  seen: SeenProbe = scopedSeen(dataTarget(named)),
 ): Promise<Endpoint> {
   let record = readControlFile(file, pids, true, named, seen);
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
   const servedBy = Number(record.pid);
   const others = new Set<string>();
+  const absent = new Set<unknown>();
+  let unaccepted = 0;
   const used: { socket: string | null; unsafe: UnsafeSocket | null } = { socket: null, unsafe: null };
   let answer: unknown;
   try {
@@ -350,14 +372,18 @@ export async function fromControl(
           const granted = await call(candidate, signal, servedBy);
           used.socket = candidate;
           return granted;
-        } catch (error) {
+        } catch (thrown) {
+          const error = thrown instanceof NotConnected && socketDenied(candidate) ? new NotConnected(`${candidate}: permission denied; a sandbox or the folder's permissions may be blocking it`) : thrown;
           if (error instanceof OtherInstance) others.add(candidate);
           else if (error instanceof UnsafeSocket) used.unsafe ??= error;
           else if (!(error instanceof NotConnected)) used.socket = candidate;
+          else if (socketProblem(candidate) === "missing" && !socketDenied(candidate)) absent.add(error);
+          else if (error.message.includes("ECONNREFUSED")) unaccepted += 1;
           throw error;
         }
       },
       passedOver,
+      (error) => absent.has(error),
     );
   } catch (thrown) {
     const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
@@ -367,9 +393,10 @@ export async function fromControl(
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
-    if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
+    if (error instanceof NotConnected && absent.size === candidates.length) {
       throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
+    if ((passedOver(error) && absent.size + unaccepted > 0) || error.message === DEVTOOLS_NOT_UP) throw new ControlMissing(`${NOT_REACHABLE} (${redact(error.message)})`);
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
   }
@@ -419,7 +446,8 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
     },
     (error) => error instanceof ControlMissing,
     watch,
-    { root: named ?? installedDataDir(), isDefault: named === undefined },
+    dataTarget(named),
+    signal ?? undefined,
   );
   checkCancelled(signal);
   return found;
@@ -430,7 +458,7 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
     return (await resolve(config, signal)).instance;
   }
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), undefined, false);
+  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), undefined, false, named, UNSEEN);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 

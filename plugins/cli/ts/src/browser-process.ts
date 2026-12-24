@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
-import { purePath, uid } from "./paths.ts";
+import { execFile, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { purePath, realpath, uid } from "./paths.ts";
 
 export type BrowserSeen = { running: false } | { running: true; uptime: number | null };
 
-export type DataTarget = { readonly root: string; readonly isDefault: boolean };
+export type DataTarget = { readonly root: string; readonly isDefault: boolean; readonly alsoServedBy?: readonly string[] };
 
-export type ExactLaunch = { readonly args: readonly string[]; readonly env: readonly string[] };
+export type ExactLaunch = { readonly args: readonly string[]; readonly env: readonly string[]; readonly lockedDirs?: readonly string[] };
 
 export type Launch = string | ExactLaunch;
 
@@ -38,9 +39,9 @@ export function ardiaProcesses(listing: string, platform: NodeJS.Platform, execu
     const ardia = { pid: Number(row[1]), uptime: elapsedSeconds(row[3] ?? "") };
     const command = row[4] ?? "";
     if (platform === "darwin" && /\.app\/Contents\/MacOS\/[Aa]rdia$/u.test(command)) found.push(ardia);
-    if (platform === "linux" && command === "chrome") {
+    if (platform === "linux" && (command === "ardia" || command === "chrome")) {
       try {
-        if (executable(row[1]).replace(/ \(deleted\)$/u, "").endsWith("/lib/ardia/chrome")) found.push(ardia);
+        if (executable(row[1]).replace(/ \(deleted\)$/u, "").endsWith(`/lib/ardia/${command}`)) found.push(ardia);
       } catch {}
     }
   }
@@ -70,6 +71,10 @@ export function comparableDir(text: string): string {
   return purePath(text.replaceAll("\\", "/"));
 }
 
+export function realDir(text: string): string {
+  return realpath(comparableDir(text));
+}
+
 function namedValues(rest: string): string[] {
   if (rest.startsWith('"')) {
     const end = rest.indexOf('"', 1);
@@ -86,7 +91,18 @@ export function exactLaunch(cmdline: string, environ: string): ExactLaunch {
   return { args: entries(cmdline), env: entries(environ) };
 }
 
-function exactDataDirs(launch: ExactLaunch): string[] {
+const DATA_DIR_LOCKS = new Set(["ardia-engine.lock", "ardia-profile.lock", "ardia.lock"]);
+
+export function linuxLaunch(cmdline: string, environ: string, openFiles: () => readonly string[]): ExactLaunch | undefined {
+  const launch = exactLaunch(cmdline, environ);
+  const titleReplacedThem = launch.env.length === 0 || (launch.args.length === 1 && / --/u.test(launch.args[0] as string));
+  if (!titleReplacedThem || childProcess(launch)) return launch;
+  const lockedDirs = openFiles().filter((file) => DATA_DIR_LOCKS.has(basename(file))).map((file) => dirname(file));
+  return lockedDirs.length === 0 ? undefined : { ...launch, lockedDirs };
+}
+
+function exactDataDirs(launch: ExactLaunch): readonly string[] {
+  if (launch.lockedDirs !== undefined) return launch.lockedDirs;
   const named: string[] = [];
   launch.args.forEach((arg, at) => {
     if (arg === "--data-dir" && at + 1 < launch.args.length) named.push(launch.args[at + 1] as string);
@@ -98,14 +114,15 @@ function exactDataDirs(launch: ExactLaunch): string[] {
 
 export function servesDataDir(launch: Launch | null | undefined, target: DataTarget): boolean {
   if (launch === null || launch === undefined) return target.isDefault;
-  const wanted = comparableDir(target.root);
+  const wanted = [target.root, ...(target.alsoServedBy ?? [])].flatMap((dir) => [comparableDir(dir), realDir(dir)]);
+  const serves = (value: string) => value !== "" && (wanted.includes(comparableDir(value)) || (value.startsWith("/") && existsSync(value) && wanted.includes(realDir(value))));
   if (typeof launch !== "string") {
     const named = exactDataDirs(launch);
-    return named.length === 0 ? target.isDefault : named.some((value) => value !== "" && comparableDir(value) === wanted);
+    return named.length === 0 ? target.isDefault : named.some(serves);
   }
   const named = [...launch.matchAll(NAMES_DATA_DIR)].map((found) => launch.slice(found.index + found[0].length));
   if (named.length === 0) return target.isDefault;
-  return named.some((rest) => namedValues(rest).some((value) => value !== "" && comparableDir(value) === wanted));
+  return named.some((rest) => namedValues(rest).some(serves));
 }
 
 const CHILD_PROCESS = /(?:^|\s)--type(?:=|\s)/u;
@@ -113,7 +130,7 @@ const CHILD_PROCESS = /(?:^|\s)--type(?:=|\s)/u;
 export function childProcess(launch: Launch | null): boolean {
   if (launch === null) return false;
   if (typeof launch === "string") return CHILD_PROCESS.test(launch);
-  return launch.args.some((arg) => arg === "--type" || arg.startsWith("--type="));
+  return launch.args.some((arg) => arg === "--type" || arg.startsWith("--type=")) || (launch.args.length === 1 && CHILD_PROCESS.test(launch.args[0] as string));
 }
 
 export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | undefined, youngerThan: number, launchOf: (ardia: ArdiaProcess) => Launch | null): BrowserSeen {
@@ -130,43 +147,128 @@ export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | und
   return ages.length === 0 && found.length > 0 ? { running: true, uptime: Number.POSITIVE_INFINITY } : youngest(ages);
 }
 
-function quiet(command: string, args: readonly string[], timeout: number): string | null {
+export type Ask = { readonly command: string; readonly args: readonly string[]; readonly timeout: number };
+
+type Asking<T> = Generator<Ask, T, string | null>;
+
+function answerNow({ command, args, timeout }: Ask): string | null {
   const result = spawnSync(command, args, { encoding: "utf8", timeout, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   return result.status === 0 ? result.stdout : null;
 }
 
-function launchLine(ardia: ArdiaProcess): Launch | null {
-  if (ardia.launch !== undefined) return ardia.launch;
+export function answerSoon({ command, args, timeout }: Ask, signal?: AbortSignal): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(null);
+    const abandon = () => {
+      child.kill("SIGKILL");
+      resolve(null);
+    };
+    const child = execFile(command, args, { encoding: "utf8", timeout, windowsHide: true }, (error, stdout) => {
+      signal?.removeEventListener("abort", abandon);
+      resolve(error === null ? stdout : null);
+    });
+    signal?.addEventListener("abort", abandon, { once: true });
+  });
+}
+
+function sameFile(first: string, second: string): boolean {
   try {
-    if (process.platform === "linux") {
-      const read = (part: string) => readFileSync(`/proc/${ardia.pid}/${part}`, "utf8");
-      return exactLaunch(read("cmdline"), read("environ"));
-    }
-    return quiet("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(ardia.pid)], 500)?.trim() ?? null;
+    const [a, b] = [statSync(first), statSync(second)];
+    return a.dev === b.dev && a.ino === b.ino;
   } catch {
-    return null;
+    return false;
+  }
+}
+
+export function openFilesOf(pid: number, proc = "/proc"): string[] {
+  const folder = `${proc}/${pid}/fd`;
+  return readdirSync(folder).flatMap((fd) => {
+    try {
+      const file = readlinkSync(`${folder}/${fd}`);
+      return [!DATA_DIR_LOCKS.has(basename(file)) || sameFile(`${folder}/${fd}`, file) ? file : `(another mount namespace)${file}`];
+    } catch {
+      return [];
+    }
+  });
+}
+
+const LOCK_TRIES = 10;
+const LOCK_PAUSE: Ask = { command: "/bin/sleep", args: ["0.05"], timeout: 500 };
+
+function* launchLine(ardia: ArdiaProcess, platform: NodeJS.Platform): Asking<Launch | null | "exited"> {
+  if (ardia.launch !== undefined) return ardia.launch;
+  if (platform !== "linux") return (yield { command: "/bin/ps", args: ["-E", "-ww", "-o", "command=", "-p", String(ardia.pid)], timeout: 500 })?.trim() ?? null;
+  for (let tries = 1; ; tries += 1) {
+    let title: string;
+    try {
+      const read = (part: string) => readFileSync(`/proc/${ardia.pid}/${part}`, "utf8");
+      const cmdline = read("cmdline");
+      if (cmdline === "") return "exited";
+      const launch = linuxLaunch(cmdline, read("environ"), () => openFilesOf(ardia.pid));
+      if (launch !== undefined) return launch;
+      title = exactLaunch(cmdline, "").args.join(" ");
+    } catch (error) {
+      return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "") ? "exited" : null;
+    }
+    if (tries === LOCK_TRIES) return title;
+    yield LOCK_PAUSE;
   }
 }
 
 const WINDOWS_PROCESSES = `Get-CimInstance Win32_Process -Filter "Name='Ardia.exe'" | ForEach-Object { "$($_.ProcessId) $([long]((Get-Date) - $_.CreationDate).TotalSeconds) $($_.CommandLine)" }`;
+const WINDOWS_LISTING: Ask = { command: "C:\\Windows\\System32\\tasklist.exe", args: ["/FI", "IMAGENAME eq Ardia.exe", "/FO", "CSV", "/NH"], timeout: 500 };
+const WINDOWS_DETAILS: Ask = { command: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], timeout: 3000 };
 
-function windowsListing(): ArdiaProcess[] | null {
-  const listing = quiet("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], 3000);
-  return listing === null ? null : windowsProcesses(listing);
+function* looking(target: DataTarget | undefined, youngerThan: number, platform: NodeJS.Platform): Asking<BrowserSeen> {
+  const windows = platform === "win32";
+  const listing = yield windows ? WINDOWS_LISTING : { command: "/bin/ps", args: ["-U", String(uid()), "-o", "pid=,stat=,etime=,comm="], timeout: 500 };
+  if (listing === null) return { running: false };
+  let sampled = performance.now();
+  let found = ardiaProcesses(listing, platform);
+  if (found.length === 0) return { running: false };
+  if (windows) {
+    const detailed = yield WINDOWS_DETAILS;
+    sampled = performance.now();
+    found = detailed === null ? [] : windowsProcesses(detailed);
+    if (found.length === 0) return { running: true, uptime: null };
+  }
+  const launches = new Map<number, Launch | null>();
+  const alive: ArdiaProcess[] = [];
+  for (const ardia of found) {
+    if (ardia.uptime !== null && ardia.uptime < youngerThan) {
+      const launch = yield* launchLine(ardia, platform);
+      if (launch === "exited") continue;
+      launches.set(ardia.pid, launch);
+    }
+    alive.push(ardia);
+  }
+  const seen = seenFor(alive, target, youngerThan, (ardia) => launches.get(ardia.pid) ?? null);
+  return seen.running && seen.uptime !== null ? { running: true, uptime: seen.uptime + (performance.now() - sampled) / 1000 } : seen;
 }
 
 export function browserSeen(target?: DataTarget, youngerThan = Number.POSITIVE_INFINITY): BrowserSeen {
   try {
-    const windows = process.platform === "win32";
-    const listing = windows
-      ? quiet("C:\\Windows\\System32\\tasklist.exe", ["/FI", "IMAGENAME eq Ardia.exe", "/FO", "CSV", "/NH"], 500)
-      : quiet("/bin/ps", ["-U", String(uid()), "-o", "pid=,stat=,etime=,comm="], 500);
-    if (listing === null) return { running: false };
-    const found = ardiaProcesses(listing, process.platform);
-    if (found.length === 0) return { running: false };
-    if (!windows) return seenFor(found, target, youngerThan, launchLine);
-    const detailed = windowsListing();
-    return detailed === null || detailed.length === 0 ? { running: true, uptime: null } : seenFor(detailed, target, youngerThan, launchLine);
+    const asking = looking(target, youngerThan, process.platform);
+    let step = asking.next();
+    while (!step.done) step = asking.next(answerNow(step.value));
+    return step.value;
+  } catch {
+    return { running: false };
+  }
+}
+
+export async function browserSeenSoon(
+  target?: DataTarget,
+  youngerThan = Number.POSITIVE_INFINITY,
+  signal?: AbortSignal,
+  platform: NodeJS.Platform = process.platform,
+  answer: (ask: Ask, signal?: AbortSignal) => Promise<string | null> = answerSoon,
+): Promise<BrowserSeen> {
+  try {
+    const asking = looking(target, youngerThan, platform);
+    let step = asking.next();
+    while (!step.done && !signal?.aborted) step = asking.next(await answer(step.value, signal));
+    return step.done ? step.value : { running: false };
   } catch {
     return { running: false };
   }
