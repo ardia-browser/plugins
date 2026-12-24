@@ -13,7 +13,7 @@ import { codePoints } from "../../util/codepoints.ts";
 export const ELEMENT_ACTIONS = ["click", "dblclick", "fill", "type", "select", "check", "uncheck", "hover", "focus", "press", "submit"] as const;
 export const PAGE_ACTIONS = ["open", "keyboard", "scroll", "wait", "back", "forward", "reload", "frame"] as const;
 export const ACTION_TYPES: readonly string[] = [...ELEMENT_ACTIONS, ...PAGE_ACTIONS];
-export const ACTION_FIELDS = new Set(["type", "intent", "candidates", "fingerprint", "value", "desired_state", "argv"]);
+export const ACTION_FIELDS = new Set(["type", "intent", "candidates", "fingerprint", "value", "desired_state", "argv", "recorded_selector"]);
 export const FIND_KINDS: Readonly<Record<string, Candidate["by"]>> = { label: "aria-label", placeholder: "placeholder", text: "text", testid: "testid" };
 const FIND_ACTIONS = new Set(["click", "dblclick", "fill", "type", "select", "check", "uncheck", "hover", "focus"]);
 const MAX_INTENT = 120;
@@ -28,6 +28,7 @@ export type Action = {
   intent: string;
   candidates: Candidate[];
   fingerprint: Fingerprint | null;
+  recorded_selector?: string;
   value?: string | null;
   desired_state?: boolean;
   argv?: string[];
@@ -151,7 +152,12 @@ export function actionProblem(raw: unknown, params: ReadonlySet<string>): string
   const fingerprint = action["fingerprint"];
   if (fingerprint !== null && fingerprint !== undefined) {
     if (typeof fingerprint !== "object" || typeof (fingerprint as Fingerprint).role !== "string" || typeof (fingerprint as Fingerprint).name !== "string") return "a fingerprint without role and name";
+    const { exact, role, name } = fingerprint as Fingerprint;
+    if (exact !== undefined && (exact !== true || action["type"] !== "click" || role !== "button" || !name)) return "an invalid exact button fingerprint";
   }
+  const recorded = action["recorded_selector"];
+  if (recorded !== undefined && (typeof recorded !== "string" || !recorded.trim() ||
+      (fingerprint as Fingerprint | null)?.exact !== true)) return "an invalid recorded selector for an exact button";
   const value = action["value"];
   if (value !== undefined && value !== null) {
     if (typeof value !== "string" || codePoints(value).length > 2000) return "an action value that isn't text";

@@ -20,7 +20,7 @@ import { Refs } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
-import { backendsOf, collectedTitles, linkUrls, sameIdentity } from "../snapshot/collect.ts";
+import { backendsOf, collect as collectSnapshot, collectedTitles, linkUrls, type OnAxTree, sameIdentity } from "../snapshot/collect.ts";
 import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
@@ -862,11 +862,33 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
   return frame === seen.frame && loader === seen.loader && (loader || "") === seen.view.loader ? seen.view : null;
 }
 
-async function viewBefore(state: State, page: Page, action: string): Promise<View | null> {
+export type OnBeforeAxTree = {
+  eligible: () => Promise<boolean>;
+  capture: (frames: readonly Parameters<OnAxTree>[], nodes: readonly Node[]) => void;
+};
+
+const OPTIONAL_AX_TIMEOUT_MS = 1000;
+
+async function viewBefore(state: State, page: Page, action: string, onAxTree?: OnBeforeAxTree, optional = false): Promise<View | null> {
+  const parent = currentSignal();
+  const limit = optional ? AbortSignal.timeout(OPTIONAL_AX_TIMEOUT_MS) : null;
+  const signal = limit && parent ? AbortSignal.any([parent, limit]) : (limit ?? parent);
   try {
-    return await raceDialog(page, () => view(state, page), action, false);
+    return await withSignal(signal, () => raceDialog(page, async () => {
+      const frames: Parameters<OnAxTree>[] = [];
+      const capture = onAxTree && await onAxTree.eligible() ? onAxTree : null;
+      if (optional && capture === null) return null;
+      const nodes = capture ? await collectSnapshot(state, page, null, true, { onAxTree: (frame, raw) => frames.push([frame, raw]) }) : null;
+      const seen = await view(state, page, nodes);
+      if (capture && nodes && await capture.eligible()) {
+        checkCancelled();
+        capture.capture(frames, nodes);
+      }
+      return seen;
+    }, action, false));
   } catch (error) {
-    if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
+    if (error instanceof Cancelled && limit?.aborted && !parent?.aborted) return null;
+    if (!(error instanceof BrowseError) || error.code === "dialog_blocked" || (error instanceof ConnectionLost && !optional)) throw error;
     return null;
   }
 }
@@ -1024,6 +1046,7 @@ export async function observe<T>(
   run: () => Promise<T>,
   react: Reaction | null = null,
   afterSettle?: () => Promise<boolean>,
+  onBeforeAxTree?: OnBeforeAxTree,
 ): Promise<[T, Report | null]> {
   const state = ctx.state;
   const batch = batches.get(state);
@@ -1050,7 +1073,11 @@ export async function observe<T>(
   }
   const group = batch?.pending ?? null;
   const reused = group === null && batch !== undefined ? reusable(state, page, batch.previous) : null;
-  const before = group !== null ? group.before : (reused ?? (await viewBefore(state, page, actionName(ctx))));
+  const hasBefore = group !== null || reused !== null;
+  // A reused view can still describe changes, but the button name must come from the current DOM.
+  const fresh = onBeforeAxTree || !hasBefore
+    ? await viewBefore(state, page, actionName(ctx), onBeforeAxTree, hasBefore) : null;
+  const before = group !== null ? group.before : (reused ?? fresh);
   const watch = group !== null ? group.watch : new NetworkWatch(page);
   const receipts = group !== null ? group.receipts : new ReceiptWatch(page);
   const navigations = group !== null ? group.navigations : page.navigations;

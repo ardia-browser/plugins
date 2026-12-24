@@ -7,7 +7,7 @@ import {
   ACTIONS_CENTER,
   ACTIONS_CLOSE_CONTROL,
   ACTIONS_DISABLED_STATE,
-  ACTIONS_DOM_CLICK,
+  ACTIONS_DOM_CLICK_CHECKS,
   ACTIONS_INPUT_WATCH,
   ACTIONS_SCROLL_LOCK,
   ACTIONS_VISIBLE_CONTENT,
@@ -649,7 +649,7 @@ export async function outsideItsFrame(page: Page, element: Element, x: number, y
   return { where, at: { frame, backend } };
 }
 
-export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null): Promise<Point> {
+export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null, dismissOverlays = true): Promise<Point> {
   await firstFrame(page);
   let fx = position === null && humanize ? 0.5 + rng().uniform(-0.2, 0.2) : 0.5;
   let fy = position === null && humanize ? 0.5 + rng().uniform(-0.2, 0.2) : 0.5;
@@ -717,7 +717,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
     }
     if (!cover) break;
     const [hx, hy] = [facts.x ?? 0, facts.y ?? 0];
-    if (!tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
+    if (dismissOverlays && !tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
       tried.add(`consent ${cover}`);
       if (await dismissedConsent(page, element, hx, hy)) continue;
       if (CONSENT_NAMES.test(cover) && !tried.has("consent again")) {
@@ -726,7 +726,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
         if (await dismissedConsent(page, element, hx, hy)) continue;
       }
     }
-    if (MENU_NAMES.test(cover) && !tried.has("escape")) {
+    if (dismissOverlays && MENU_NAMES.test(cover) && !tried.has("escape")) {
       tried.add("escape");
       if (await closedMenu(page, cover)) continue;
     }
@@ -1062,11 +1062,18 @@ function isDict(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const ACTIONS_DOM_CLICK = `(el) => {
+${ACTIONS_DOM_CLICK_CHECKS}  el.focus && el.focus({ preventScroll: true });
+  el.click();
+  return true;
+}`;
+
 export async function domClick(page: Page, element: Element, error: BrowseError): Promise<void> {
-  let clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+  const dispatch = () => page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+  let clicked = await dispatch();
   if (isDict(clicked)) {
     const unblocked = async () => {
-      clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+      clicked = await dispatch();
       return !isDict(clicked);
     };
     if ((await poll(unblocked, CLOSING_MODAL_WAIT)) && clicked) flag("dom_click_waited_for_modal", true);
@@ -1096,9 +1103,12 @@ export async function click(
   humanize: boolean,
   count = 1,
   button = "left",
-  beforePress: (() => Promise<void>) | null = null,
+  beforePress: (() => Promise<void>) | { verify: () => Promise<void> } | null = null,
   position: Position | null = null,
 ): Promise<void> {
+  const pointerOnly = typeof beforePress === "function";
+  const verify = pointerOnly ? undefined : beforePress?.verify;
+  if (verify) await page.requireVisible();
   if (position !== null) flag("click_with_position", true);
   let x: number;
   let y: number;
@@ -1106,7 +1116,7 @@ export async function click(
   try {
     const loader = page.loader(element.frame);
     let facts: Record<string, unknown>;
-    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position);
+    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position, verify === undefined);
     primed = page.loader(element.frame) === loader ? ((facts["counts"] as Counts | null | undefined) ?? null) : null;
   } catch (error) {
     if (!(error instanceof BrowseError)) throw error;
@@ -1132,22 +1142,45 @@ export async function click(
   const input = inputOf(page);
   const mouse = input.pointer;
   const which = mouseButton(button);
+  // Native clicks send another mouse move immediately before pressing.
   const allowNativeClick =
     beforePress === null && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const press = async () => {
-    if (beforePress !== null) {
-      await mouse.move(x, y, humanize);
-      await beforePress();
-      await mouse.down(which);
-      await mouse.up(which);
-      return;
-    }
     if (allowNativeClick && mouse.interception === null && mouse.pressedButton === null) {
       if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count)) {
         mouse.position = [x, y];
         return;
       }
       await page.requireVisible();
+    }
+    if (beforePress !== null) {
+      await mouse.move(x, y, humanize);
+      if (typeof beforePress === "function") {
+        await beforePress();
+        await mouse.down(which);
+        await mouse.up(which);
+        return;
+      }
+      const checkPoint = async (commit: boolean) => {
+        await beforePress.verify();
+        const hit = await page.call(`(el, x, y, commit) => {
+          if (!el.isConnected || ardiaBrowse.hitTest(el, x, y) !== null ||
+              (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
+          if (commit) {
+            if (typeof el.click !== "function" || el.matches(":disabled")) return false;
+            el.click();
+          }
+          return true;
+        }`, [element, roundCoordinate(x), roundCoordinate(y), commit], { frame: element.frame, read: !commit });
+        if (hit !== true) throw new BrowseError("The recorded button can no longer be clicked at that point", null, "ambiguous");
+      };
+      await checkPoint(false);
+      // Chromium only generates a click when the press started with a positive click count.
+      await mouse.dispatchButton("mousePressed", which, 0);
+      await mouse.dispatchButton("mouseReleased", which, 0);
+      await page.requireVisible();
+      await checkPoint(true);
+      return;
     }
     if (humanize || count === 1) {
       await mouse.click(x, y, which, count, humanize, false);

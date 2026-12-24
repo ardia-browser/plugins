@@ -37,7 +37,7 @@ function holdsValue(node: Node): boolean {
 
 export type FactsReader = (node: Node) => Promise<FieldFacts | null>;
 
-const OBSCURED = /^[•*·●∙⦁]+$/u;
+export const OBSCURED = /^[•*·●∙⦁]+$/u;
 
 export function luhnCard(value: string): boolean {
   const digits = value.replace(/[\s-]/gu, "");

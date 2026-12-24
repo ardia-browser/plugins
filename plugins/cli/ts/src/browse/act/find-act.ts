@@ -10,10 +10,10 @@ import { expectInput } from "./common.ts";
 import { fill, setChecked, typeText } from "./fields.ts";
 import { click, hover } from "./pointer.ts";
 
-export async function findAct(ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean): Promise<Result> {
+export async function findAct(ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: () => Promise<void>): Promise<Result> {
   const label = `@${ref}`;
   if (action === "click") {
-    const [, report] = await observe(ctx, page, () => click(page, element, humanize));
+    const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, "left", verify ? { verify } : null));
     return consentNote(ctx, attach(new Result({ clicked: label }), report));
   }
   if (action === "dblclick") {

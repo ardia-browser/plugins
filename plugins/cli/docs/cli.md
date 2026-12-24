@@ -1512,6 +1512,18 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   (`requests` when it also keeps a GET, `actions` when it doesn't, with `output: null`) and `writes` (whether a
   replay may change something: always `true` for now, since nothing proves a click is read-only). Without
   `--actions` a save is exactly the version 1 file above.
+  A plain CSS click on a uniquely named button in the main frame can keep an exact role and name when the
+  before snapshot leaves its name unmasked. A password field or an incomplete frame or shadow-root check
+  leaves the click with its CSS locator. Replay can find the button by exact role and name when its saved CSS
+  selector no longer matches. Replay stops if the CSS selector matches more than one element or points to a
+  different element, or if the exact name is missing or shared by several buttons. With no matching CSS,
+  one same-named button can stand in for the original. A unique name cannot establish that the button still
+  refers to the same item. Replay checks the target, presses and releases without generating a browser click,
+  then checks again before dispatching a DOM click on that button. Pages that require a trusted click may ignore
+  the DOM click. Replay stops if the button is covered or off-screen and reports the obstruction.
+  To choose a different target, pass an explicit locator to `flow heal`. Newly saved exact button steps
+  require a CLI that understands their recorded selector field. Record the click again with that CLI to
+  capture an exact button match. Resaving an earlier CSS-only recording keeps it CSS-only.
 - **Checks.** Loading a version 2 file also refuses an action of an unknown type or with other fields, a candidate
   the guardrails below refuse, a `{{param}}` that isn't one of its params, a page step whose `argv` names another
   command (so no `eval` can hide in one), an `open` off the flow's hosts, and an action flow with no element action.

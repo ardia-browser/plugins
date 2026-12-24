@@ -9,7 +9,7 @@ import { borrowedAhead, borrowedDepth, openTarget, pushedEntries, recordBorrowed
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { CONTAINERS_BY_TEXT, CSS_SHAPED, resolveWithin, SCOPED_MATCH, scopeOf } from "../src/browse/commands/find-act.ts";
-import { findRole, MATCHED_BY_TEXT } from "../src/browse/commands/find.ts";
+import { cmdFind, findActions, findRole, MATCHED_BY_TEXT } from "../src/browse/commands/find.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { Element, type Page } from "../src/browse/state/page.ts";
 import type { State } from "../src/browse/state/state.ts";
@@ -223,6 +223,32 @@ function rolePage(nodes: unknown[], visible: number[]): { page: Page; ctx: Ctx; 
 }
 
 describe("role + visible text grounding", () => {
+  test("exact replay refuses a CSS match that changes during the final AX read", async () => {
+    const nodes = [AX(5, "button", "Details"), AX(6, "button", "Other")];
+    const { page } = rolePage(nodes, [5]);
+    const state = { page: async () => page, addRef: () => "e5" } as unknown as State;
+    const ctx = new Ctx(state, { flow_fingerprint: true, flow_selector: "#details" }, "/", {}, null, "find");
+    let cssMatch = 5;
+    let axReads = 0;
+    page.loader = () => "L";
+    page.send = async () => {
+      if (++axReads === 2) cssMatch = 6;
+      return { nodes };
+    };
+    page.elementsFrom = async () => [new Element("F", `O${cssMatch}`, cssMatch, "x")];
+
+    const act = findActions.act;
+    findActions.act = async (...args) => {
+      await args[7]?.();
+      throw new Error("the CSS mismatch should have stopped dispatch");
+    };
+    try {
+      expect((await failure(() => cmdFind(ctx, ["role", "button", "click", "--name", "Details", "--exact"]))).code).toBe("ambiguous");
+    } finally {
+      findActions.act = act;
+    }
+  });
+
   test("a button found by its visible text when its accessible name differs", async () => {
     const { page, ctx, asked } = rolePage([AX(5, "button", "Edit labels"), AX(6, "button", "Archive")], [5]);
     const [element, role, name] = await findRole(ctx, page, "F", "button", "Labels ⚙", false);

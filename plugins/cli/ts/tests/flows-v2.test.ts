@@ -5,9 +5,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pyLoads } from "../src/browse/cdp/params.ts";
+import { Ctx } from "../src/browse/commands/ctx.ts";
+import { findRole } from "../src/browse/commands/find.ts";
+import { Node } from "../src/browse/snapshot/tree.ts";
+import { Element, type Page } from "../src/browse/state/page.ts";
+import type { State } from "../src/browse/state/state.ts";
+import { begin, buttonClickRecorder, end, logOf } from "../src/browse/flows/flowlog.ts";
 import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
 import { type Action, actionFromReplay, actionProblem, candidateArgv, candidatesFromSelector, fingerprintArgv } from "../src/browse/flows/actions.ts";
-import { addEpisodes, applyPatch, loadEpisodes, proposals, runValues } from "../src/browse/flows/episodes.ts";
+import { addEpisodes, applyPatch, loadEpisodes, parsePatch, proposals, runValues } from "../src/browse/flows/episodes.ts";
 import { driftReport, fixtureFiles, fixturePage, lostFields, shapeDrift, writeFixture } from "../src/browse/flows/fixture.ts";
 import { buildFlow, load, runLocal, save, validate } from "../src/browse/flows/flows.ts";
 import {
@@ -21,7 +27,7 @@ import {
   rankCandidates,
   selectorOf,
 } from "../src/browse/flows/locators.ts";
-import { type Driver, replay, replayStep } from "../src/browse/flows/replay.ts";
+import { type Driver, type Episode, replay, replayStep } from "../src/browse/flows/replay.ts";
 
 const temps: string[] = [];
 
@@ -283,6 +289,171 @@ function recordedSteps(body: string) {
 }
 
 describe("flow save v2", () => {
+  test("a CSS click on a uniquely named button saves its exact accessible identity", () => {
+    const steps = recordedSteps("");
+    steps[2]!.command = steps[2]!.replay = ["click", "#details"];
+    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal details", exact: true } });
+    const [flow] = buildFlow("details", steps as never, {}, null, null, "", [], true);
+    expect(flow["steps"][2]).toMatchObject({
+      command: ["click", "#details"],
+      action: { type: "click", candidates: [], fingerprint: { role: "button", name: "Reveal details" } },
+    });
+    validate(flow);
+  });
+
+  test("a captured button replays once after an ID change and refuses ambiguity or name drift", async () => {
+    const url = "https://shop.example.com/";
+    const button = (id: number, name: string) => ({ backendDOMNodeId: id, role: { value: "button" }, name: { value: name } });
+    let nodes = [button(1, "Reveal details")];
+    let clicked: number[] = [];
+    const state = { current: "t1", pages: new Map() } as unknown as State;
+    const page = {
+      url, state, mainFrame: "f", sessionFor: () => "s", loader: () => "l",
+      send: async (method: string) => method === "DOM.getDocument" ? { root: { nodeType: 9, children: [] } } : { nodes },
+      resolveBackend: async (id: number) => new Element("f", "node", id, ""),
+      call: () => {
+        throw new Error("An exact fingerprint must not look for matching visible text");
+      },
+    } as unknown as Page;
+    state.pages.set("t1", page);
+    const ctx = new Ctx(state, {}, "/", {}, null);
+    const record = async () => {
+      const step = await begin(ctx, "click", ["#details"]);
+      const masked = nodes.map(({ backendDOMNodeId, name }) => new Node("button", name.value, "", new Map(), backendDOMNodeId, [], null, null, null, "f"));
+      const recorder = buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"));
+      if (await recorder?.eligible()) recorder?.capture([["f", nodes]], masked);
+      await end(ctx, step, null);
+    };
+    await record();
+    const [flow] = buildFlow("details", logOf(state).steps, {}, null, null, "", [], true);
+    const { action, command } = validate(flow)["steps"][0] as { action: Action; command: string[] };
+    expect(action.fingerprint).toEqual({ role: "button", name: "Reveal details", exact: true });
+    const play = async () => {
+      clicked = [];
+      const driver: Driver = {
+        run: async (argv, exactFingerprint) => {
+          expect(argv).toEqual(["find", "role", "button", "click", "--name", "Reveal details", "--exact"]);
+          const strict = new Ctx(state, { flow_fingerprint: exactFingerprint }, "/", {}, null);
+          const [element] = await findRole(strict, page, "f", argv[2]!, argv[5]!, true);
+          clicked.push(element.backendId);
+        },
+        count: async () => { throw new Error("The old CSS selector must not be used for replay"); },
+        snapshot: async () => "",
+        url: () => url,
+      };
+      return replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action, command }], {});
+    };
+    nodes = [button(2, "Reveal details")];
+    expect(await play()).toMatchObject({ ok: true, episodes: [] });
+    expect(clicked).toEqual([2]);
+    nodes = [button(1, "Reveal details"), button(2, "Reveal details")];
+    expect((await play()).outcomes[0]).toMatchObject({ ok: false, attempts: [{ code: "ambiguous" }] });
+    expect(clicked).toEqual([]);
+    await record();
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+    nodes = [button(1, "Reveal\uFEFFdetails"), button(2, "Reveal details")];
+    await record();
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+    const obscuredField = { ...button(3, "Password"), role: { value: "textbox" }, value: { value: "••" } };
+    nodes = [button(1, "Reveal details"), obscuredField];
+    await record();
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+
+    const olderEpisode: Episode = {
+      kind: "healed", at: "", flow: "details", site: "shop.example.com", seq: 1, type: "click", intent: action.intent,
+      url, tier: "fingerprint", candidate: null, fingerprint: { role: "button", name: "Reveal details" }, tried: [],
+    };
+    expect(proposals(flow, [olderEpisode])).toEqual([]);
+    const explicit = applyPatch(flow, { steps: [{ seq: 1, selector: "#replacement" }] });
+    expect(explicit.rejected).toEqual([]);
+    expect(validate(explicit.flow)["steps"][0].action.fingerprint).toBeNull();
+
+    // An older reader may already have promoted the loose match before this CLI loads the flow.
+    action.candidates = [{ by: "role", value: "button", name: "Reveal details" }];
+    nodes = [button(1, "A different action")];
+    expect((await play()).outcomes[0]).toMatchObject({ ok: false, attempts: [{ code: "not_found" }] });
+    expect(clicked).toEqual([]);
+
+    const [oldRole] = action.candidates;
+    const patched = (change: Parameters<typeof applyPatch>[1]["steps"][number]) =>
+      validate(applyPatch(flow, { steps: [change] }, [olderEpisode]).flow)["steps"][0].action;
+    expect(patched({ seq: 1, intent: "show details" })).toMatchObject({ fingerprint: action.fingerprint, candidates: [oldRole] });
+    expect(patched({ seq: 1, candidates: [oldRole!] })).toMatchObject({ fingerprint: action.fingerprint });
+    const unchanged = applyPatch(flow, { steps: [{ seq: 1, fingerprint: action.fingerprint, intent: "another intent" }] });
+    expect(unchanged.rejected).toMatchObject([{ seq: 1, why: expect.stringContaining("same captured role and name") }]);
+    expect(unchanged.flow).toEqual(flow);
+    const spacedName = "  Reveal\u0085  details\t";
+    const spacedLocator = { by: "role" as const, value: "button", name: spacedName };
+    for (const identity of [{ candidates: [spacedLocator] }, { fingerprint: { role: "button", name: spacedName } }]) {
+      const result = applyPatch(flow, parsePatch({ steps: [{ seq: 1, ...identity }] }));
+      expect(result.rejected).toMatchObject([{ seq: 1, why: expect.stringContaining("same captured role and name") }]);
+      expect(result.flow).toEqual(flow);
+    }
+    expect(patched({ seq: 1, selector: "#replacement" })).toMatchObject({
+      fingerprint: null, candidates: [{ by: "css", value: "#replacement" }],
+    });
+    expect(patched({ seq: 1, candidates: [{ by: "testid", value: "replacement" }] })).toMatchObject({
+      fingerprint: null, candidates: [{ by: "testid", value: "replacement" }],
+    });
+    expect(patched({ seq: 1, fingerprint: { role: "button", name: " New\u0085 target " } })).toMatchObject({
+      fingerprint: { role: "button", name: "New target" }, candidates: [],
+    });
+    expect(patched({ seq: 1, candidates: [{ ...spacedLocator, name: " New\t target " }] })).toMatchObject({
+      fingerprint: null, candidates: [{ ...spacedLocator, name: "New target" }],
+    });
+    const literal = { role: "button", name: "More… " };
+    expect(patched({ seq: 1, fingerprint: literal }).fingerprint).toEqual(literal);
+    const locator = { by: "role" as const, value: "button", name: literal.name };
+    expect(patched({ seq: 1, candidates: [locator] }).candidates).toEqual([locator]);
+  });
+
+  test("unmarked browser and CSS button fingerprints keep their existing replay behavior", async () => {
+    const fingerprint = { role: "button", name: "Reveal details" };
+    const action: Action = { type: "click", intent: "reveal details", candidates: [], fingerprint };
+    const command = fingerprintArgv(action, fingerprint, {})!;
+    const driver: Driver = {
+      run: async (argv, exactFingerprint) => {
+        expect(argv).toEqual(command);
+        expect(exactFingerprint).toBe(false);
+      },
+      count: async () => 0,
+      snapshot: async () => "",
+      url: () => "https://shop.example.com/",
+    };
+    for (const recorded of [command, ["click", "#manual"]]) {
+      expect(await replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action, command: recorded }], {}))
+        .toMatchObject({ ok: true, episodes: [{ kind: "healed", tier: "fingerprint" }] });
+    }
+  });
+
+  test("lowercase DOM tag names still block capture for a password or an uninspected frame", async () => {
+    const state = { current: "t1", pages: new Map() } as unknown as State;
+    let child: Record<string, unknown> = {};
+    const page = {
+      url: "https://shop.example.com/", mainFrame: "f", loader: () => "l",
+      send: async () => ({ root: { nodeType: 9, children: [child] } }),
+    } as unknown as Page;
+    state.pages.set("t1", page);
+    const ctx = new Ctx(state, {}, "/", {}, null);
+    await begin(ctx, "click", ["#details"]);
+    const recorder = buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"));
+    child = { nodeName: "button" };
+    expect(await recorder?.eligible()).toBe(true);
+    for (const blocked of [{ nodeName: "input", attributes: ["type", "password"] }, { nodeName: "iframe" }]) {
+      child = blocked;
+      expect(await recorder?.eligible()).toBe(false);
+    }
+  });
+
+  test("a known secret in a CSS button name is not saved", () => {
+    const steps = recordedSteps("");
+    steps[2]!.command = steps[2]!.replay = ["click", "#details"];
+    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal fixture-secret", exact: true } });
+    const [flow] = buildFlow("details", steps as never, {}, null, null, "", ["fixture-secret"], true);
+    expect(flow["steps"][2]["action"]["fingerprint"]).toBeNull();
+    expect(JSON.stringify(flow)).not.toContain("fixture-secret");
+  });
+
   test("--actions on a range with no JSON answer saves an action flow that validates and loads", () => {
     expect(() => buildFlow("find", recordedSteps("") as never)).toThrow("Nothing to save");
     const [flow] = buildFlow("find", recordedSteps("") as never, {}, null, "find boots", "9.9.9", [], true);

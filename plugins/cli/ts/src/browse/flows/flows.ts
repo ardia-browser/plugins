@@ -21,7 +21,7 @@ import { baseDomain, type FlowRequest, type Log, logOf, materialize, type Step, 
 import { type Action, actionFromReplay, actionProblem, isElementAction } from "./actions.ts";
 import { applyPatch, applyProposals, loadEpisodes, parsePatch, proposals, writeEpisodes } from "./episodes.ts";
 import { fixtureDir, fixtureFiles, writeFixture } from "./fixture.ts";
-import { selectorOf } from "./locators.ts";
+import { hardcodedValue, intentOf, selectorOf } from "./locators.ts";
 import { codePoints, compareText } from "../../util/codepoints.ts";
 import { groupThousands, parseIntText } from "../../util/numbers.ts";
 import { TypedError } from "../../util/exceptions.ts";
@@ -448,7 +448,16 @@ export function buildFlow(
     requests.push(kept);
     hosts.add(flowurl.parse(url).origin);
   }
-  const actionMode = withActions && steps.some((step) => isElementAction(actionFromReplay(step.replay ?? step.command)));
+  const runValues = values.map(([, value]) => value);
+  const recordedAction = (step: Step, argv: string[]): Action | null => {
+    const fingerprint = step.buttonFingerprint;
+    if (fingerprint?.exact === true && argv.length === 2 && argv[0] === "click" && maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
+        hardcodedValue(fingerprint.name, runValues) === null) {
+      return { type: "click", intent: intentOf("click", fingerprint, []), candidates: [], fingerprint, recorded_selector: argv[1] as string };
+    }
+    return actionFromReplay(argv);
+  };
+  const actionMode = withActions && steps.some((step) => isElementAction(recordedAction(step, step.replay ?? step.command)));
   if (requests.length === 0 && !actionMode) {
     if (unkept.length > 0) {
       throw new BrowseError(READ_ONLY.replace("{methods}", unique(unkept).sort(compareText).join(", ")), { dropped }, "flow_not_get");
@@ -495,7 +504,7 @@ export function buildFlow(
     const saved: Json = { seq: step.seq, command, url: after, ok: step.ok ?? true, requests: keptByStep.get(step.seq) ?? [] };
     if (actionMode && (step.ok ?? true)) {
       const source = actionCommand ? scrub(actionCommand, secrets).map((part) => maskedPart(part, {}, secrets, values)) : command;
-      const action = actionFromReplay(source.some((part) => part.endsWith("…") || part === REDACTED) ? null : source);
+      const action = source.some((part) => part.endsWith("…") || part === REDACTED) ? null : recordedAction(step, source);
       if (action !== null && actionProblem(action, new Set(params.map((param) => param["name"]))) === null && openOk(action, [...hosts])) saved["action"] = action;
     }
     savedSteps.push(saved);

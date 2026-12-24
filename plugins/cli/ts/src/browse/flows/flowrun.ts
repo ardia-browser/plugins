@@ -21,7 +21,7 @@ import { Ctx as CommandCtx } from "../commands/ctx.ts";
 import { handlerOf, hooks } from "../commands/index.ts";
 import { addEpisodes } from "./episodes.ts";
 import { fixtureDir, fixtureFiles, lostFields, shapeDrift, writeFixture } from "./fixture.ts";
-import { type Driver, replay, type ReplayStep, scrubbed } from "./replay.ts";
+import { type Driver, replay, type ReplayStep, scrubbed, usesCapturedButton } from "./replay.ts";
 
 export const RUN_TIMEOUT = 60.0;
 export const BODY_LIMIT = 8 * 1024 * 1024;
@@ -253,13 +253,14 @@ export function needsConfirmation(flow: Json): boolean {
 }
 
 function liveDriver(ctx: Ctx): Driver {
-  const quiet = (name: string) => new CommandCtx(ctx.state, { ...ctx.options, settle_only: true }, ctx.cwd, ctx.env, ctx.stdin, name);
+  const quiet = (name: string, exactFingerprint = false, recordedSelector?: string) =>
+    new CommandCtx(ctx.state, { ...ctx.options, settle_only: true, flow_fingerprint: exactFingerprint, flow_selector: recordedSelector }, ctx.cwd, ctx.env, ctx.stdin, name);
   return {
-    run: async (argv) => {
+    run: async (argv, exactFingerprint, recordedSelector) => {
       const [name, ...rest] = argv as [string, ...string[]];
       const handler = handlerOf(name);
       if (handler === undefined) throw new Usage(`A flow step ran ${name}, which ardia browse doesn't have`);
-      const stepCtx = quiet(name);
+      const stepCtx = quiet(name, exactFingerprint, recordedSelector);
       if (hooks.before) await hooks.before(stepCtx, name, rest);
       await handler(stepCtx, rest);
     },
@@ -306,8 +307,12 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
     mark(root, flow, false);
     flag("flow_step_failed", true);
     const last = report.outcomes.at(-1);
+    const fingerprint = usesCapturedButton(steps[report.outcomes.length - 1]);
+    const why = last?.fatal ?? (fingerprint
+      ? last?.attempts[0]?.code === "covered" ? "its recorded button is covered" : "its recorded button could not be clicked"
+      : "its selectors, an Escape retry and its role and name all missed");
     throw new BrowseError(
-      `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${last?.fatal ?? "its selectors, an Escape retry and its role and name all missed"}. ` +
+      `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${why}. ` +
         `The page as it was is kept: \`ardia browse flow heal ${flow["name"]}\` shows it and how to fix the step\n${lines.join("\n")}`,
       { ...data, episode: report.episodes.at(-1) ?? null },
       "flow_step_failed",
