@@ -25,7 +25,8 @@ import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
 import { pageSite } from "../../notes.ts";
-import { background, knownCollector } from "./background.ts";
+import { background, knownCollector, playerMedia } from "./background.ts";
+import { keepStill, markPage, ReadAhead, readPage, stillView } from "./still.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
@@ -52,6 +53,8 @@ export const REACTION_LIMIT = 1.5;
 export const REACTION_CALL_TIMEOUT = 1.0;
 export const FIRST_QUIET = 0.05;
 export const QUIET = 0.12;
+export const AHEAD_AFTER = 0.003;
+export const AHEAD_AFTER_SCROLL = 0.025;
 export const POLL = 0.025;
 export const STOP_TIMEOUT = 2.0;
 export const STALE_REQUEST = 1.5;
@@ -230,11 +233,17 @@ export class NetworkWatch {
     } else {
       const entry = this.records.get(requestId);
       if (entry === undefined) return;
-      this.touch(entry);
-      if (method === "Network.responseReceived") {
-        const response = dict(params["response"]);
-        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
+      const response = method === "Network.responseReceived" ? dict(params["response"]) : null;
+      if (response !== null) {
         entry.mime = String(response["mimeType"] || "");
+        if (!entry.background && playerMedia(entry.type, entry.hop ?? entry.method, entry.mime)) {
+          entry.background = true;
+          this.ignored += 1;
+        }
+      }
+      this.touch(entry);
+      if (response !== null) {
+        if (response["status"] !== undefined && response["status"] !== null) entry.statuses.push(response["status"]);
         entry.answered = true;
         this.notify();
       } else if (method === "Network.loadingFinished") {
@@ -319,7 +328,7 @@ export class NetworkWatch {
     }
   }
 
-  async settle(pageBusy: (() => Promise<boolean>) | null = null, fast = false): Promise<boolean> {
+  async settle(pageBusy: (() => Promise<boolean>) | null = null, fast = false, ahead: ReadAhead | null = null): Promise<boolean> {
     const started = monotonic();
     const deadline = started + this.limit;
     const firstQuiet = fast ? 0.025 : FIRST_QUIET;
@@ -342,7 +351,11 @@ export class NetworkWatch {
       }
       if (now >= deadline) return false;
       const left = deadline - now;
-      const waitFor = busy ? Math.min(step, left) : since < quiet ? Math.min(Math.max(quiet - since, 0.002), left) : Math.min(step, left);
+      let waitFor = busy ? Math.min(step, left) : since < quiet ? Math.min(Math.max(quiet - since, 0.002), left) : Math.min(step, left);
+      if (ahead !== null && !busy) {
+        if (since >= ahead.after) ahead.begin();
+        else waitFor = Math.min(waitFor, Math.max(ahead.after - since, 0.002));
+      }
       await this.waitOrWake(waitFor);
     }
   }
@@ -864,7 +877,7 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
 
 async function viewBefore(state: State, page: Page, action: string): Promise<View | null> {
   try {
-    return await raceDialog(page, () => view(state, page), action, false);
+    return await raceDialog(page, async () => (await stillView(state, page)) ?? view(state, page), action, false);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
     return null;
@@ -964,6 +977,11 @@ async function finishGuarded(
   }
 }
 
+function seenNow(state: State, page: Page, view: View): Seen {
+  const frame = viewFrame(state, page);
+  return { page, view, frame, loader: page.loader(frame), navigations: page.navigations };
+}
+
 function lineOf(watch: NetworkWatch, from: number): WatchLike {
   return { records: watch.records, order: watch.order.slice(from) };
 }
@@ -980,9 +998,11 @@ async function finish(
 ): Promise<Report> {
   const state = ctx.state;
   let settledNow: boolean;
+  const scrolled = ctx.command === "scroll";
+  const ahead = new ReadAhead(state, page, scrolled ? AHEAD_AFTER_SCROLL : AHEAD_AFTER, scrolled);
   try {
     const settling = clock();
-    settledNow = await watch.settle(() => navigationBusy(page, navigations));
+    settledNow = await watch.settle(() => navigationBusy(page, navigations), false, ahead);
     if (afterSettle !== undefined && (await afterSettle())) {
       settledNow = await watch.settle(() => navigationBusy(page, navigations));
     }
@@ -995,9 +1015,18 @@ async function finish(
   let after: View;
   try {
     await state.reattach(page);
-    nodes = await collect(state, page);
+    if (scrolled && before !== null && (await stillView(state, page)) === before) {
+      const report = diff(before, before, watch.writes(), true);
+      if (!settledNow) report.unsettled = true;
+      if (batch !== undefined) batch.current = seenNow(state, page, before);
+      return report;
+    }
+    const read = (await ahead.take()) ?? (await readPage(state, page));
+    const { marks } = read;
+    nodes = read.nodes;
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
+    keepStill(state, page, nodes, after, marks);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     const report = diff(null, errorView(page), watch.writes());
@@ -1005,10 +1034,7 @@ async function finish(
     report.error = error.message;
     return report;
   }
-  if (batch !== undefined) {
-    const frame = viewFrame(state, page);
-    batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
-  }
+  if (batch !== undefined) batch.current = seenNow(state, page, after);
   const report = diff(before, after, watch.writes(), true);
   report.notes = report.document === "new" ? arrivalNotes(state, before, after) : null;
   markShown(state, report, after);
@@ -1137,6 +1163,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const frame = viewFrame(state, page);
     const url = page.url;
     const loader = page.loader(frame);
+    const marks = await markPage(page);
     nodes = await collect(state, page);
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
@@ -1171,6 +1198,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
     state.views.set(page.targetId, after);
     adoptRefs(state, page, nodes);
+    keepStill(state, page, nodes, after, marks);
     const batch = batches.get(state);
     if (batch !== undefined) batch.current = { page, view: after, frame, loader, navigations: page.navigations };
     noteShownRows(state, report, after);

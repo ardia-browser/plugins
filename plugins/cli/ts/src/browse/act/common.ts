@@ -10,6 +10,7 @@ import { roundHalfEven } from "../../util/numbers.ts";
 
 export const DELIVERY_TIMEOUT = 1.5;
 export const POLL = 0.05;
+const FIRST_POLL = 0.005;
 export const MAX_FOCUS_PROBES = 24;
 export const FRAME_OWNERS = new Set(["IFRAME", "FRAME", "EMBED", "OBJECT"]);
 export const KEY_EVENTS = ["keydown", "keyup", "input"];
@@ -187,7 +188,7 @@ export async function expectInput<T>(
   if (names.length === 0 || (before["activeFrame"] && names.some((name) => KEY_EVENTS.some((key) => name.includes(key))))) return result;
   const started = monotonic();
   const deadline = started + budget(page, DELIVERY_TIMEOUT);
-  for (;;) {
+  for (let wait = FIRST_POLL; ; wait = Math.min(wait * 2, POLL)) {
     let now: Counts;
     try {
       await page.refreshFrames();
@@ -231,7 +232,7 @@ export async function expectInput<T>(
       }
       throw new OutcomeUnknown(action.toLowerCase(), fill(PARTLY_DELIVERED, { missing: listed }));
     }
-    await sleep(POLL);
+    await sleep(wait);
   }
 }
 

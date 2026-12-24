@@ -16,11 +16,14 @@ export const BACKGROUND_HOSTS = [
   "branch.io", "app-measurement.com", "intercom.io", "intercomcdn.com", "onesignal.com",
   "ct.pinterest.com", "px.ads.linkedin.com", "snap.licdn.com", "mouseflow.com", "crazyegg.com", "matomo.cloud", "kissmetrics.com", "rum.hlx.page",
   "mediamelon.com", "conviva.com", "imrworldwide.com", "litix.io", "jwpltx.com", "metrics.brightcove.com", "parsely.com", "permutive.com", "permutive.app",
-  "adsafeprotected.com", "doubleverify.com", "teads.tv", "media.net", "npttech.com", "cxense.com", "tealiumiq.com", "tiqcdn.com", "ensighten.com",
+  "googlevideo.com", "adsafeprotected.com", "doubleverify.com", "teads.tv", "media.net", "npttech.com", "cxense.com", "tealiumiq.com", "tiqcdn.com", "ensighten.com",
 ];
 
 export const BACKGROUND_PATHS = ["/g/collect", "/j/collect", "/r/collect", "/cdn-cgi/rum"];
 const PATHS = new Set(BACKGROUND_PATHS);
+const PLAYER_TYPES = new Set(["XHR", "Fetch"]);
+const PLAYER_FILE = /\.(m3u8|mpd|m4s|m4v|m4a|mp4|cmfv|cmfa|webm)$/iu;
+const PLAYER_MIME = /^(?:(?:video|audio)\/|application\/(?:vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)(?:;|$))/iu;
 const ICON = /(^|\/)(favicon[^/]*|apple-touch-icon[^/]*)$/iu;
 
 const HOSTS = new Set(BACKGROUND_HOSTS);
@@ -64,6 +67,15 @@ export function knownCollector(url: string, method = "GET", pageUrl = ""): boole
   return backgroundHost(url, pageUrl) || backgroundPath(url, method.toUpperCase(), "Fetch");
 }
 
+function playerFile(type: string, url: string, method: string): boolean {
+  return PLAYER_TYPES.has(type) && method === "GET" && PLAYER_FILE.test(parts(url)?.[1] ?? "");
+}
+
+export function playerMedia(type: string, method: string, mime: string): boolean {
+  return PLAYER_TYPES.has(type) && method === "GET" && PLAYER_MIME.test(mime);
+}
+
 export function background(type: string, url: string, method = "GET", pageUrl = ""): boolean {
-  return BACKGROUND_TYPES.has(type) || backgroundHost(url, pageUrl) || backgroundPath(url, method.toUpperCase(), type);
+  const verb = method.toUpperCase();
+  return BACKGROUND_TYPES.has(type) || backgroundHost(url, pageUrl) || backgroundPath(url, verb, type) || playerFile(type, url, verb);
 }
