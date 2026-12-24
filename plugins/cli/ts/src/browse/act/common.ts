@@ -189,6 +189,7 @@ export async function expectInput<T>(
   if (names.length === 0 || (before["activeFrame"] && names.some((name) => KEY_EVENTS.some((key) => name.includes(key))))) return result;
   const started = monotonic();
   const deadline = started + budget(page, DELIVERY_TIMEOUT);
+  let undrawn: boolean | null = null;
   for (;;) {
     let now: Counts;
     try {
@@ -213,6 +214,10 @@ export async function expectInput<T>(
       return result;
     }
     if (monotonic() >= deadline) {
+      if (undrawn === null && !anyDelivered) {
+        undrawn = await notDrawing(page);
+        continue;
+      }
       const listed = missing.flatMap((name) => name.split("|")).join(" or ");
       if (names.every((name) => delivered(now, before, name) === 0)) {
         if (names.some((name) => KEY_EVENTS.some((key) => name.includes(key))) && (await focusInOtherFrame(page, frame))) return result;
@@ -224,7 +229,7 @@ export async function expectInput<T>(
           throw new BrowseError(fill(TARGET_REPLACED, { action, target: element.label }), null, "target_replaced");
         }
         flagLost(needs);
-        if (await notDrawing(page)) {
+        if (undrawn) {
           throw new BrowseError(fill(NOT_DELIVERED_UNDRAWN, { action, missing: names.join("/").replaceAll("|", "/") }), { missing, reason: NO_FRAMES }, "input_not_delivered");
         }
         throw new BrowseError(fill(NOT_DELIVERED, { action, missing: names.join("/").replaceAll("|", "/") }), { missing }, "input_not_delivered");

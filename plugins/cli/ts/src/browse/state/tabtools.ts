@@ -299,9 +299,9 @@ async function pinchZoomed(page: Page): Promise<boolean> {
   }
 }
 
-async function unacknowledged(page: Page, action: string): Promise<OutcomeUnknown> {
+async function unacknowledged(page: Page, action: string, loader: string | null): Promise<OutcomeUnknown> {
   const sent = `Ardia sent the ${action}, but the renderer didn't acknowledge it in time`;
-  return (await notDrawing(page)) ? new OutcomeUnknown(action, `${sent}: ${NOT_DRAWING}`, { reason: NO_FRAMES }) : new OutcomeUnknown(action, sent);
+  return (await notDrawing(page)) && page.loader(page.mainFrame) === loader ? new OutcomeUnknown(action, `${sent}: ${NOT_DRAWING}`, { reason: NO_FRAMES }) : new OutcomeUnknown(action, sent);
 }
 
 async function sendTabInput(page: Page, actionLabel: string, params: Record<string, unknown>, expectSent = false): Promise<boolean> {
@@ -310,6 +310,7 @@ async function sendTabInput(page: Page, actionLabel: string, params: Record<stri
   if (!caps.input) return false;
   const tab = await appTabOf(page.state, page);
   if (tab === null) return false;
+  const loader = page.loader(page.mainFrame);
   try {
     const reply = record(await appCall(page.state, TAB_INPUT_METHOD, { tab, ...params }, INPUT_TIMEOUT));
     const ok = expectSent ? reply["sent"] === true : reply["acked"] === true;
@@ -317,7 +318,7 @@ async function sendTabInput(page: Page, actionLabel: string, params: Record<stri
       flag("tab_input_used", true);
       return true;
     }
-    throw await unacknowledged(page, actionLabel);
+    throw await unacknowledged(page, actionLabel, loader);
   } catch (error) {
     if (unsupported(error)) {
       disableTabTool(page.state, "input");
@@ -364,6 +365,7 @@ export async function nativeMouseClickBatch(
   if (tab === null) return false;
   const delayMs = Math.trunc(options.delayMs);
   const label = options.mode === "stroke" ? "mouse stroke" : "mouse click-batch";
+  const loader = page.loader(page.mainFrame);
   const timeout = Math.max(INPUT_TIMEOUT, Math.ceil((points.length * delayMs) / 1000) + INPUT_TIMEOUT);
   try {
     const reply = record(
@@ -406,7 +408,7 @@ export async function nativeMouseClickBatch(
       const parts = [reason, completed !== null ? `${completed} of ${points.length} completed` : null].filter(Boolean);
       throw new OutcomeUnknown(label, `Ardia started the ${label} (${parts.join("; ")})`);
     }
-    throw await unacknowledged(page, label);
+    throw await unacknowledged(page, label, loader);
   } catch (error) {
     if (clickBatchActionUnsupported(error)) {
       clickBatchUnsupported.add(page.state);

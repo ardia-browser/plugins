@@ -1,6 +1,7 @@
 (limit) => new Promise((done) => {
   const drawn = () => performance.getEntriesByType("paint").length > 0;
   if (drawn()) return done(true);
+  if (document.visibilityState === "hidden") return done("hidden");
   const navigation = performance.getEntriesByType("navigation")[0];
   const left = limit - (performance.now() - (navigation ? navigation.responseStart : 0));
   if (left <= 0) return done(false);

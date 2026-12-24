@@ -153,7 +153,7 @@ export class Input implements PageInput {
   async gesture<T>(action: string, run: () => Promise<T>, options: GestureOptions = {}): Promise<T> {
     if (!this.holding) {
       if (!options.allowHidden) await this.page.requireVisible();
-      await firstFrame(this.page);
+      await firstFrame(this.page, !options.allowHidden);
     }
     let result: T;
     try {
