@@ -380,7 +380,103 @@ function primedTextInserted(page: Page, frame: string | null, text: string, read
   };
 }
 
-function throwMovedFocus(element: Element, typed: string): never {
+export const NOTHING_SHOWN = `(doc) => {
+  const SKIPPED = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/i;
+  const SHOWN = /^(INPUT|SELECT|TEXTAREA|BUTTON|A|IFRAME|IMG|VIDEO|CANVAS|SVG|EMBED|OBJECT|PROGRESS|METER)$/i;
+  const visible = (node) => {
+    try {
+      return !node.checkVisibility || node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    } catch (error) {
+      return true;
+    }
+  };
+  const boxed = (node) => {
+    const box = node.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  };
+  const style = (node) => {
+    try {
+      return doc.defaultView.getComputedStyle(node);
+    } catch (error) {
+      return null;
+    }
+  };
+  const boxHolder = (node) => {
+    let at = node;
+    while (at && at.nodeType === 1 && style(at)?.display === "contents") at = at.parentElement || (at.parentNode && at.parentNode.host);
+    return at && at.nodeType === 1 ? at : null;
+  };
+  const pending = doc.body ? [doc.body] : [];
+  for (let seen = 0; pending.length > 0; seen++) {
+    if (seen > 50000) return false;
+    const node = pending.pop();
+    if (node.nodeType === 3) {
+      const parent = node.parentElement || (node.parentNode && node.parentNode.host);
+      const owner = boxHolder(parent);
+      if (!node.data.trim() || !owner || !visible(owner) || (parent && style(parent)?.visibility === "hidden")) continue;
+      const range = doc.createRange();
+      range.selectNodeContents(node);
+      if (range.getClientRects().length > 0) return false;
+      continue;
+    }
+    if (node.nodeType === 1) {
+      if (SKIPPED.test(node.tagName)) continue;
+      if (SHOWN.test(node.tagName) && visible(node) && boxed(node)) return false;
+      if (node.shadowRoot) pending.push(node.shadowRoot);
+    } else if (node.nodeType !== 11) {
+      continue;
+    }
+    for (const child of node.childNodes) pending.push(child);
+  }
+  return true;
+}`;
+
+export const FIELD_GONE = `(el) => (el.isConnected ? null : { emptied: (${NOTHING_SHOWN})(el.ownerDocument) })`;
+
+export const TOP_EMPTY = `() => (${NOTHING_SHOWN})(document)`;
+
+async function fieldGone(page: Page, element: Element): Promise<{ emptied: boolean } | null> {
+  let gone: unknown;
+  let topEmpty: unknown = true;
+  try {
+    gone = await page.call(FIELD_GONE, [element], { frame: element.frame, read: true });
+    const inChildFrame = element.frame !== null && element.frame !== page.mainFrame;
+    if (inChildFrame && gone !== null && typeof gone === "object" && asRecord(gone)["emptied"] === true) {
+      topEmpty = await page.call(TOP_EMPTY, [], { frame: page.mainFrame, read: true }).catch((error: unknown) => {
+        if (error instanceof BrowseError && !(error instanceof ConnectionLost)) return false;
+        throw error;
+      });
+    }
+  } catch (error) {
+    if (error instanceof BrowseError && !(error instanceof ConnectionLost)) return null;
+    throw error;
+  }
+  return gone !== null && typeof gone === "object" ? { emptied: asRecord(gone)["emptied"] === true && topEmpty === true } : null;
+}
+
+async function throwMovedFocus(page: Page, element: Element, typed: string): Promise<never> {
+  const gone = await fieldGone(page, element);
+  const sent = Array.from(typed).length;
+  const when = typed ? "before the last keystroke" : "before any text was sent";
+  const outcome = typed ? "the last keystroke wasn't sent, and the text before it went to a field that is gone" : "nothing was typed";
+  if (gone?.emptied) {
+    flag("fill_page_emptied", true);
+    throw new BrowseError(
+      `${element.label} left the page ${when}, and the page's content went with it (nothing is shown on it now, which usually means ` +
+        `the page's own script failed: \`ardia browse errors\` shows what it threw), so ${outcome}. Reload the page, then try again`,
+      { sent },
+      "page_emptied",
+    );
+  }
+  if (gone !== null) {
+    flag("fill_field_removed", true);
+    throw new BrowseError(
+      `${element.label} was removed from the page ${when} (the page redrew it or took it away), so ${outcome}. ` +
+        "Find it again (snapshot -i) and try again",
+      { sent },
+      "target_replaced",
+    );
+  }
   flag("fill_focus_moved", true);
   if (!typed) {
     throw new BrowseError(
@@ -463,7 +559,7 @@ async function fillPlainFast(
   if (secret) markSecret(page.state, page, given.frame, loader, given.backendId);
   try {
   const needsFocus = Boolean(probe["hasValue"]) || Boolean(text);
-  if (needsFocus && probe["holdsFocus"] !== true) throwMovedFocus(given, "");
+  if (needsFocus && probe["holdsFocus"] !== true) await throwMovedFocus(page, given, "");
   let primed = asRecord(probe["counts"]) as Counts;
   let textReady = probe["textReady"] === true;
   const input = inputOf(page);
@@ -498,7 +594,7 @@ async function fillPlainFast(
     const held = asRecord(afterClear["held"]);
     if (held["text"]) throw new BrowseError(`Couldn't clear ${given.label}; it still holds text`);
     if (held["chrome"]) flag("fill_cleared_beside_chrome", true);
-    if (text && afterClear["holdsFocus"] !== true) throwMovedFocus(given, "");
+    if (text && afterClear["holdsFocus"] !== true) await throwMovedFocus(page, given, "");
     primed = asRecord(afterClear["counts"]) as Counts;
     textReady = afterClear["textReady"] === true;
   }
@@ -547,7 +643,7 @@ async function fillPlainFast(
       if (error instanceof OutcomeUnknown || error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
       throw new BrowseError(`Couldn't watch this frame for input, so the last keystroke wasn't sent (${error.message})`, null, "input_unconfirmable");
     }
-    if (beforeFinal["holdsFocus"] !== true) throwMovedFocus(given, head);
+    if (beforeFinal["holdsFocus"] !== true) await throwMovedFocus(page, given, head);
     primed = asRecord(beforeFinal["counts"]) as Counts;
     textReady = beforeFinal["textReady"] === true;
   }
@@ -734,7 +830,7 @@ export async function refuseMovedFocus(page: Page, element: Element, typed: stri
     held = false;
   }
   if (held === true) return;
-  throwMovedFocus(element, typed);
+  await throwMovedFocus(page, element, typed);
 }
 
 export async function insertThenFinalKey(page: Page, element: Element, text: string): Promise<void> {
