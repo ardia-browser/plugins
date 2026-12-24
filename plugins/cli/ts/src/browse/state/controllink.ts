@@ -1,7 +1,6 @@
 import net from "node:net";
 import { peerUid } from "../../libc.ts";
 import { uid } from "../../paths.ts";
-import { explained } from "../../protocol.ts";
 import { type Caller, PROTOCOL, wire } from "../daemon/announce.ts";
 import { type AppTabState, connectFailure, ControlRefused, controlSocket, helloRefused, MethodUnknown, NotConnected, socketProblem } from "./apptabs.ts";
 import { record } from "./records.ts";
@@ -128,7 +127,7 @@ export class ControlLink {
         continue;
       }
       const code = String(failed["code"] || "failed");
-      const message = explained(String(failed["message"] || "failed"));
+      const message = String(failed["message"] || "failed");
       waiter.reject(reply["id"] === HELLO_ID ? helloRefused(message) : code === "unknown_method" ? new MethodUnknown(message) : new ControlRefused(code === "not_connected" ? "failed" : code, message));
     }
   }

@@ -224,6 +224,9 @@ test("Ardia's answer to the prompt, sent as an id-null error before it closes, i
       (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === CONTROL_OFF_HELP,
     );
     await assert.rejects(connectStream(socketOf(off), caller, undefined, quick), (error: unknown) => error instanceof Unreachable && error.message === CONTROL_OFF_HELP);
+    const refusedOff = (error: unknown) => error instanceof ControlRefused && error.code === "refused" && error.message === CONTROL_OFF_HELP;
+    await assert.rejects(controlCall(socketOf(off), null, "windows", null, 5), refusedOff);
+    await assert.rejects(ControlLink.open(socketOf(off), null), refusedOff);
     await assert.rejects(
       withSession(malformed.dir, async () => "answered", quick),
       (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `${NOT_REACHABLE} (Ardia closed the connection)`,

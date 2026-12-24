@@ -198,7 +198,7 @@ class ControlConn {
         this.bumpRef();
         if (reply["error"] !== undefined) {
           const code = String(failed["code"] || "failed");
-          const message = explained(String(failed["message"] || "failed"));
+          const message = String(failed["message"] || "failed");
           call.reject(code === "unknown_method" ? new MethodUnknown(message) : new ControlRefused(code === "not_connected" ? "failed" : code, message));
         } else {
           call.resolve(reply["result"] ?? null);
@@ -505,7 +505,7 @@ export class ControlRefused extends Error {
     readonly code: string,
     message: string,
   ) {
-    super(message);
+    super(explained(message));
   }
 }
 
@@ -861,7 +861,7 @@ function openedAppTab(reply: unknown): string | null {
 
 function profileRefusal(error: ControlRefused): BrowseError {
   if (error.code === "unreachable" || error.code === "not_connected") {
-    return new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
+    return new BrowseError(error.message === CONTROL_OFF_HELP ? error.message : "--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
   }
   if (error.code === "unknown_method") {
     return new BrowseError("This Ardia doesn't support opening tabs by profile yet; update Ardia", null, "ardia_too_old");
