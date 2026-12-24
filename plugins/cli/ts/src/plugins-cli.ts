@@ -5,12 +5,12 @@ import { type Args, type Io } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import { ConfigError } from "./config-files.ts";
 import { call as callControl, ControlFailure, errorCode, type Failure, Unsendable } from "./control.ts";
-import { resolveRemoteHost } from "./remote.ts";
+import { type RemoteHost, resolveRemoteHost } from "./remote.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { listAt, openAt, renamePaths } from "./libc.ts";
 import { expandUser, join, purePath } from "./paths.ts";
 import { shown } from "./printable.ts";
-import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle } from "./plugin-rules.ts";
+import { isPluginId, MANIFEST, manifestId, manifestProblems, manifestTitle, versionProblem } from "./plugin-rules.ts";
 import { strOf } from "./util/repr.ts";
 import { isDict, isList, isStr, truthy } from "./util/values.ts";
 import { CliError } from "./util/exceptions.ts";
@@ -24,22 +24,32 @@ const ERRNO = constants.errno as Record<string, number>;
 const ENOSYS = ERRNO["ENOSYS"] as number;
 const ENOTSUP_CODES = new Set(["ENOTSUP", "EINVAL", "ENOSYS"].map((name) => ERRNO[name] ?? -1));
 
-type Reply = { ok: true; result: Value } | { ok: false; failure: Failure };
+type Reply = { ok: true; result: Value } | { ok: false; failure: Failure; remote: boolean };
 
 function pluginsFolder(args: Args): string {
   return join(files.places(args["data_dir"] as string | undefined).folder, "plugins");
 }
 
-async function ask(args: Args, method: string, params: Value | undefined, timeout = 30): Promise<Reply> {
+async function ask(args: Args, method: string, params: Value | undefined, timeout = 30, chosen?: RemoteHost | null): Promise<Reply> {
+  let host: RemoteHost | null;
   try {
-    return { ok: true, result: await callControl(args["data_dir"] as string | undefined, method, params, timeout) };
+    host = chosen === undefined ? resolveRemoteHost() : chosen;
+  } catch (error) {
+    return { ok: false, failure: { kind: "unreachable", message: error instanceof Error ? error.message : String(error), sent: false }, remote: true };
+  }
+  try {
+    return { ok: true, result: await callControl(args["data_dir"] as string | undefined, method, params, timeout, false, host) };
   } catch (error) {
     if (error instanceof Unsendable) throw error;
     if (!(error instanceof ControlFailure)) throw error;
     const failure = error.failure;
     if (failure.kind === "interrupted") throw new CliError("interrupted", 130, "interrupted");
-    return { ok: false, failure };
+    return { ok: false, failure, remote: host !== null };
   }
+}
+
+function lacksMethod(failure: Failure): boolean {
+  return failure.kind === "method" && failure.code === "unknown_method";
 }
 
 function text(value: Value): string {
@@ -75,7 +85,23 @@ function entries(folder: string): string[] {
   }
 }
 
-function filesListing(args: Args): JsonObject[] {
+function whyNotLoaded(args: Args, name: string): string | undefined {
+  try {
+    return versionProblem(readManifest(join(pluginsFolder(args), name)));
+  } catch (error) {
+    return errorText(error);
+  }
+}
+
+function isInstalled(args: Args, name: string): boolean {
+  return isPluginId(name) && present(join(pluginsFolder(args), name));
+}
+
+function noPluginHere(args: Args, name: string): string {
+  return `there's no plugin ${name} in ${pluginsFolder(args)}; the ones Ardia installed are in its Settings › Plugins`;
+}
+
+function filesListing(args: Args, notLoaded: Set<Value>): JsonObject[] {
   const folder = pluginsFolder(args);
   const out: JsonObject[] = [];
   for (const name of isDir(folder) ? entries(folder) : []) {
@@ -84,6 +110,7 @@ function filesListing(args: Args): JsonObject[] {
     try {
       const manifest = readManifest(entry);
       const problems = manifestProblems(args, manifest, { allowOfficial: false });
+      if (versionProblem(manifest) !== undefined) notLoaded.add(name);
       const id = manifestId(manifest);
       const field = manifest.get("manifest") === 3n ? "id" : "name";
       if (id !== name) problems.push(`${field} is ${text(id ?? null)}, but its folder is ${name}`);
@@ -98,6 +125,7 @@ function filesListing(args: Args): JsonObject[] {
         ]),
       );
     } catch (error) {
+      notLoaded.add(name);
       out.push(
         new Map<string, Value>([
           ["name", name],
@@ -112,14 +140,21 @@ function filesListing(args: Args): JsonObject[] {
   return out;
 }
 
-function stateOf(plugin: JsonObject): string {
+const UNREACHABLE_STATE = "installed (Ardia isn't reachable, so on or off is unknown)";
+
+function unknownState(failure: Failure): string {
+  if (failure.kind === "unreachable") return UNREACHABLE_STATE;
+  return lacksMethod(failure) ? "installed (Ardia's Settings › Plugins shows if it's on)" : "installed (Ardia didn't say if it's on or off)";
+}
+
+function stateOf(plugin: JsonObject, unknown: string): string {
   if (truthy(plugin.get("active"))) return "on";
   if (truthy(plugin.get("needsReview"))) return "changed, review it in Ardia";
   const enabled = plugin.get("enabled");
-  return enabled !== undefined && enabled !== null ? "off" : "installed (Ardia isn't reachable, so on or off is unknown)";
+  return enabled !== undefined && enabled !== null ? "off" : unknown;
 }
 
-function pluginLine(plugin: Value): [string, Value[]] {
+function pluginLine(plugin: Value, unknown: string, notLoaded: ReadonlySet<Value>): [string, Value[]] {
   if (!isDict(plugin) || !plugin.has("name")) throw new CliError("Ardia returned a plugin entry without a name", 1, "invalid_value");
   const process = plugin.get("process");
   const contributes = plugin.get("contributes");
@@ -137,29 +172,33 @@ function pluginLine(plugin: Value): [string, Value[]] {
     if (!isList(problems)) throw new CliError("Ardia returned a plugin entry whose problems aren't a list", 1, "invalid_value");
     listed = problems;
   }
-  return [`${text(plugin.get("name") as Value)}${versionText}  ${stateOf(plugin)}${running}${adds}`, listed];
+  return [`${text(plugin.get("name") as Value)}${versionText}  ${stateOf(plugin, notLoaded.has(plugin.get("name") as Value) ? "not loaded by Ardia" : unknown)}${running}${adds}`, listed];
+}
+
+function refuseUnknownMethod(verb: string, message: string, io: Io): number {
+  io.noteError("unknown_method");
+  io.complain(`ardia plugins ${verb}: ${message}`);
+  return 1;
 }
 
 async function cmdList(args: Args, io: Io): Promise<number> {
   const reply = await ask(args, "plugins", undefined);
+  const notLoaded = new Set<Value>();
+  let unknown = UNREACHABLE_STATE;
   let plugins: Value;
   if (reply.ok) {
     plugins = reply.result;
   } else {
-    let isRemote = false;
-    try {
-      isRemote = resolveRemoteHost() !== null;
-    } catch {
-      isRemote = true;
-    }
-    if (isRemote) {
+    if (reply.remote) {
+      if (lacksMethod(reply.failure)) return refuseUnknownMethod("list", "see that Ardia's Settings › Plugins; it doesn't list its plugins to the ardia command", io);
       if (reply.failure.kind === "method") {
         io.complain(`ardia plugins list: ${reply.failure.message}`);
         return 1;
       }
       return unreachableExit(reply.failure, io);
     }
-    plugins = filesListing(args);
+    unknown = unknownState(reply.failure);
+    plugins = filesListing(args, notLoaded);
   }
   if (args["json"]) {
     io.say(dumps(plugins, "indented"));
@@ -167,7 +206,7 @@ async function cmdList(args: Args, io: Io): Promise<number> {
   }
   const rows = truthy(plugins) ? plugins : [];
   if (!isList(rows)) throw new CliError("Ardia returned a plugins reply that isn't a list", 1, "invalid_value");
-  const lines = rows.map(pluginLine);
+  const lines = rows.map((row) => pluginLine(row, unknown, notLoaded));
   const problemLines = lines.map(([, problems]) => problems.map((problem) => text(problem)));
   if (!truthy(plugins)) io.say(`No plugins in ${pluginsFolder(args)}`);
   lines.forEach(([line], index) => {
@@ -406,6 +445,7 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
   const staging = makeStaging(folder, name);
   effects.done = true;
   let replacing = false;
+  let turnedOff = false;
   try {
     const staged = join(staging, name);
     try {
@@ -421,7 +461,10 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     const copied = readManifest(staged);
     const again = [...manifestProblems(args, copied, { allowOfficial: false }), ...(manifestId(copied) === name ? [] : [`its name changed to ${text(manifestId(copied) ?? null)} while it was copied`])];
     if (again.length > 0) throw new ConfigError(again.join("; "));
-    if (force && present(target)) await ask(args, "plugins.disable", new Map<string, Value>([["name", name]]));
+    if (force && present(target)) {
+      const reply = await ask(args, "plugins.disable", new Map<string, Value>([["name", name]]), undefined, null);
+      turnedOff = reply.ok;
+    }
     replacing = publish(staged, target, join(staging, "previous"), force);
   } catch (error) {
     if (error instanceof KeptAside) {
@@ -443,7 +486,8 @@ async function cmdInstall(args: Args, io: Io): Promise<number> {
     throw error;
   }
   removeQuietly(staging);
-  io.say(`${replacing ? "Replaced" : "Installed"} ${name} in ${target}. It's off: turn it on in Ardia's Settings › Plugins, or with ardia plugins enable ${name}.`);
+  const state = turnedOff ? "It's off: turn it on in Ardia's Settings › Plugins" : replacing ? "Ardia's Settings › Plugins shows if it's on" : "Turn it on in Ardia's Settings › Plugins";
+  io.say(`${replacing ? "Replaced" : "Installed"} ${name} in ${target}. ${state}.`);
   return 0;
 }
 
@@ -511,8 +555,10 @@ async function cmdRemove(args: Args, io: Io): Promise<number> {
     io.say(`Removed ${name}.`);
     return 0;
   }
-  const failure = reply.failure;
-  if (failure.kind === "method") {
+  const { failure, remote } = reply;
+  const running = lacksMethod(failure);
+  if (running && remote) return refuseUnknownMethod("remove", `that Ardia doesn't take it from the ardia command; remove ${name} on its own machine`, io);
+  if (failure.kind === "method" && !running) {
     io.complain(`ardia plugins remove: ${failure.message}`);
     return 1;
   }
@@ -520,18 +566,10 @@ async function cmdRemove(args: Args, io: Io): Promise<number> {
     io.complain(`ardia plugins remove: Ardia got the request but didn't answer, so ${name} is left as it is. Run this again.`);
     return unreachableExit(failure, io);
   }
-  let hasRemoteHost = false;
-  try {
-    hasRemoteHost = resolveRemoteHost() !== null;
-  } catch {
-    hasRemoteHost = true;
-  }
-  if (hasRemoteHost) {
-    return unreachableExit(failure, io);
-  }
+  if (remote) return unreachableExit(failure, io);
   const target = join(pluginsFolder(args), name);
   if (!isPluginId(name) || !present(target)) {
-    io.complain(`ardia plugins remove: there's no plugin ${name}`);
+    io.complain(`ardia plugins remove: ${running ? noPluginHere(args, name) : `there's no plugin ${name}`}`);
     return 1;
   }
   if (isSymlink(target)) fs.unlinkSync(target);
@@ -552,6 +590,13 @@ async function cmdToggle(verb: string, args: Args, io: Io): Promise<number> {
   const name = args["name"] as string;
   const reply = await ask(args, verb === "enable" ? "plugins.enable" : "plugins.disable", new Map<string, Value>([["name", name]]));
   if (!reply.ok) {
+    if (lacksMethod(reply.failure)) {
+      const remote = reply.remote;
+      if (!remote && !isInstalled(args, name)) return refuseUnknownMethod(verb, noPluginHere(args, name), io);
+      const reason = remote ? undefined : whyNotLoaded(args, name);
+      if (reason !== undefined) return refuseUnknownMethod(verb, `Ardia doesn't load ${name}: ${reason}`, io);
+      return refuseUnknownMethod(verb, `turn ${name} ${verb === "enable" ? "on" : "off"} in ${remote ? "that Ardia's" : "Ardia's"} Settings › Plugins; it doesn't take that from the ardia command`, io);
+    }
     if (reply.failure.kind === "method") {
       io.complain(`ardia plugins ${verb}: ${reply.failure.message}`);
       return 1;
@@ -589,6 +634,7 @@ async function cmdCall(args: Args, io: Io): Promise<number> {
     return 1;
   }
   if (!reply.ok) {
+    if (lacksMethod(reply.failure)) return refuseUnknownMethod("call", "this Ardia doesn't run plugin tools for the ardia command", io);
     if (reply.failure.kind === "method") {
       io.complain(`ardia plugins call: ${reply.failure.message}`);
       return 1;

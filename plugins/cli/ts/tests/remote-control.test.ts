@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import "./libc-loaded.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -121,6 +121,8 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
     expect(clientAuthToken(secret, hostId).length).toBeGreaterThan(20);
 
     const seenCiphertexts: string[] = [];
+    const seenMethods: string[] = [];
+    let switchToLocal = false;
     const sessions = new Map<string, { crypto: RemoteCryptoSession; greeted: boolean }>();
 
     const server = Bun.serve({
@@ -157,6 +159,8 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
             if (!state) return;
             const plain = state.crypto.open("c2h", Number(msg["seq"]), ct).toString("utf8");
             const req = JSON.parse(plain) as { id: number; method: string };
+            seenMethods.push(req.method);
+            if (req.method === "plugins.remove" && switchToLocal) serveHostCommand(["use", "local"], storeFile);
             const replyObj =
               req.method === "hello"
                 ? { id: req.id, result: { app: "Ardia", version: "0.3.0", protocol: 4, minClientProtocol: 4 } }
@@ -164,7 +168,9 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
                   ? { id: req.id, error: { code: "refused", message: "plugin refused" } }
                   : req.method === "drop.after.send"
                     ? null
-                    : { id: req.id, result: [{ id: "tab-remote-1", title: "Remote Page" }] };
+                    : req.method.startsWith("plugins")
+                      ? { id: req.id, error: { code: "unknown_method", message: `There's no method ${req.method}.` } }
+                      : { id: req.id, result: [{ id: "tab-remote-1", title: "Remote Page" }] };
             if (replyObj === null) {
               ws.close();
               return;
@@ -225,6 +231,65 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
       if (dropErr?.failure.kind === "unreachable") {
         expect(dropErr.failure.sent).toBe(true);
       }
+
+      const data = path.join(dir, "local-data");
+      const local = path.join(data, "config", "plugins", "tool");
+      mkdirSync(local, { recursive: true });
+      writeFileSync(path.join(local, "plugin.json"), JSON.stringify({ manifest: 2, name: "tool" }));
+      const refused: [string, string, string?][] = [
+        ["list", "see that Ardia's Settings › Plugins; it doesn't list its plugins to the ardia command"],
+        ["enable", "turn tool on in that Ardia's Settings › Plugins; it doesn't take that from the ardia command"],
+        ["disable", "turn elsewhere off in that Ardia's Settings › Plugins; it doesn't take that from the ardia command", "elsewhere"],
+        ["remove", "that Ardia doesn't take it from the ardia command; remove tool on its own machine"],
+      ];
+      for (const [verb, message, name = "tool"] of refused) {
+        const said: string[] = [];
+        const io = new Io(false, ["plugins", verb]);
+        io.say = (line: string) => void said.push(line);
+        io.complain = (line: string) => void said.push(line);
+        expect(await runPlugins(verb, { data_dir: data, name }, io)).toBe(1);
+        expect(said).toEqual([`ardia plugins ${verb}: ${message}`]);
+      }
+      clearHostOverride();
+      switchToLocal = true;
+      const switched: string[] = [];
+      const switchedIo = new Io(false, ["plugins", "remove"]);
+      switchedIo.say = (line: string) => void switched.push(line);
+      switchedIo.complain = (line: string) => void switched.push(line);
+      expect(await runPlugins("remove", { data_dir: data, name: "tool" }, switchedIo)).toBe(1);
+      expect(switched).toEqual(["ardia plugins remove: that Ardia doesn't take it from the ardia command; remove tool on its own machine"]);
+      expect(resolveRemoteHost(storeFile)).toBeNull();
+      expect(existsSync(local)).toBe(true);
+
+      switchToLocal = false;
+      serveHostCommand(["use", "Live Mac"], storeFile);
+      const asked = seenMethods.length;
+      const noHosts = path.join(dir, "no-hosts.json");
+      const corrupt = path.join(dir, "corrupt.json");
+      writeFileSync(corrupt, "{not-json");
+      const whileStoreChanges = async (first: string, verb: string, args: Record<string, unknown>): Promise<number> => {
+        const realEnv = process.env;
+        let reads = 0;
+        process.env = new Proxy(realEnv, {
+          get: (env, key) => (key !== "ARDIA_REMOTE_HOSTS_PATH" ? env[key as string] : reads++ === 0 ? first : storeFile),
+        });
+        try {
+          return await runPlugins(verb, { data_dir: data, ...args }, switchedIo);
+        } finally {
+          process.env = realEnv;
+        }
+      };
+      expect(await whileStoreChanges(corrupt, "remove", { name: "tool" })).toBe(2);
+      expect(switched.at(-1)).toContain("malformed JSON");
+      expect(existsSync(local)).toBe(true);
+      const source = path.join(dir, "source");
+      mkdirSync(source);
+      writeFileSync(path.join(source, "plugin.json"), JSON.stringify({ manifest: 3, id: "tool", name: "Tool", main: "main.js" }));
+      expect(await whileStoreChanges(noHosts, "install", { source, force: true })).toBe(0);
+      expect(switched.at(-1)).toContain("shows if it's on");
+      expect(await whileStoreChanges(noHosts, "remove", { name: "tool" })).toBe(0);
+      expect(existsSync(local)).toBe(false);
+      expect(seenMethods.slice(asked)).toEqual([]);
 
       expect(seenCiphertexts.length).toBeGreaterThanOrEqual(8);
       expect(seenCiphertexts.join("|")).not.toContain("tabs.list");
