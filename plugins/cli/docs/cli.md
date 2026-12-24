@@ -2880,15 +2880,94 @@ helper's files are checked again right before `install.sh` runs.
   their sockets): `desktop`, with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (the driver's Wayland backend is opt-in);
 - GNOME 45 to 49 on Wayland (`gnome-shell --version`): `desktop`, plus cua's verified `wayland-helper/install.sh`,
   which installs and enables the `winrects@cua` GNOME Shell extension; setup then says to log out and in once;
-- GNOME 50 and later (cua's helper stops at 49 and upstream refuses newer shells after crashes, so ardia never installs
-  it there), KDE Plasma, any other Wayland desktop, or no graphical session: `agent-display`.
+- KDE Plasma on Wayland uses `desktop` with the native Wayland backend. Setup reports the KWin capture and helper
+  status without changing either. An existing agent display stays selected until you run setup again.
+- Other Wayland desktops, including GNOME outside versions 45–49, and machines without a graphical session use
+  `agent-display`. The GNOME helper refuses newer shells after session-ending crashes.
+
+#### KDE Plasma on Wayland
+
+Run `ardia computer setup` in Desktop Mode on SteamOS or in another Plasma session. Older versions that suggest
+installing sway can use `ardia computer setup --route desktop`. Use `--route agent-display` for a separate sway session.
+
+When setup selects Plasma, both automatic setup and `setup --route desktop` check that the Wayland socket accepts
+connections before switching displays. Automatic setup also checks that the socket peer belongs to the current
+user and that its executable is named `kwin_wayland` or `kwin_wayland_wrapper`. This guards against stale
+session metadata. If the check fails, setup leaves the saved route and driver service alone. For custom builds
+or restricted access to `/proc`, verify the display yourself before using `--route desktop` to skip the peer check.
+
+Automatic Plasma setup saves the Wayland socket path. Managed calls and new direct MCP clients check that
+the path still matches and verify the KWin peer again. If the display changes, run `ardia computer setup`
+again on the intended desktop. Existing clients keep their original environment. Explicit desktop overrides
+and routes saved before this check was introduced do not have a saved Plasma socket path.
+
+An explicit wlroots compositor name such as `sway:KDE` selects wlroots and skips the Plasma check.
+A leftover `SWAYSOCK` alone does not override a Plasma session. If a COSMIC or Cinnamon label conflicts with
+`SWAYSOCK`, setup selects wlroots when the Wayland socket peer is the current user's `sway` process. If the executable
+cannot be read, the two distinct sockets must belong to the same user and process. For this fallback, ardia
+saves the verified Wayland path and supplies `XDG_CURRENT_DESKTOP=sway` to the driver and MCP.
+
+Run `ardia computer call list_windows '{}'` to find the target. For apps that expose accessible controls, pass the
+returned `pid` and `window_id` to `get_window_state` with `include_screenshot:false`. To click or type, use an
+`element_token` from that read and the same named `session` on both calls. These AT-SPI actions work without capture.
+
+Window and desktop capture are opt-in. Run `ardia computer kwin-capture status` to inspect the setting. If it reports `off` and you want
+capture, run `ardia computer kwin-capture on`, then list windows again because their IDs can change. This also enables
+the [optional KWin helper](https://github.com/trycua/cua/tree/cua-driver-rs-v0.73.1/libs/cua-driver/kwin-target-helper)
+at login if installed. Run `ardia computer kwin-capture off` to turn capture off and unload the helper.
+
+A minimized window can keep its last rendered frame even after its controls change. Verify a background edit
+by reading the field value or the app's result. For visual confirmation, capture the window while it is visible.
+
+A button that lists only `ShowMenu` and `SetFocus` has no direct press action. In Dolphin, the toolbar's
+**Close Right View** button opens a menu through `ShowMenu`. The command under **View** exposes a separate
+`Press` action. With a driver that supports background Wayland menus, use `invoke_menu` with the same
+`pid`, `window_id`, and `session`, plus `"path":["View","Close Right View"]` and `"delivery_mode":"background"`.
+Read the window again to confirm that the second pane closed.
+
+The stock cua-driver 0.73.1 can report an X11 error on these buttons or require window activation for
+menu commands. It can also report `ambiguous AT-SPI application selection` in apps such as Ardia, where
+AccessKit and Chromium both register trees for one process. Use `ardia browse` for web content.
+
+On KWin 6.7 and earlier, KWin checks the driver path in the desktop entry. After a driver update, check
+`ardia computer kwin-capture status`. If it names another executable and you still want capture, renew the entry
+using the command for your current setting.
+
+- For `override-portal-deny`, use `ardia computer kwin-capture on --override-portal-deny` to retain the override.
+- For `on`, use `ardia computer kwin-capture on`.
+
+Over SSH, Ardia recovers Plasma's `XDG_MENU_PREFIX` from the graphical
+session so the desktop entry goes into the right menu cache.
+
+Raw pointer and keyboard input to a particular window requires foreground delivery and the helper's protocol 2
+input gate. The helper runs inside KWin and must be built for the running KWin and Qt versions. Ardia doesn't
+install it. Without the gate, use accessible controls or run the app on the agent display.
+
+KDE may ask for Remote Desktop access to the keyboard and pointer on the first foreground action. This is
+separate from capture. Check the Plasma desktop for a prompt even when running over SSH. A foreground action
+can time out while the prompt is open. If you see `foreground_timeout`, check the target for partial input
+before trying again. Only the person at the desktop can approve the request.
+
+#### Linux session and agent display
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
-session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
+session), it reads `systemctl --user show-environment`. When the user manager supplies the display, ardia takes
+desktop labels and compositor hints from that source. It accepts a shell-only `SWAYSOCK` only after checking
+that the same process serves both sockets. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
-`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`). Only
-`setup` picks a route. Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
+`desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`).
+Both `setup` and `display on` select a route. On first setup or when updating an existing desktop route,
+ardia saves the route before checking the background service. It waits for the agent display or checks the Plasma Wayland socket, but does not probe
+every desktop. For example, an X11 route can be saved even if no server answers at `DISPLAY`.
+If the background service cannot be reconciled, setup reports an error but direct MCP clients can still
+use the saved route, including your personal desktop if selected.
+
+When switching from the desktop to the agent display, ardia saves the isolated route as soon as Sway is ready. If the previous service refuses to stop, new direct MCP clients still use
+Sway and managed calls fail until the service can be replaced. Existing clients may still control the desktop.
+A failed switch back to the desktop keeps the isolated route.
+
+Every passthrough command, the service it starts and the `mcp`/`serve` exec run with the
 route's environment: the desktop's (from show-environment when ours has no display), or the agent display's sockets
 in place of the desktop's with `XDG_RUNTIME_DIR` set to the validated runtime dir (so `wayland-N` can't resolve to
 another compositor's socket). The desktop route keeps the session's own `XDG_RUNTIME_DIR`, so its relative
@@ -2927,13 +3006,15 @@ display, and otherwise (a service on the agent display, or one it can't place) f
 nothing. `ardia computer display`:
 
 - `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
-  `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
-  never runs sudo. It needs a user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
+  `agent_display_unavailable` and asks you to install sway with your distribution's package manager. It needs a
+  user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
   program doesn't exist; any other startup error is reported as it is). It writes the config and unit, runs
   `daemon-reload` and `enable`, starts the service (or restarts it, when either file changed or differs from what sway
   last started with, recorded as a hash in the route file after each start, so a restart that failed is retried), waits
   up to 10 s for the environment file (`agent_display_timeout`, naming the `journalctl` line to read), and points the
-  route at it;
+  route at it. A systemd drop-in (`ardia-agent-display.service.d/ardia-plasma.conf`) removes
+  `KDE_FULL_SESSION` and `XDG_MENU_PREFIX` at the next start. The main unit and its hash stay compatible with
+  older CLIs, so switching CLI versions at the same size keeps a healthy Sway session running.
 - `off` stops the driver's service when ardia identified it on that display (by its Wayland socket, or by the pid, binary
   and socket ardia recorded when it last verified the service, for when the env file is gone), through the verified
   driver, then runs `disable --now` and removes the unit and config. A stop that fails (`cua-driver stop` exits
@@ -2974,7 +3055,9 @@ first fails with `daemon_start_failed`: the message's `exited (N)` is the child'
 until it's gone before releasing the lock. A service already listening is used only on a positive match: its peer
 credentials give a pid owned by the user (checked again against `/proc/<pid>`), `/proc/<pid>/exe` is the verified
 binary, its Wayland socket (its `XDG_RUNTIME_DIR` joined with its `WAYLAND_DISPLAY`) is the route's, and its
-`DISPLAY`, `SWAYSOCK` and `CUA_DRIVER_RS_ENABLE_WAYLAND` (from `/proc/<pid>/environ`, read as UTF-8) are the route's.
+`DISPLAY` and `CUA_DRIVER_RS_ENABLE_WAYLAND` (from `/proc/<pid>/environ`, read as UTF-8) match the route.
+On Wayland, ardia compares recognized compositor modes when both sides identify one. Recognized desktop names
+take precedence over socket hints. `SWAYSOCK` must match unless both sides identify Plasma on Wayland.
 A service that doesn't match is stopped with `cua-driver stop --expected-pid <pid>`, so ardia never stops one it didn't
 identify, and started again; one ardia can't identify, or that doesn't stop, fails with `daemon_mismatch`. A plain
 `serve` runs the service as a child rather than exec'ing it, holding the lifecycle lock until the bind is verified as
@@ -2989,9 +3072,8 @@ serving another display; `--direct` always keeps the runtime in the MCP process.
 gives it that route's environment, and leaves any running service alone. `mcp --socket …` is passed through
 unchanged. `display off` with a listener on the socket that ardia can't identify fails with `daemon_mismatch` and
 leaves the display up. Setup, `display on` and refresh check
-the service the same way. `permissions` still goes to the driver. Clicks on the agent display need `delivery_mode:
-"foreground"` (background input is refused there, and nobody else uses that display), and 0.38 mints no element
-tokens on Wayland (`accessibility_window_identity_unproven`), so actions there are by pixel.
+the service the same way. `permissions` still goes to the driver. For raw pointer clicks on the agent display use
+`delivery_mode: "foreground"` and coordinates from a fresh screenshot of the target.
 
 The Linux failures add `agent_display_unavailable` (no sway), `agent_display_off`, `agent_display_failed` (a
 `systemctl --user` step failed), `agent_display_timeout`, `systemd_user_unavailable`, `desktop_not_found` (`--route

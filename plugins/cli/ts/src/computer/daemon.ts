@@ -48,7 +48,7 @@ export function explicitSocket(argv: readonly string[]): boolean {
   return argv.some((word) => word === "--socket" || word.startsWith("--socket="));
 }
 
-export function daemonListening(socket: string = defaultSocket()): Promise<boolean> {
+export function daemonListening(socket: string = defaultSocket(), waitMs = CONNECT_TIMEOUT_MS, acceptPeer?: (pid: number) => boolean): Promise<boolean> {
   return new Promise((resolve) => {
     const connection = createConnection({ path: socket });
     const done = (up: boolean) => {
@@ -58,8 +58,16 @@ export function daemonListening(socket: string = defaultSocket()): Promise<boole
       connection.destroy();
       resolve(up);
     };
-    const timer = setTimeout(() => done(false), CONNECT_TIMEOUT_MS);
-    connection.once("connect", () => done(true));
+    const timer = setTimeout(() => done(false), waitMs);
+    connection.once("connect", () => {
+      if (!acceptPeer) return done(true);
+      try {
+        const fd = (connection as unknown as { _handle?: { fd?: number } })._handle?.fd;
+        done(typeof fd === "number" && peerUid(fd) === uid() && acceptPeer(peerPid(fd)));
+      } catch {
+        done(false);
+      }
+    });
     connection.once("error", () => done(false));
   });
 }
@@ -136,7 +144,7 @@ function lastLogLine(path: string): string {
   }
 }
 
-export const DAEMON_ENV_KEYS = ["DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK"];
+export const DAEMON_ENV_KEYS = ["DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND"];
 
 export type DaemonIdentity = { pid: number; uid: number; exe: string | undefined; env: Record<string, string> | undefined };
 
@@ -247,11 +255,52 @@ export function waylandSocketOf(env: Record<string, string>): string | undefined
   return env.XDG_RUNTIME_DIR === undefined ? name : join(env.XDG_RUNTIME_DIR, name);
 }
 
+export function desktops(env: Record<string, string>): string[] {
+  return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").map((name) => name.trim()).filter((name) => name !== "");
+}
+
+export function isPlasma(env: Record<string, string>): boolean {
+  const names = desktops(env);
+  return names.includes("kde") || (names.length === 0 && env.KDE_FULL_SESSION === "true");
+}
+
+const WLROOTS = new Set(["sway", "labwc", "hyprland", "river", "wayfire", "niri"]);
+
+export function wlrootsName(env: Record<string, string>): string | undefined {
+  const mode = waylandDriverMode(env);
+  return mode !== undefined && WLROOTS.has(mode) ? mode : undefined;
+}
+
+export function isGnome(env: Record<string, string>): boolean {
+  return !isPlasma(env) && desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
+}
+
+function waylandDriverMode(env: Record<string, string>): string | undefined {
+  const names = desktops(env);
+  const named = names.find((name) => WLROOTS.has(name));
+  if (named !== undefined) return named;
+  if (isPlasma(env)) return "kde";
+  if (isGnome(env)) return "gnome";
+  if (names.includes("cosmic")) return "cosmic";
+  if (names.includes("cinnamon") || names.includes("x-cinnamon")) return "cinnamon";
+  if (env.SWAYSOCK) return "sway";
+  if (env.HYPRLAND_INSTANCE_SIGNATURE) return "hyprland";
+  if (env.NIRI_SOCKET) return "niri";
+  return undefined;
+}
+
 export function daemonMatches(found: DaemonIdentity, binary: string, env: Record<string, string>): boolean {
   if (!ownedBy(found, binary) || found.env === undefined) return false;
   const theirs = found.env;
   if (waylandSocketOf(theirs) !== waylandSocketOf(env) || (theirs.WAYLAND_DISPLAY === undefined) !== (env.WAYLAND_DISPLAY === undefined)) return false;
-  return DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key]);
+  if (!DAEMON_ENV_KEYS.every((key) => theirs[key] === env[key])) return false;
+  if (env.WAYLAND_DISPLAY) {
+    const running = waylandDriverMode(theirs);
+    const requested = waylandDriverMode(env);
+    if (running === "kde" && requested === "kde") return true;
+    if (running !== undefined && requested !== undefined && running !== requested) return false;
+  }
+  return theirs.SWAYSOCK === env.SWAYSOCK;
 }
 
 async function reaped(isGone: () => boolean): Promise<void> {

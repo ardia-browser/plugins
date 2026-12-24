@@ -15,7 +15,7 @@ import {
 } from "./driver.ts";
 import { classifyDriverExit, daemonDownIn, type Grants, missingGrantsIn, permissionCode } from "./codes.ts";
 import {
-  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, ownedBy, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
+  DaemonFailure, type DaemonIdentity, daemonListening, daemonMatches, daemonTools, defaultSocket, explicitSocket, isPlasma, ownedBy, readGrants, readyChild, serviceAnswers, settleLinuxDaemon,
   startDaemon, startLinuxDaemon, Stopped, stopIdentified, unreachable, waylandSocketOf,
 } from "./daemon.ts";
 import { interrupted } from "../control.ts";
@@ -23,7 +23,7 @@ import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
   agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, lingerOff, onPath, readAgentEnv,
-  agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
+  agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, requirePlasmaSocket, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
 import { forward, runAttached, supervise, type Supervised } from "./supervise.ts";
@@ -144,9 +144,13 @@ async function setup(io: CommandIo, argv: readonly string[]): Promise<number> {
 
 const STOPPED_LINE = "stopped cua-driver's background service, which ran with another display; the next call starts it again";
 
+function daemonRecord(route: Route, found: DaemonIdentity | undefined) {
+  if (route.route !== "agent-display" || found === undefined || found.exe === undefined) return undefined;
+  return { pid: found.pid, exe: found.exe, socket: defaultSocket(), wayland: found.env === undefined ? null : (waylandSocketOf(found.env) ?? null) };
+}
+
 function rememberDaemon(route: Route, found: DaemonIdentity | undefined): void {
-  if (route.route !== "agent-display" || found === undefined || found.exe === undefined) return recordDaemon(undefined);
-  recordDaemon({ pid: found.pid, exe: found.exe, socket: defaultSocket(), wayland: found.env === undefined ? null : (waylandSocketOf(found.env) ?? null) });
+  recordDaemon(daemonRecord(route, found));
 }
 
 function routeLine(route: Route): string {
@@ -157,6 +161,47 @@ function agentDisplayLines(): string[] {
   return ["apps: start them on the agent display with ardia computer display run <app> [args]"];
 }
 
+async function showKwinStatus(io: CommandIo, binary: string, env: Env): Promise<void> {
+  const status = await runTool([binary, "kwin-capture", "status"], 5, env).catch(() => undefined);
+  const report = status?.code === 0 ? status.stdout.trimEnd() : "";
+  const setting = /^kwin window capture: (on|off|override-portal-deny)\s*$/m.exec(report)?.[1];
+  if (report) {
+    const guidance = setting === "override-portal-deny" ? report.replaceAll("`cua-driver kwin-capture on`", "`cua-driver kwin-capture on --override-portal-deny`") : report;
+    io.out(guidance.replaceAll("`cua-driver kwin-capture ", "`ardia computer kwin-capture "));
+  }
+  if (!setting) io.out("Couldn't check KWin capture. Run ardia computer kwin-capture status to check again.");
+  io.out('For AT-SPI controls without capture, use get_window_state with "include_screenshot":false.');
+  if (setting === "off") {
+    io.out("To enable window and desktop capture and load the helper if installed, run ardia computer kwin-capture on.");
+  } else if (setting) {
+    io.out("Run ardia computer kwin-capture off to disable capture and unload the helper.");
+  }
+}
+
+async function selectLinuxRoute(io: CommandIo, route: Route, env: Env, binary?: string): Promise<void> {
+  const saveBeforeReconcile = readRoute()?.route !== "agent-display";
+  if (saveBeforeReconcile) saveRoute(route, recordedDaemon());
+  let kept: DaemonIdentity | undefined;
+  try {
+    if (binary === undefined) {
+      const probe = daemonTools.probe(defaultSocket());
+      if (probe.state === "ambiguous") throw unreachable(probe.why);
+      if (probe.state === "present") binary = (await ensureLinuxDriver((line) => io.err(line), false)).binary;
+    }
+    if (binary !== undefined) {
+      const settled = await settleLinuxDaemon(binary, env);
+      if (settled.outcome === "stopped") io.out(STOPPED_LINE);
+      if (settled.outcome === "kept") kept = settled.found;
+    }
+  } catch (error) {
+    if (saveBeforeReconcile && route.route === "desktop") io.err("Saved route: desktop. New direct MCP clients can control your desktop even though the background service is unavailable.");
+    if (saveBeforeReconcile && route.route === "agent-display") io.err("Saved route: agent-display. Existing clients and the previous service may still control your desktop. Check ardia computer display status.");
+    throw error;
+  }
+  saveRoute(route, daemonRecord(route, kept));
+  io.out(routeLine(route));
+}
+
 async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<number> {
   const failed = await guarded(io, async () =>
     withApplicationsLock(async () =>
@@ -165,25 +210,28 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
         io.out(`${installed ? "installed" : "current"} ${binary} (${VERSION})`);
         io.out(linkCommand());
         if ((await runDriverQuietly(binary, "telemetry", "disable")) === 0) io.out("cua-driver telemetry off (cua-driver telemetry enable turns it back on)");
-        const route = await chooseRoute(wanted);
+        const session = await desktopSession();
+        const route = await chooseRoute(wanted, session);
         io.route = route.kind;
         let env: Env;
         if (route.route === "agent-display") {
           env = agentDisplayEnv(driverEnv(), await displayOn(configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line)), runtimeDir());
         } else {
-          env = desktopEnv(await desktopSession(), route.kind);
+          env = desktopEnv(session, route.kind);
+          if (route.kind === "wlroots" && route.verifiedSocket) env.XDG_CURRENT_DESKTOP = "sway";
+          if (route.kind === "wayland" && isPlasma(env)) {
+            const socket = await requirePlasmaSocket(env, route.chosen === "detected");
+            if (route.chosen === "detected") route.verifiedSocket = socket;
+          }
           if (route.kind === "gnome_helper") {
             io.out("installing cua's GNOME helper (winrects@cua), which GNOME Shell needs to show cua-driver its windows:");
             await installGnomeHelper(env, (line) => io.out(line));
           }
         }
-        saveRoute(route);
-        const settled = await settleLinuxDaemon(binary, env);
-        if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-        rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
-        io.out(routeLine(route));
+        await selectLinuxRoute(io, route, env, binary);
         if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
         if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
+        if (route.kind === "wayland" && isPlasma(env)) await showKwinStatus(io, binary, env);
         io.out(NEXT_LINE);
         return undefined;
       }),
@@ -212,7 +260,7 @@ async function linuxRefresh(io: CommandIo): Promise<number> {
         await withLifecycleLock(async () => {
           const current = readRoute();
           if (current === undefined) return;
-          const env = await routeEnv(current, false);
+          const env = await routeEnv(current, current.route === "desktop");
           if (current.kind === "gnome_helper") {
             const updateMode = gnomeHelperUpdateMode(env);
             if (updateMode !== "none") {
@@ -265,9 +313,9 @@ export function mcpConfig(target: string): string {
 const DISPLAY_USAGE = "usage: ardia computer display {on,off,status} [--size WIDTHxHEIGHT] | run <program> [args ...]";
 const DISPLAY_HELP = `${DISPLAY_USAGE}
 
-Linux only. The agent display is a headless sway session that ardia runs as the systemd user service ${UNIT}, for
-desktops cua-driver can't drive (GNOME 50 and later, KDE Plasma, no desktop at all). Apps started on it with display
-run open there, and ardia computer drives them.
+Linux only. The agent display is a headless sway session that ardia runs as the systemd user service ${UNIT}.
+Use it for a separate desktop or when there is no supported graphical session. On KDE Plasma, ardia computer setup
+uses your own desktop by default. Apps started with display run open on the agent display.
 
   on       write its sway config and unit, start it and point ardia computer at it (--size, default ${DEFAULT_SIZE})
   off      stop and remove it; commands that need a display then stop until display on or setup --route desktop
@@ -422,17 +470,8 @@ async function display(io: CommandIo, argv: readonly string[]): Promise<number> 
       if (args.verb === "on") {
         const agent = await displayOn(size ?? configuredSize() ?? DEFAULT_SIZE, (line) => io.out(line));
         const route: Route = { route: "agent-display", kind: "agent_display", why: "chosen with ardia computer display on", chosen: "override" };
-        saveRoute(route);
         io.route = route.kind;
-        const probe = daemonTools.probe(defaultSocket());
-        if (probe.state === "ambiguous") throw unreachable(probe.why);
-        if (probe.state === "present") {
-          const { binary } = await ensureLinuxDriver((line) => io.err(line), false);
-          const settled = await settleLinuxDaemon(binary, agentDisplayEnv(driverEnv(), agent, runtimeDir()));
-          if (settled.outcome === "stopped") io.out(STOPPED_LINE);
-          rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
-        }
-        io.out(routeLine(route));
+        await selectLinuxRoute(io, route, agentDisplayEnv(driverEnv(), agent, runtimeDir()));
         for (const line of agentDisplayLines()) io.out(line);
         return undefined;
       }
@@ -679,6 +718,9 @@ async function guidance(io: CommandIo, binary: string, argv: readonly string[], 
   }
   if (grants !== undefined) return failSaying(io, code, permissionLines(installedApp(), grants), ran.status, signal);
   if (code === "daemon_not_running") return failSaying(io, code, context.downLines(ownSocket), ran.status, signal);
+  if (code === "tool_failed" && !ownSocket && ran.stderr.startsWith("foreground_timeout:") && io.route === "wayland" && isPlasma(context.env)) {
+    await tell(io, ["Check Plasma for a Remote Desktop prompt. Verify what reached the window before retrying."], signal);
+  }
   io.errorCode = code;
   return ran.status;
 }
@@ -723,7 +765,7 @@ type Endpoint = { route: Route; env: Env; found: DaemonIdentity };
 async function readyEndpoint(binary: string): Promise<Endpoint | undefined> {
   const route = readRoute();
   if (route === undefined) return undefined;
-  const env = await routeEnv(route, false);
+  const env = await routeEnv(route, route.route === "desktop");
   if (route.route === "agent-display" && env.WAYLAND_DISPLAY === undefined) return undefined;
   if (daemonTools.probe(defaultSocket()).state !== "present") return undefined;
   const found = daemonTools.identify(defaultSocket());
