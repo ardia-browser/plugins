@@ -216,7 +216,7 @@ linuxTest("config set and config init omit theme when legacy config.json exists,
     // after which theme commands switch to the new folder.
     const clearRun = makeIo();
     assert.equal(runTheme("use", { name: "none" }, clearRun.io), 0);
-    assert.equal(clearRun.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(clearRun.stderr.some((line) => line.includes("more theme")), false);
     const updatedLegacy = JSON.parse(fs.readFileSync(legacyConfig, "utf8")) as Record<string, unknown>;
     assert.equal(Object.hasOwn(updatedLegacy, "theme"), true);
     assert.equal(updatedLegacy.theme, null);
@@ -267,18 +267,18 @@ linuxTest("theme get, list, and set keep reading and editing an active legacy th
     const getBefore = makeIo();
     assert.equal(runTheme("get", { key: "dark.accent", json: false }, getBefore.io), 0);
     assert.deepEqual(getBefore.stdout, ["#5E81AC"]);
-    assert.equal(getBefore.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(getBefore.stderr.some((line) => line.includes("more theme")), false);
 
     const listBefore = makeIo();
     assert.equal(runTheme("list", { json: true }, listBefore.io), 0);
     const beforeList = JSON.parse(listBefore.stdout.join("\n")) as { active: string | null; themes: Array<{ name: string; active: boolean }> };
     assert.equal(beforeList.active, "nord");
     assert.deepEqual(beforeList.themes.map((item) => [item.name, item.active]), [["nord", true]]);
-    assert.equal(listBefore.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(listBefore.stderr.some((line) => line.includes("more theme")), false);
 
     const setBefore = makeIo();
     assert.equal(runTheme("set", { key: "dark.accent", value: "#88C0D0" }, setBefore.io), 0);
-    assert.equal(setBefore.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(setBefore.stderr.some((line) => line.includes("more theme")), false);
     assert.equal(fs.existsSync(path.join(newDir, "themes", "custom.json")), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(legacyNord, "utf8")), { dark: { accent: "#88C0D0" } });
 
@@ -292,18 +292,18 @@ linuxTest("theme get, list, and set keep reading and editing an active legacy th
     const getAfter = makeIo();
     assert.equal(runTheme("get", { key: "dark.accent", json: false }, getAfter.io), 0);
     assert.deepEqual(getAfter.stdout, ["#88C0D0"]);
-    assert.equal(getAfter.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(getAfter.stderr.some((line) => line.includes("more theme")), false);
 
     const listAfter = makeIo();
     assert.equal(runTheme("list", { json: true }, listAfter.io), 0);
     const afterList = JSON.parse(listAfter.stdout.join("\n")) as { active: string | null; themes: Array<{ name: string; active: boolean }> };
     assert.equal(afterList.active, "nord");
     assert.deepEqual(afterList.themes.map((item) => [item.name, item.active]), [["nord", true]]);
-    assert.equal(listAfter.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(listAfter.stderr.some((line) => line.includes("more theme")), false);
 
     const setAfter = makeIo();
     assert.equal(runTheme("set", { key: "dark.accent", value: "#81A1C1" }, setAfter.io), 0);
-    assert.equal(setAfter.stderr.some((line) => line.includes("nothing was moved")), false);
+    assert.equal(setAfter.stderr.some((line) => line.includes("more theme")), false);
     assert.equal(fs.existsSync(path.join(newDir, "themes", "custom.json")), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(legacyNord, "utf8")), { dark: { accent: "#81A1C1" } });
 
@@ -314,53 +314,11 @@ linuxTest("theme get, list, and set keep reading and editing an active legacy th
     const newFolderList = JSON.parse(listAfterNewKey.stdout.join("\n")) as { active: string | null; themes: Array<{ name: string; active: boolean }> };
     assert.equal(newFolderList.active, null);
     assert.deepEqual(newFolderList.themes, []);
-    assert.equal(listAfterNewKey.stderr.some((line) => line.includes("nothing was moved")), true);
+    assert.equal(listAfterNewKey.stderr.some((line) => line.includes("more theme")), true);
   });
 });
 
-linuxTest("config, theme, and plugins print a one-line stderr notice when legacy config.json, themes, or plugins remain", async () => {
-  for (const kind of ["config.json", "themes", "plugins"] as const) {
-    const root = tempHome();
-    const newDir = path.join(root, ".config", "ardia");
-    const legacyDir = path.join(newDir, "config");
-    fs.mkdirSync(path.join(root, ".local", "share", "ardia-gpui"), { recursive: true });
-    fs.mkdirSync(legacyDir, { recursive: true });
-    if (kind === "config.json") fs.writeFileSync(path.join(legacyDir, "config.json"), '{"theme":"nord"}\n');
-    else fs.mkdirSync(path.join(legacyDir, kind), { recursive: true });
-
-    await withEnvAsync({ HOME: root }, async () => {
-      const checkNotice = (stderr: string[], prefix: string) => {
-        const matches = stderr.filter((line) => line.includes(newDir) && line.includes(legacyDir));
-        assert.equal(matches.length, 1, `${kind}/${prefix}: expected one notice line, got ${JSON.stringify(stderr)}`);
-        const line = matches[0] as string;
-        assert.ok(line.startsWith(`${prefix}: `), line);
-        assert.ok(!line.includes("\n"), line);
-        assert.match(line, /only .* is used/i);
-        assert.match(line, /nothing was moved/i);
-      };
-
-      const cfgRun = makeIo();
-      assert.equal(runConfig("list", { json: true }, cfgRun.io), 0);
-      assert.doesNotThrow(() => JSON.parse(cfgRun.stdout.join("\n")));
-      checkNotice(cfgRun.stderr, "ardia config");
-
-      const themeRun = makeIo();
-      assert.equal(runTheme("list", { json: true }, themeRun.io), 0);
-      assert.doesNotThrow(() => JSON.parse(themeRun.stdout.join("\n")));
-      if (kind === "config.json") {
-        // Legacy config.json names a theme ("nord"), so theme commands still use the older folder and omit the notice.
-        assert.equal(themeRun.stderr.some((line) => line.includes("nothing was moved")), false);
-      } else {
-        checkNotice(themeRun.stderr, "ardia theme");
-      }
-
-      const pluginsRun = makeIo();
-      assert.equal(await runPlugins("list", { json: true }, pluginsRun.io), 0);
-      assert.doesNotThrow(() => JSON.parse(pluginsRun.stdout.join("\n")));
-      checkNotice(pluginsRun.stderr, "ardia plugins");
-    });
-  }
-
+linuxTest("config, theme, and plugins say nothing on stderr when nothing is left behind", async () => {
   // No notice when legacy folder is empty, when using pure legacy fallback, or with explicit --data-dir.
   const emptyRoot = tempHome();
   fs.mkdirSync(path.join(emptyRoot, ".local", "share", "ardia-gpui"), { recursive: true });

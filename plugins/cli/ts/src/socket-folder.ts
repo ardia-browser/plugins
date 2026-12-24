@@ -45,6 +45,11 @@ export function gpuiConfigDir(): string {
   return join(xdg !== undefined && isAbsolute(xdg) ? purePath(xdg) : join(home(), ".config"), "ardia");
 }
 
+export function legacyConfigDir(): string {
+  const engine = envSet("ARDIA_CONFIG_HOME");
+  return join(engine !== undefined && isAbsolute(engine) ? join(purePath(engine), "ardia") : gpuiConfigDir(), "config");
+}
+
 function present(path: string): boolean {
   try {
     lstatSync(path);

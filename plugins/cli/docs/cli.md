@@ -3989,13 +3989,18 @@ The same CLI, with these differences:
   (`config.json`, `themes/`, `plugins/`) is `${XDG_CONFIG_HOME:-~/.config}/ardia` (or `<data dir>/config` with
   `--data-dir` or `$ARDIA_DATA_DIR`), matching the GPUI app; `ARDIA_CONFIG_HOME` and relative `XDG_CONFIG_HOME` are
   ignored. A pure legacy install with no `ardia-gpui` data dir and no root config files still falls back to
-  `${XDG_CONFIG_HOME:-~/.config}/ardia/config`. When the new folder is used and the older `config/` folder still has
-  `config.json`, `themes` or `plugins`, `config`, `theme` and `plugins` note on stderr that only the new folder is used
-  and nothing was moved, and creating `config.json` leaves `theme` out when the older folder has a `config.json` so a
-  theme picked there stays active. The legacy hooks folder is `<data dir>/config`
+  `${XDG_CONFIG_HOME:-~/.config}/ardia/config`. The older `config/` folder
+  (under `$ARDIA_CONFIG_HOME/ardia` when that is an absolute path) is never moved or changed by this. What it still
+  holds is named on stderr with the command that brings it over: settings by the `config` commands, themes by
+  `theme list` and `theme use`, plugins by `plugins list`. Once the new `config.json` exists, only `config path` and
+  `config check` still mention older settings. Creating `config.json` leaves `theme` out when the older folder has a
+  `config.json` so a theme picked there stays active, and the `theme` commands work there until the new `config.json`
+  has a `theme`. The app follows the `XDG_CONFIG_HOME` it was started with: a program that sets its own for the commands
+  it runs makes `ardia` use another folder than the app. The legacy hooks folder is `<data dir>/config`
   (`${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config` by default, which the old app reads too; on
   macOS the default is `~/.config/ardia`), so `hooks.json` lives there for an Ardia that binds its socket beside it;
-  the current app, whose socket is in `ardia-gpui`, reads `${XDG_CONFIG_HOME:-~/.config}/ardia/hooks.json`, so the
+  the current app, whose socket is in `ardia-gpui`, reads the first `hooks.json` found in
+  `${XDG_CONFIG_HOME:-~/.config}/ardia`, the older `config/` folder and `~/.config/ardia`, so the
   `hooks` commands use the file of the app whose socket they would reach, and `hooks run` watches the file of the app
   it connected to, switching before it subscribes when it reaches the other one. CLI home
   `${XDG_DATA_HOME:-~/.local/share}/ardia/cli`, bin dir `~/.local/bin`, hooks log

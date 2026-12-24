@@ -13,7 +13,7 @@ import { alignLeft, codePointCount } from "./util/codepoints.ts";
 import { isDict, isStr, truthy } from "./util/values.ts";
 import { JsonDecodeError, JsonValueError } from "./util/json-decode.ts";
 import { exists, isFile, lexists, mkdirs, nameOf, osError, OsError, parentOf } from "./util/os-errors.ts";
-import { splitShellWords } from "./util/shell-words.ts";
+import { quoteShellWord, splitShellWords } from "./util/shell-words.ts";
 import { PythonError, TypedError } from "./util/exceptions.ts";
 import { trimSpace } from "./util/space.ts";
 
@@ -31,11 +31,9 @@ export function guarded(
   io: Io,
   resolveWhere?: (where: Places) => Places,
 ): number {
-  let where: Places | undefined;
   try {
-    const base = files.places(args["data_dir"] as string | undefined);
-    where = resolveWhere ? resolveWhere(base) : base;
-    return handler(args, where, io);
+    const where = files.places(args["data_dir"] as string | undefined);
+    return handler(args, resolveWhere ? resolveWhere(where) : where, io);
   } catch (error) {
     if (error instanceof ConfigError) {
       io.noteError(error.message.startsWith("unknown setting") ? "unknown_setting" : "config_error");
@@ -52,11 +50,6 @@ export function guarded(
       return 1;
     }
     throw error;
-  } finally {
-    if (!io.broken && where !== undefined) {
-      const notice = files.legacyFolderNotice(where);
-      if (notice !== undefined) io.complain(`${prefix}: ${notice}`);
-    }
   }
 }
 
@@ -491,6 +484,24 @@ const HANDLERS: Record<string, Handler> = {
   check: configCheck,
 };
 
+function noteLegacy(verb: string, where: Places, existed: boolean, io: Io): void {
+  if (io.broken || where.legacy === undefined || !files.legacySettings(where)) return;
+  if (!lexists(where.config)) {
+    const copy = `cp -rn ${quoteShellWord(`${where.legacy.folder}/.`)} ${quoteShellWord(`${where.folder}/`)}`;
+    io.complain(`ardia config: Ardia doesn't read the settings in ${where.legacy.config}. To use them: ${copy}`);
+  } else if (!existed || verb === "path" || verb === "check") {
+    io.complain(`ardia config: Ardia reads ${where.config}, not the settings in ${where.legacy.config}`);
+  }
+}
+
 export function runConfig(verb: string, args: Args, io: Io): number {
-  return guarded("ardia config", HANDLERS[verb] as Handler, args, io);
+  const noting: Handler = (given, where, out) => {
+    const existed = lexists(where.config);
+    try {
+      return (HANDLERS[verb] as Handler)(given, where, out);
+    } finally {
+      noteLegacy(verb, where, existed, out);
+    }
+  };
+  return guarded("ardia config", noting, args, io);
 }

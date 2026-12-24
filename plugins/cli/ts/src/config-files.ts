@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { installedDataDir } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
 import { envSet, expandUser, home, join, LINUX, purePath, realpath } from "./paths.ts";
-import { gpuiConfigDir, gpuiDataDir } from "./socket-folder.ts";
+import { gpuiConfigDir, gpuiDataDir, legacyConfigDir } from "./socket-folder.ts";
 import { PythonError } from "./util/exceptions.ts";
 import { codePoints, hasLoneSurrogate } from "./util/codepoints.ts";
 import { JsonDecodeError, JsonValueError, loadJson, noConstants } from "./util/json-decode.ts";
@@ -48,12 +48,12 @@ export class Places {
     readonly legacyFolder?: string,
   ) {}
 
-  get hasLegacyConfig(): boolean {
-    return this.legacyFolder !== undefined && this.legacyFolder !== this.folder && lexists(join(this.legacyFolder, CONFIG_FILE));
+  get legacy(): Places | undefined {
+    return this.legacyFolder === undefined || this.legacyFolder === this.folder ? undefined : new Places(this.legacyFolder, this.data, this.appData);
   }
 
-  get hasLegacyEntries(): boolean {
-    return this.legacyFolder !== undefined && this.legacyFolder !== this.folder && hasConfigEntries(this.legacyFolder);
+  get hasLegacyConfig(): boolean {
+    return this.legacy !== undefined && lexists(this.legacy.config);
   }
 
   get config(): string {
@@ -94,26 +94,36 @@ function hasConfigEntries(folder: string): boolean {
   return CONFIG_ENTRIES.some((entry) => lexists(join(folder, entry)));
 }
 
-export function legacyFolderNotice(where: Places): string | undefined {
-  if (!where.hasLegacyEntries || where.legacyFolder === undefined) return undefined;
-  return `only ${where.folder} is used; nothing was moved from ${where.legacyFolder}`;
+export function legacySettings(where: Places): boolean {
+  if (where.legacy === undefined) return false;
+  try {
+    const settings = readObject(where.legacy.config, CONFIG_FILE).get("settings");
+    return isDict(settings) && settings.size > 0;
+  } catch {
+    return false;
+  }
 }
 
-export function themePlaces(where: Places): Places {
-  if (where.legacyFolder === undefined || where.legacyFolder === where.folder) return where;
+function followsLegacyTheme(where: Places): boolean {
   try {
-    const current = readObject(where.config, CONFIG_FILE);
-    if (current.has("theme")) return where;
+    return !readObject(where.config, CONFIG_FILE).has("theme");
   } catch (error) {
-    if (!(error instanceof OsError && error.notFound)) return where;
+    return error instanceof OsError && error.notFound;
+  }
+}
+
+export function themePlaces(where: Places, name?: Value): Places {
+  const legacy = where.legacy;
+  if (legacy === undefined || !followsLegacyTheme(where)) return where;
+  if (isThemeName(name) && name !== "none") {
+    if (isFile(where.theme(name))) return where;
+    if (isFile(legacy.theme(name))) return legacy;
   }
   try {
-    const legacy = readObject(join(where.legacyFolder, CONFIG_FILE), CONFIG_FILE);
-    if (isThemeName(legacy.get("theme"))) return new Places(where.legacyFolder, where.data, where.appData);
+    return isThemeName(readObject(legacy.config, CONFIG_FILE).get("theme")) ? legacy : where;
   } catch {
     return where;
   }
-  return where;
 }
 
 export function places(dataDir: string | undefined): Places {
@@ -122,14 +132,14 @@ export function places(dataDir: string | undefined): Places {
   const folder = defaultFolder();
   const data = installedDataDir();
   const appData = LINUX ? gpuiDataDir() : undefined;
-  const legacyFolder = LINUX && folder === gpuiConfigDir() ? join(folder, "config") : undefined;
+  const legacyFolder = LINUX && folder === gpuiConfigDir() ? legacyConfigDir() : undefined;
   return new Places(folder, data, appData, legacyFolder);
 }
 
 export function defaultFolder(linux: boolean = LINUX): string {
   if (!linux) return join(purePath(home()), ".config", "ardia");
   const root = gpuiConfigDir();
-  const legacy = join(root, "config");
+  const legacy = legacyConfigDir();
   if (!lexists(gpuiDataDir()) && !hasConfigEntries(root) && lexists(legacy)) return legacy;
   return root;
 }
