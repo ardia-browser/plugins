@@ -114,7 +114,7 @@ linuxTest("settings in the older folder are named with the command that copies t
     const older = path.join(folder, "config", "config.json");
     put(older, { settings: { tabLayout: "top" } });
     const before = fs.readFileSync(older, "utf8");
-    const hint = `ardia config: Ardia doesn't read the settings in ${older}. To use them: cp -rn ${folder}/config/. ${folder}/\n`;
+    const hint = `ardia config: Ardia doesn't read the settings in ${older}. To use them: mkdir -p ${folder} && cp -rn ${folder}/config/. ${folder}/\n`;
     for (const [verb, args] of [["path", {}], ["get", { key: "tabLayout" }], ["list", {}], ["check", {}]] as [string, Args][]) {
       const told = ran(runConfig, verb, args);
       assert.equal(told.said.split(hint).length, 2, `${verb}: ${told.said}`);
@@ -171,8 +171,10 @@ linuxTest("theme use takes a theme from the folder that has it, as long as the a
     const older = path.join(folder, "config");
     put(path.join(older, "config.json"), { theme: "nord" });
     put(path.join(older, "themes", "nord.json"), { dark: {} });
-    assert.equal(ran(runTheme, "use", { name: "none" }).code, 0);
-    assert.equal(read(path.join(older, "config.json")).theme, null);
+    for (let turn = 0; turn < 2; turn += 1) {
+      assert.equal(ran(runTheme, "use", { name: "none" }).code, 0);
+      assert.equal(read(path.join(older, "config.json")).theme, null);
+    }
     assert.equal(ran(runTheme, "use", { name: "nord" }).code, 0);
     assert.equal(read(path.join(older, "config.json")).theme, "nord");
     assert.ok(!fs.existsSync(path.join(folder, "config.json")));
@@ -205,6 +207,12 @@ linuxTest("theme list says how many more themes the older folder has, on stderr 
     for (const { said } of told) assert.equal(said, `ardia theme list: 2 more themes are in ${older}. To list them here: mkdir -p ${folder}/themes && cp -n ${older}/*.json ${folder}/themes/\n`);
     put(path.join(folder, "themes", "nord.json"), { dark: {} });
     assert.match(ran(runTheme, "list", {}).said, /1 more theme is in .* To list it here/);
+    fs.rmSync(older, { recursive: true });
+    fs.symlinkSync("themes", older);
+    for (const json of [false, true]) {
+      const { code, said } = ran(runTheme, "list", { json }, json);
+      assert.deepEqual({ code, said }, { code: 0, said: "" }, "an older folder that can't be read doesn't fail the list");
+    }
   });
 });
 

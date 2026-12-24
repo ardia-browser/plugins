@@ -487,7 +487,7 @@ const HANDLERS: Record<string, Handler> = {
 function noteLegacy(verb: string, where: Places, existed: boolean, io: Io): void {
   if (io.broken || where.legacy === undefined || !files.legacySettings(where)) return;
   if (!lexists(where.config)) {
-    const copy = `cp -rn ${quoteShellWord(`${where.legacy.folder}/.`)} ${quoteShellWord(`${where.folder}/`)}`;
+    const copy = `mkdir -p ${quoteShellWord(where.folder)} && cp -rn ${quoteShellWord(`${where.legacy.folder}/.`)} ${quoteShellWord(`${where.folder}/`)}`;
     io.complain(`ardia config: Ardia doesn't read the settings in ${where.legacy.config}. To use them: ${copy}`);
   } else if (!existed || verb === "path" || verb === "check") {
     io.complain(`ardia config: Ardia reads ${where.config}, not the settings in ${where.legacy.config}`);

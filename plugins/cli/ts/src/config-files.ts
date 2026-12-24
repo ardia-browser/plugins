@@ -120,7 +120,8 @@ export function themePlaces(where: Places, name?: Value): Places {
     if (isFile(legacy.theme(name))) return legacy;
   }
   try {
-    return isThemeName(readObject(legacy.config, CONFIG_FILE).get("theme")) ? legacy : where;
+    const theme = readObject(legacy.config, CONFIG_FILE).get("theme");
+    return isThemeName(theme) || (name === "none" && theme !== undefined) ? legacy : where;
   } catch {
     return where;
   }

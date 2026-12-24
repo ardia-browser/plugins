@@ -106,8 +106,13 @@ function copyThemes(where: Places, from: string): string {
 
 function noteLegacy(where: Places, io: Io): void {
   if (io.broken || where.legacy === undefined) return;
-  const here = new Set(files.themeNames(where));
-  const more = files.themeNames(where.legacy).filter((name) => !here.has(name)).length;
+  let more: number;
+  try {
+    const here = new Set(files.themeNames(where));
+    more = files.themeNames(where.legacy).filter((name) => !here.has(name)).length;
+  } catch {
+    return;
+  }
   if (more === 0) return;
   io.complain(`ardia theme list: ${more} more ${more === 1 ? "theme is" : "themes are"} in ${where.legacy.themes}. To list ${more === 1 ? "it" : "them"} here: ${copyThemes(where, `${quoteShellWord(where.legacy.themes)}/*.json`)}`);
 }
