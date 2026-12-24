@@ -62,7 +62,7 @@ const SCHEMED = /^[a-z][a-z0-9+.-]*:\/\//iu;
 const HOSTED = /^(localhost|[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)+)(:\p{Nd}+)?\//iu;
 export const SAVE_FLAGS: Flags = { "--from": "value", "--to": "value", "--param": "multi", "--output": "value", "--description": "value", "--actions": "bool", "--fixture": "value" };
 export const RUN_FLAGS: Flags = {
-  "--param": "multi", "--fields": "value", "--where": "multi", "--limit": "value", "--site": "value", "--timeout": "value", "--replay": "bool", "--yes": "bool", "--fixture": "value",
+  "--param": "multi", "--fields": "value", "--where": "multi", "--limit": "value", "--site": "value", "--timeout": "value", "--replay": "bool", "--get-only": "bool", "--yes": "bool", "--fixture": "value",
 };
 export const HEAL_FLAGS: Flags = { "--site": "value", "--step": "value", "--selector": "value", "--role": "value", "--name": "value", "--patch": "value", "--apply": "bool", "--clear": "bool" };
 const SITE_FLAGS: Flags = { "--site": "value" };

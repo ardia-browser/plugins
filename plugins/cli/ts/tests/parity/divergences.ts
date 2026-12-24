@@ -27,7 +27,7 @@ export const RULES: Record<string, string> = {
   "error-remedy":
     "the `(code)` tag the client adds at the end of a `✗` failure, the `  remedy: <command>` line after it, a `--json` failure's `\"remedy\"` key and the `remedy_shown` and `did_you_mean` telemetry flags are dropped from what the program printed and sent, since the captured outcomes predate them (src/browse/remedies.ts)",
   "skill-docs":
-    "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the raw CDP part of references/automation.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
+    "the shipped skill's generated parts changed (the command index in SKILL.md, the error code table in references/troubleshooting.md, the raw CDP part of references/automation.md, GET-only refusal in references/flows.md, the new references/commands.md and the marker's content hash): the current text reads as the captured one (fixtures/frozen), commands.md and the marker's `hash` are dropped, and `output_chars` moves by the difference",
   "help-text": "the top-level help (fixtures/frozen/root-help.json), the browse overview, and the command help entries that changed read as the captured ones (fixtures/frozen/browse-help.json), with `output_chars` moved by the difference",
   "linux-gpui": "Linux now reads nested Chromium profiles. Check their complete captured profile outcomes with the Linux control diagnostic for invalid control files.",
   "manifest-v3": "manifest 3 is now validated rather than refused as needing a newer Ardia (src/plugin-v3.ts)",
@@ -79,6 +79,17 @@ function frozenSwaps(): Swap[] {
     { now: shipped.get("references/script.md") as string, then: readFileSync(join(FROZEN, "script.md"), "utf8") },
     { now: shipped.get("references/troubleshooting.md") as string, then: readFileSync(join(FROZEN, "troubleshooting.md"), "utf8") },
     { now: shipped.get("references/automation.md") as string, then: readFileSync(join(FROZEN, "automation.md"), "utf8") },
+    {
+      now: "For any `flow run --get-only` failure, report it and stop. Retry only an eligible saved GET with `--get-only`\n" +
+        "when a retry is appropriate. If the request was interrupted, first check whether it reached the site.\n" +
+        "Page actions require separate authorization for a saved-GET-only task.\n\n",
+      then: "",
+    },
+    {
+      now: "| `flow_not_get` with `--get-only` | stop and report the refusal. Retry only with an eligible saved GET and keep `--get-only`. |\n" +
+        "| other `flow_not_get` | the request isn't a GET. If it failed on save, use the page only when the task permits page actions. |",
+      then: "| `flow_not_get` | the answer came from a POST: flows can't hold it, do it in the page |",
+    },
     { now: shipped.get("references/config.md") as string, then: readFileSync(join(FROZEN, "config.md"), "utf8") },
     { now: OVERVIEW, then: help.overview },
   ];

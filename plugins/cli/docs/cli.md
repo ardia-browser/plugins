@@ -1465,7 +1465,9 @@ can't be saved (`flow_not_get`), and GraphQL over GET works only when its URL va
   origin, a header other than a CORS-safelisted `accept`, a param name, example or item field that isn't a short
   identifier or value, a description over 120 characters or with a line break, a step command that isn't a short list
   of words, or a missing output request.
-- **`flow run <name> [--param k=v]… [--fields a,b.c] [--where f=v]… [--limit n] [--site s] [--timeout 60s]`.**
+- **`flow run <name> [--param k=v]… [--fields a,b.c] [--where f=v]… [--limit n] [--site s] [--timeout 60s] [--get-only]`.**
+  Use `--get-only` in unattended runs to refuse action flows and `--replay` before opening or using a page, even
+  with `--yes` (`flow_not_get`). Request flows still use the existing GET path and normal page loading.
   Unknown params fail with the list of real ones; a param with no example must be given. Values are encoded for where
   they land, and the filled URL must still parse and sit on a listed origin (`off_site`). The request is sent with
   `fetch(url, {method: "GET", credentials: "include", cache: "no-store", redirect: "manual"})` with no header but the
@@ -1475,7 +1477,9 @@ can't be saved (`flow_not_get`), and GraphQL over GET works only when its URL va
   lands off the flow's origins (a sign-in page) is `redirected`. No body is ever sent and cookies stay in Ardia.
   There is no direct-HTTP tier (it would need the cookies through `Network.getCookies`, which the token policy
   refuses) and no command replay.
-- **Outcomes.** One answer, checked once; every failure says to drive the page instead: a redirect is `redirected`
+- **Outcomes.** One answer is checked once. With `--get-only`, report a failure and stop. Retry only with
+  `--get-only` when appropriate, and after `fetch_interrupted` first check whether the request reached the site.
+  Other runs can suggest using the page. A redirect is `redirected`
   (a flow never follows one), a 401 or 403 `auth_expired` (or `credential_not_sendable` for a request recorded with
   a stripped credential header), 429 `rate_limited` (`data.retryAfter`), a bot-check page `blocked`, another status
   `http_error`, a network or CORS failure `fetch_failed`, a page that navigated or closed while the GET was in flight
