@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { constants } from "node:os";
 import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
+import { CONTROL_OFF_HELP } from "../protocol.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
@@ -370,6 +371,7 @@ export async function fromControl(
     if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
       throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
+    if (error.message === CONTROL_OFF_HELP) throw new EndpointError(CONTROL_OFF_HELP);
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
   }

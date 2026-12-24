@@ -4,11 +4,14 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
+import { controlCall, ControlRefused } from "../src/browse/state/apptabs.ts";
+import { ControlLink } from "../src/browse/state/controllink.ts";
 import { ControlFailure, HELLO_WAIT, NOT_REACHABLE, withSession } from "../src/control.ts";
 import { Service } from "../src/hooks/service.ts";
 import { type Value } from "../src/json.ts";
-import { connectStream, Stopped, Unreachable } from "../src/stream.ts";
-import { FakeArdia, until } from "./fake-ardia.ts";
+import { CONTROL_OFF_HELP } from "../src/protocol.ts";
+import { connectStream, MethodError, Stopped, Unreachable } from "../src/stream.ts";
+import { FakeArdia, FakeError, until } from "./fake-ardia.ts";
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "hw-")));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -218,9 +221,12 @@ test("Ardia's answer to the prompt, sent as an id-null error before it closes, i
     );
     await assert.rejects(
       withSession(off.dir, async () => "answered", quick),
-      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `${NOT_REACHABLE} (Control is off.)`,
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === CONTROL_OFF_HELP,
     );
-    await assert.rejects(connectStream(socketOf(off), caller, undefined, quick), (error: unknown) => error instanceof Unreachable && error.message === `${NOT_REACHABLE} (Control is off.)`);
+    await assert.rejects(connectStream(socketOf(off), caller, undefined, quick), (error: unknown) => error instanceof Unreachable && error.message === CONTROL_OFF_HELP);
+    const refusedOff = (error: unknown) => error instanceof ControlRefused && error.code === "refused" && error.message === CONTROL_OFF_HELP;
+    await assert.rejects(controlCall(socketOf(off), null, "windows", null, 5), refusedOff);
+    await assert.rejects(ControlLink.open(socketOf(off), null), refusedOff);
     await assert.rejects(
       withSession(malformed.dir, async () => "answered", quick),
       (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.message === `${NOT_REACHABLE} (Ardia closed the connection)`,
@@ -230,6 +236,37 @@ test("Ardia's answer to the prompt, sent as an id-null error before it closes, i
     await off.stop();
     await malformed.stop();
     await full.stop();
+  }
+});
+
+test("control being off is explained when it answers the hello or a later call", async () => {
+  const quick = { noticeAfter: 30, limit: 5, say: () => {} };
+  const dir = path.join(scratch, "off");
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const ardia = await new FakeArdia(path.join(dir, "ArdiaControl.sock")).start();
+  const off = () => new FakeError("failed", "Control is off.");
+  try {
+    ardia.replies.set("windows", off);
+    await assert.rejects(
+      withSession(dir, (session) => session.call("windows", undefined), quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "method" && error.failure.code === "failed" && error.failure.message === CONTROL_OFF_HELP,
+    );
+    const stream = await connectStream(ardia.path, caller, undefined, quick);
+    await assert.rejects(stream.call("windows"), (error: unknown) => error instanceof MethodError && error.code === "failed" && error.message === CONTROL_OFF_HELP);
+    stream.close();
+    ardia.replies.set("apply", off);
+    await assert.rejects(controlCall(ardia.path, null, "apply", null, 5), (error: unknown) => error instanceof ControlRefused && error.code === "failed" && error.message === CONTROL_OFF_HELP);
+    ardia.replies.set("hello", off);
+    await assert.rejects(
+      withSession(dir, async () => "answered", quick),
+      (error: unknown) => error instanceof ControlFailure && error.failure.kind === "unreachable" && !error.failure.sent && error.failure.message === CONTROL_OFF_HELP,
+    );
+    await assert.rejects(connectStream(ardia.path, caller, undefined, quick), (error: unknown) => error instanceof Unreachable && !error.sent && error.message === CONTROL_OFF_HELP);
+    const explainsOff = (error: unknown) => error instanceof ControlRefused && error.code === "unreachable" && error.message === CONTROL_OFF_HELP;
+    await assert.rejects(controlCall(ardia.path, null, "windows", null, 5), explainsOff);
+    await assert.rejects(ControlLink.open(ardia.path, null), explainsOff);
+  } finally {
+    await ardia.stop();
   }
 });
 

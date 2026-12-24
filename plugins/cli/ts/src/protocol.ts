@@ -3,6 +3,14 @@ export const MIN_APP_PROTOCOL = 1;
 export const SOCKET_FILE = "ArdiaControl.sock";
 export const MAX_LINE_BYTES = 1024 * 1024;
 
+const CONTROL_OFF = "Control is off.";
+export const CONTROL_OFF_HELP =
+  "Ardia is running, but control is off. Turn on Command Line in Settings › Plugins, or Settings › Advanced › Let programs control Ardia where Command Line isn't installed.";
+
+export function explained(message: string): string {
+  return message === CONTROL_OFF ? CONTROL_OFF_HELP : message;
+}
+
 export type ErrorCode =
   | "bad_request"
   | "unknown_method"

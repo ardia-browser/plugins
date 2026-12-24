@@ -6,7 +6,7 @@ import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
-import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
+import { CONTROL_OFF_HELP, explained, MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
 import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
@@ -269,13 +269,18 @@ async function callOn(connection: Connection, method: string, params: Value | un
 }
 
 export function turnedAwayText(code: string, message: string): string {
-  return code === "refused" ? `Ardia didn't let this program control it (${message})` : `${NOT_REACHABLE} (${message})`;
+  if (code === "refused") return `Ardia didn't let this program control it (${message})`;
+  return explained(message) === CONTROL_OFF_HELP ? CONTROL_OFF_HELP : `${NOT_REACHABLE} (${message})`;
+}
+
+export function helloFailedText(message: string): string {
+  return message === CONTROL_OFF_HELP ? message : `${NOT_REACHABLE} (hello failed: ${message})`;
 }
 
 function methodFailure(error: Value): Failure {
   const code = field(error, "code");
   const message = field(error, "message");
-  return { kind: "method", code: truthy(code) ? strOf(code) : "failed", message: truthy(message) ? strOf(message) : "failed" };
+  return { kind: "method", code: truthy(code) ? strOf(code) : "failed", message: truthy(message) ? explained(strOf(message)) : "failed" };
 }
 
 function spokenProtocol(info: Value): string {
@@ -292,7 +297,7 @@ async function hello(connection: Connection, name: string, callerWire: Value, wa
     if (!(error instanceof ControlFailure)) throw error;
     const failure = error.failure;
     if (failure.kind === "method" && failure.code === "unsupported_protocol") throw new ControlFailure({ kind: "incompatible", message: failure.message });
-    if (failure.kind === "method") throw unreachable(`hello failed: ${failure.message}`);
+    if (failure.kind === "method") throw new ControlFailure({ kind: "unreachable", message: helloFailedText(failure.message), sent: false });
     throw marked(error, false);
   } finally {
     clearTimeout(noticeTimer);

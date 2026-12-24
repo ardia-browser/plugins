@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { cachedCaller } from "./caller.ts";
 import { dumps, parseText, type Value } from "./json.ts";
 import { home, join } from "./paths.ts";
-import { PROTOCOL } from "./protocol.ts";
+import { CONTROL_OFF_HELP, explained, PROTOCOL } from "./protocol.ts";
 
 export const REMOTE_PROTOCOL_VERSION = "ardia-remote-v1";
 export const REMOTE_PAIRING_SCHEME = "ardia-remote";
@@ -468,9 +468,9 @@ export async function openRemoteSession(
             if (replyId !== 1n) return;
             if (err instanceof Map) {
               const code = String(err.get("code") ?? "failed");
-              const message = String(err.get("message") ?? "hello failed");
+              const message = explained(String(err.get("message") ?? "hello failed"));
               const kind = code === "unsupported_protocol" ? "incompatible" : "unreachable";
-              closeAll(new RemoteCallError(kind, kind === "incompatible" ? message : `hello failed: ${message}`, code, false));
+              closeAll(new RemoteCallError(kind, kind === "incompatible" || message === CONTROL_OFF_HELP ? message : `hello failed: ${message}`, code, false));
               return;
             }
             clearTimeout(openTimer);
@@ -519,7 +519,7 @@ export async function openRemoteSession(
           clearTimeout(cur.timer);
           if (err instanceof Map) {
             const code = String(err.get("code") ?? "failed");
-            const message = String(err.get("message") ?? "failed");
+            const message = explained(String(err.get("message") ?? "failed"));
             cur.reject(new RemoteCallError("method", message, code, true));
             return;
           }
