@@ -24,9 +24,18 @@ function errorText(error: OsError): string {
   return `${name}${error.strerror ?? error.text()}`;
 }
 
-export function guarded(prefix: string, handler: Handler, args: Args, io: Io): number {
+export function guarded(
+  prefix: string,
+  handler: Handler,
+  args: Args,
+  io: Io,
+  resolveWhere?: (where: Places) => Places,
+): number {
+  let where: Places | undefined;
   try {
-    return handler(args, files.places(args["data_dir"] as string | undefined), io);
+    const base = files.places(args["data_dir"] as string | undefined);
+    where = resolveWhere ? resolveWhere(base) : base;
+    return handler(args, where, io);
   } catch (error) {
     if (error instanceof ConfigError) {
       io.noteError(error.message.startsWith("unknown setting") ? "unknown_setting" : "config_error");
@@ -43,6 +52,11 @@ export function guarded(prefix: string, handler: Handler, args: Args, io: Io): n
       return 1;
     }
     throw error;
+  } finally {
+    if (!io.broken && where !== undefined) {
+      const notice = files.legacyFolderNotice(where);
+      if (notice !== undefined) io.complain(`${prefix}: ${notice}`);
+    }
   }
 }
 
@@ -95,21 +109,27 @@ function configInit(_args: Args, where: Places, io: Io): number {
     mkdirs(folder, true, true);
     io.say(`created ${folder}/`);
   }
-  create(where.config, files.dump(files.newConfig()), io);
+  create(where.config, files.dump(files.newConfig(where)), io);
   for (const name of [files.CONFIG_SCHEMA, files.THEME_SCHEMA]) {
     const target = join(where.folder, name);
-    const source = join(where.data, files.SCHEMA_FOLDER, name);
     if (lexists(target)) {
       io.say(`kept ${target}`);
       continue;
     }
-    let text: string;
-    try {
-      files.readObject(source, source);
-      text = files.readText(source);
-    } catch (error) {
-      if (!(error instanceof OsError && error.notFound)) throw error;
-      io.complain(`ardia config: no ${name} in ${parentOf(source)} yet; Ardia writes it at launch and copies it here`);
+    const sources = where.writtenSchemas(name);
+    let text: string | undefined;
+    for (const source of sources) {
+      try {
+        files.readObject(source, source);
+        text = files.readText(source);
+        break;
+      } catch (error) {
+        if (error instanceof ConfigError && source !== sources[0]) io.complain(`ardia config: skipped ${error.message}`);
+        else if (!(error instanceof OsError && error.notFound)) throw error;
+      }
+    }
+    if (text === undefined) {
+      io.complain(`ardia config: no ${name} in ${parentOf(sources[0] as string)} yet; Ardia writes it at launch and copies it here`);
       continue;
     }
     create(target, text, io);
@@ -375,7 +395,7 @@ function editorCommand(): [string[], boolean] {
 function configEdit(args: Args, where: Places, io: Io): number {
   if (!lexists(where.config)) {
     mkdirs(where.folder, true, true);
-    create(where.config, files.dump(files.newConfig()), io);
+    create(where.config, files.dump(files.newConfig(where)), io);
   }
   const [command, waits] = editorCommand();
   const program = command[0] as string;
