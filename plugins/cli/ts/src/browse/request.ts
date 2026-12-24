@@ -1,9 +1,10 @@
 import { buildStamp } from "../version.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
-import { fstatSync } from "node:fs";
-import { dataRoot, installedDataDir } from "../control.ts";
-import { LINUX } from "../paths.ts";
+import { existsSync, fstatSync, mkdirSync, statSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
+import { dataRoot, installedDataDir, namedDataRoot } from "../control.ts";
+import { codeOf, LINUX, uid } from "../paths.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
@@ -184,7 +185,22 @@ export function urlsWithSecrets(ws: string | undefined): string[] {
 }
 
 export function rootOf(endpoint: Endpoint): string {
-  return dataRoot(endpoint.dataDir);
+  const root = dataRoot(endpoint.dataDir);
+  if (namedDataRoot(endpoint.dataDir) === undefined) makeDefaultDataDir(root);
+  return root;
+}
+
+function makeDefaultDataDir(root: string): void {
+  if (!isAbsolute(root)) return;
+  let nearest = root;
+  while (!existsSync(nearest) && dirname(nearest) !== nearest) nearest = dirname(nearest);
+  const owner = statSync(nearest).uid;
+  if (owner !== uid() && owner !== 0) return;
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    if (codeOf(error) === undefined) throw error;
+  }
 }
 
 export function wsKey(url: string): string {
