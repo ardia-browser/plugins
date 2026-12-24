@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { existsSync, constants as fsConstants, lstatSync, mkdirSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { readPrivateJson, writePrivateJson } from "./paths.ts";
 import { constants } from "node:os";
+import { isAbsolute } from "node:path";
+import { installedDataDir, namedDataRoot } from "../control.ts";
 import { codeOf, errnoOf, join, uid } from "../paths.ts";
 import { close, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
@@ -48,6 +50,20 @@ function browseRefusal(root: string): BrowseError | undefined {
   if (info.uid !== uid()) return new BrowseError(`${DIR_NAME} belongs to another user`, 1, undefined, "unsafe_path");
   if ((info.mode & 0o077) !== 0) return new BrowseError(`${DIR_NAME} must be private (mode 0700)`, 1, undefined, "unsafe_path");
   return undefined;
+}
+
+export function browseRoot(dataDir: string | undefined): string {
+  const named = namedDataRoot(dataDir);
+  if (named !== undefined) return named;
+  const installed = installedDataDir();
+  if (isAbsolute(installed)) createMissingRoot(installed);
+  return installed;
+}
+
+function createMissingRoot(root: string): void {
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  } catch {}
 }
 
 export function openBrowseDir(root: string): Dir {
