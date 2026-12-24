@@ -1350,7 +1350,12 @@ report. They also take Playwright's `{timeout: ms}` (on `page.*` and on locators
 waits that long for its element to appear (3 s without it; with `within` the element is matched at once, as before), and it is the step's deadline for what the command waits
 on. An invalid timeout throws a TypeError before anything runs. During a script, a single CDP input event has up to
 5 s for its acknowledgement, even when the whole action has longer. If the browser never acknowledges it, the
-script reports an unknown outcome and does not retry the input. `browse('click', …)` is the command as typed, with its report. `page.evaluate(fn, ...args)` (also `page.eval`)
+script reports an unknown outcome and does not retry the input. These actions, and `upload`, `scrollIntoView` and each
+field of `fillForm`, need one element: a role name or text
+(`getByRole`, `getByText`, `text=`) that matches exactly wins over partial matches, so `{ name: 'Save' }` clicks "Save"
+rather than "Save as draft". Hidden matches don't count while one is shown. When several elements still match, the
+action does nothing and fails with `ambiguous`, listing their refs; `.first()`, `.last()`, `.nth(i)` or a ref picks one. Reads such as `.count()` and `.text()`, and the
+`click` command, still take every match or the first. `browse('click', …)` is the command as typed, with its report. `page.evaluate(fn, ...args)` (also `page.eval`)
 is `eval` of `(fn)(...args)` in the page's main world, the arguments JSON. `page.$eval(sel, fn, ...args)` calls `fn`
 with the first match (failing when none matches) and `page.$$eval(sel, fn, ...args)` with an array of every match;
 their selector is written into the expression as a literal, so `eval`'s quoting repair fixes an unquoted attribute

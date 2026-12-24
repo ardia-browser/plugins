@@ -15,6 +15,29 @@ const ROWS = Array.from({ length: 30 }, (_, i) => `<article data-task="${i % 3 =
 const PAGE = `<!doctype html><title>Models</title><button id="filter" onclick="fetch('/ok.json').then(() => { for (const a of document.querySelectorAll('article')) a.hidden = a.dataset.task !== 'text'; document.body.insertAdjacentHTML('beforeend', '<p id=done>filtered</p>'); })">Text only</button>
 <main>${ROWS}</main><iframe src="/frame.html"></iframe>`;
 const FRAME = "<!doctype html><ul><li>params: 7B</li><li>license: apache-2.0</li></ul>";
+const CHOICES = `<!doctype html><title>Choices</title>
+<button onclick="hits.push('save as draft')">Save as draft</button><button onclick="hits.push('save')">Save</button>
+<button onclick="hits.push('approve invoice')">Approve</button><button onclick="hits.push('approve refund')">Approve</button>
+<label>Email confirmation <input id="confirm"></label><label>Email <input id="email"></label>
+<label>Phone <input id="home"></label><label>Phone <input id="work"></label>
+<label><input type="checkbox" id="terms">Agree</label><label><input type="checkbox" id="news">Agree</label>
+<select id="first"><option>S</option><option>M</option></select><select id="second"><option>S</option><option>M</option></select>
+<div id="host"></div><script>hits = []; host.attachShadow({ mode: 'open' }).innerHTML = '<i>widget</i>'</script>`;
+const TIES: Record<string, string> = {
+  "/secret.html": `<input type="password"><input type="password"><script>document.querySelector('input').value = 'hunter2-dummy'</script>`,
+  "/hidden.html": `<label style="display:none">Email <input id="ghost"></label><label>Email <input id="real"></label>`,
+  "/named.html": `<button aria-label="Approve" onclick="hits.push('one')">Approve it</button><button aria-label="Approve" onclick="hits.push('two')">Approve it</button><script>hits = []</script>`,
+  "/files.html": `<input type="file" id="f1"><input type="file" id="f2">`,
+  "/shadow.html": `<div></div><div></div><script>hits = []; for (const [i, host] of [...document.querySelectorAll('div')].entries()) { const b = document.createElement('button'); b.textContent = 'Go ' + i; b.onclick = () => hits.push(i); host.attachShadow({ mode: 'open' }).append(b); }</script>`,
+  "/country.html": `<label>Country <select><option>x</option><option>US</option></select></label><label>Country code <select><option>x</option><option>US</option></select></label>`,
+  "/hidden-country.html": `<label style="display:none">Country <select><option>x</option><option>US</option></select></label><label>Country code <input id="code"></label>`,
+  "/suffix.html": `<span id="l1">Save<span style="display:none"> now</span></span><button aria-labelledby="l1" onclick="hits.push('save')"></button><button onclick="hits.push('draft')">Save as draft</button><script>hits = []</script>`,
+  "/spacing.html": `<label for="a"><div>Email</div><div>address</div></label><input id="a"><label for="b">Email</label><input id="b">`,
+  "/promote.html": `<span id="l">Save <select><option> as draft</option></select></span><button aria-labelledby="l" onclick="hits.push('draft')"></button><button onclick="hits.push('save')">Save</button><script>hits = []</script>`,
+  "/mixed.html": `<button onclick="hits.push('light')">Go</button><div></div><script>hits = []; const b = document.createElement('button'); b.textContent = 'Go'; b.onclick = () => hits.push('shadow'); document.querySelector('div').attachShadow({ mode: 'open' }).append(b)</script>`,
+  "/repair.html": `<label>Email confirmation <input id="confirm"></label><label>Email <input id="email"></label><label>Other <input id="other"></label>
+<script>document.getElementById('other').addEventListener('input', () => { const next = document.createElement('input'); next.id = 'email'; document.getElementById('email').replaceWith(next); }, { once: true })</script>`,
+};
 
 let root = "";
 let chrome: ChildProcess | null = null;
@@ -59,7 +82,7 @@ describe.skipIf(!CHROME)("browse script against headless Chrome", () => {
     fs.mkdirSync(path.join(root, "home"));
     fs.mkdirSync(path.join(root, "data"), { mode: 0o700 });
     server = http.createServer((request, response) => {
-      const body = request.url === "/frame.html" ? FRAME : request.url === "/ok.json" ? "{}" : PAGE;
+      const body = request.url === "/frame.html" ? FRAME : request.url === "/choices.html" ? CHOICES : TIES[request.url ?? ""] ?? (request.url === "/ok.json" ? "{}" : PAGE);
       response.writeHead(200, { "content-type": request.url === "/ok.json" ? "application/json" : "text/html" });
       response.end(body);
     });
@@ -218,5 +241,85 @@ describe.skipIf(!CHROME)("browse script against headless Chrome", () => {
     const next = await script("return [state.rows, await page.title()];", "--json");
     expect(next.status).toBe(0);
     expect(JSON.parse(next.out).data.value).toEqual([[1, 2], "Models"]);
+  });
+
+  test("a locator action takes the exact name over a partial one and refuses several matches", async () => {
+    expect((await browse(["open", `${origin}/choices.html`])).status).toBe(0);
+    const done = await script(`
+      const tried = async (act) => { try { await act(); return 'ok'; } catch (e) { return e.code + ': ' + e.message.split('\\n')[0]; } };
+      const clicked = () => page.evaluate(() => hits.splice(0));
+      const values = () => page.$$eval('input, select', (all) => all.map((el) => el.type === 'checkbox' ? el.checked : el.value));
+      const out = [];
+      for (const act of [
+        () => page.getByRole('button', { name: 'Save' }).click(),
+        () => page.getByText('Save').click(),
+        () => page.getByRole('button', { name: 'Approve' }).click(),
+        () => page.getByRole('button', { name: 'Approve', exact: true }).click(),
+        () => page.getByRole('button', { name: 'Approve' }).nth(1).click(),
+        () => page.getByRole('button', { name: 'Approve' }).first().click(),
+      ]) out.push([await tried(act), await clicked()]);
+      for (const act of [
+        () => page.getByRole('textbox', { name: 'Email' }).fill('me@example.com'),
+        () => page.getByLabel('Phone').fill('555'),
+        () => page.getByRole('checkbox', { name: 'Agree' }).check(),
+        () => page.locator('select').selectOption('M'),
+      ]) out.push(await tried(act));
+      out.push(await values(), await page.getByRole('button', { name: 'Approve' }).count(), await page.getByRole('button', { name: 'Save' }).text());
+      return out;
+    `, "--json");
+    expect(done.status).toBe(0);
+    const tie = "Use .first(), .last() or .nth(n), or one of their refs:";
+    expect(JSON.parse(done.out).data.value).toEqual([
+      ["ok", ["save"]],
+      ["ok", ["save"]],
+      [`ambiguous: 2 buttons are named exactly "Approve", so nothing was clicked. ${tie}`, []],
+      [`ambiguous: 2 buttons match this locator, so nothing was clicked. ${tie}`, []],
+      ["ok", ["approve refund"]],
+      ["ok", ["approve invoice"]],
+      "ok",
+      `ambiguous: 2 elements match this locator, so nothing was done. ${tie}`,
+      `ambiguous: 2 checkboxs are named exactly "Agree", so nothing was done. ${tie}`,
+      `ambiguous: 2 elements match "select", so nothing was done. ${tie}`,
+      ["", "me@example.com", "", "", false, false, "S", "S"],
+      2,
+      "Save as draft",
+    ]);
+  });
+
+  test("a locator action counts only shown matches, across shadow roots, and lists no field value", async () => {
+    fs.writeFileSync(path.join(root, "upload.txt"), "x");
+    const tried = "const tried = async (act) => { try { await act(); return 'ok'; } catch (e) { return e.code + ': ' + e.message; } };";
+    const run = async (url: string, source: string) => {
+      expect((await browse(["open", `${origin}${url}`])).status).toBe(0);
+      const done = await script(`${tried} ${source}`, "--json");
+      expect(done.status).toBe(0);
+      return JSON.parse(done.out).data.value;
+    };
+    const secret = await run("/secret.html", "return await tried(() => page.locator('input[type=password]').fill('x'));");
+    expect(secret).toStartWith("ambiguous: ");
+    expect(secret).not.toContain("hunter2");
+    expect(await run("/hidden.html", "return [await tried(() => page.getByLabel('Email').fill('typed')), await page.$$eval('input', (all) => all.map((el) => el.value))];")).toEqual(["ok", ["", "typed"]]);
+    expect((await run("/files.html", "return [await tried(() => page.setInputFiles('input[type=file]', 'upload.txt')), await page.$$eval('input', (all) => all.map((el) => el.files.length))];"))[1]).toEqual([0, 0]);
+    expect((await run("/shadow.html", "return [await tried(() => page.locator('button').click()), await page.evaluate(() => hits)];"))[1]).toEqual([]);
+    expect(await run("/choices.html", "return [await tried(() => page.getByRole('button', { name: 'Save' }).filter({ hasText: 'Save' }).click()), await tried(() => page.fill('Phone', '555')), await page.evaluate(() => hits), await page.$$eval('#home, #work', (all) => all.map((el) => el.value))];")).toEqual(["ok", expect.stringMatching(/^ambiguous: /), ["save"], ["", ""]]);
+    expect(await run("/country.html", "return [await tried(() => page.getByRole('combobox', { name: 'Country' }).selectOption('US')), await page.$$eval('select', (all) => all.map((el) => el.value))];")).toEqual(["ok", ["US", "x"]]);
+    expect(await run("/hidden-country.html", "return [await tried(() => page.fill('Country', 'US')), await page.$$eval('select, input', (all) => all.map((el) => el.value))];")).toEqual(["ok", ["x", "US"]]);
+    expect(await run("/suffix.html", "return [await tried(() => page.getByRole('button', { name: 'Save' }).click()), await page.evaluate(() => hits)];")).toEqual(["ok", ["save"]]);
+    expect(await run("/spacing.html", "return [await tried(() => page.fill('Email address', 'me@example.com')), await page.$$eval('input', (all) => all.map((el) => el.value))];")).toEqual(["ok", ["me@example.com", ""]]);
+    expect(await run("/promote.html", "return [await tried(() => page.getByRole('button', { name: 'Save' }).click()), await page.evaluate(() => hits)];")).toEqual(["ok", ["save"]]);
+    expect(await run("/mixed.html", "return [await tried(() => page.locator('button').click()), await page.evaluate(() => hits), await page.locator('button').count()];")).toEqual(["ok", ["light"], 1]);
+    expect(await run("/repair.html", "return [await tried(() => page.fillForm([[page.getByRole('textbox', { name: 'Email' }), 'me@example.com'], ['#other', 'x']])), await page.$$eval('input', (all) => all.map((el) => el.value))];")).toEqual(["ok", ["", "me@example.com", "x"]]);
+    expect((await browse(["open", `${origin}/named.html`])).status).toBe(0);
+    const ref = /ref=(e\d+)/.exec((await browse(["snapshot", "-i"])).out)?.[1];
+    expect((await script("return await page.getByRole('button', { name: 'Approve' }).click().catch((e) => e.code);", "--json")).out).toContain("ambiguous");
+    expect((await browse(["click", `@${ref}`])).status).toBe(0);
+    expect(JSON.parse((await script("return await page.evaluate(() => hits);", "--json")).out).data.value).toEqual(["one"]);
+  });
+
+  test("a plain click on a selector that matches several still takes the first", async () => {
+    expect((await browse(["open", `${origin}/choices.html`])).status).toBe(0);
+    expect((await browse(["click", "button"])).status).toBe(0);
+    const clicked = await script("return await page.evaluate(() => hits);", "--json");
+    expect(JSON.parse(clicked.out).data.value).toEqual(["save as draft"]);
   });
 });

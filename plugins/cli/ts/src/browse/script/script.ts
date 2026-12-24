@@ -275,10 +275,12 @@ async function answerCall(
   target: string | null = null,
   runHeals?: string[],
   stepTimeoutMs: number | null = null,
+  oneMatch = false,
 ): Promise<Answer> {
   const name = canonical(argv[0] as string);
   const options: Record<string, unknown> = light ? { settle_only: true } : {};
   if (full) options["full"] = true;
+  if (oneMatch) options["one_match"] = true;
   if (stepTimeoutMs !== null) {
     options["timeout_ms"] = stepTimeoutMs;
     options["step_timeout_ms"] = stepTimeoutMs;
@@ -921,6 +923,7 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
   const extra = request["options"];
   const full = extra !== null && typeof extra === "object" && !Array.isArray(extra) && (extra as Record<string, unknown>)["full"] === true;
   const stepTimeoutMs = stepTimeoutOf(request);
+  const oneMatch = request["oneMatch"] === true;
   let ok = false;
   try {
     const answer = await run.runGated(target, exclusive, (resolved, final) =>
@@ -931,12 +934,12 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
           if (!exclusive) await run.settle(name, words.slice(1), resolved);
           if (run.moved(target, resolved)) return run.regate(final, index);
           return withTargetHold(run, target, index, async (): Promise<Answer | typeof MOVED> => {
-            let out = await answerCall(run.ctx, words, index, light, full, target, run.heals, stepTimeoutMs);
+            let out = await answerCall(run.ctx, words, index, light, full, target, run.heals, stepTimeoutMs, oneMatch);
             if (!out.ok && out.code === "tab_moved" && run.moved(target, resolved)) return run.regate(final, index);
             if (!out.ok && out.code === "no_session_tab" && target === null && name !== "open" && name !== "tab") {
               try {
                 if (await run.adoptedElsewhere(target, resolved)) return run.regate(final, index);
-                if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null, run.heals, stepTimeoutMs);
+                if (await run.adoptActiveTab()) out = await answerCall(run.ctx, words, index, light, full, null, run.heals, stepTimeoutMs, oneMatch);
               } catch (error) {
                 out = pageFailure(error, index);
               }
@@ -1226,7 +1229,7 @@ async function serveFillForm(run: ScriptRun, request: Request): Promise<Answer> 
           return withTargetHold(run, boundTarget, index, async (): Promise<Answer | typeof MOVED> => {
             let mutated = false;
             const runBatch = async (bound: string | null): Promise<Answer> => {
-              const sub = new Ctx(run.ctx.state, { ...run.ctx.options, no_changes: false, settle_only: true }, run.ctx.cwd, run.ctx.env, null, "fill");
+              const sub = new Ctx(run.ctx.state, { ...run.ctx.options, no_changes: false, settle_only: true, one_match: true }, run.ctx.cwd, run.ctx.env, null, "fill");
               if (bound !== null) sub.boundTarget = bound;
               run.ctx.state.scriptsRunning += 1;
               try {

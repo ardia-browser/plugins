@@ -725,9 +725,10 @@
       return answer;
     };
     const pCall = (argv, options, timeoutMs = null) =>
-      request("call", bind({ argv: argv.flat().map(String), light: true, receipt: Boolean(options && options.receipt), ...(timeoutMs === null ? {} : { timeout_ms: timeoutMs }) })).then(track);
+      request("call", bind({ argv: argv.flat().map(String), light: true, oneMatch: true, receipt: Boolean(options && options.receipt), ...(timeoutMs === null ? {} : { timeout_ms: timeoutMs }) })).then(track);
     const pCallWith = (argv, extra) => request("call", bind({ argv: argv.flat().map(String), ...(extra ? { options: extra } : {}) })).then(track);
     const pBrowse = (...argv) => request("call", bind({ argv: argv.flat().map(String) })).then(track);
+    const pOne = (...argv) => request("call", bind({ argv: argv.flat().map(String), oneMatch: true })).then(track);
     const pAbsolute = (url) => absoluteOn(url, pBrowse);
     const pEvalIn = (frame, via) => (fn, ...args) => request("evaluate", bind({ ...source(fn, "page.evaluate"), args, frame, via })).then(track).then(data("result"));
     const pSelectIn = (frame, op) => (selector, fn, ...args) => {
@@ -936,8 +937,8 @@
         return handle;
       },
       scroll: (direction, pixels, options) => runAct(["scroll", ...words(direction), ...words(pixels)], options),
-      upload: (selector, files) => pBrowse(["upload", selStr(selector, "page.upload()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
-      setInputFiles: (selector, files) => pBrowse(["upload", selStr(selector, "page.setInputFiles()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
+      upload: (selector, files) => pOne(["upload", selStr(selector, "page.upload()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
+      setInputFiles: (selector, files) => pOne(["upload", selStr(selector, "page.setInputFiles()"), ...(Array.isArray(files) ? files : [files]).map(String)]).then(text),
       setViewportSize: (size) => pBrowse("set", "viewport", String(coordOf(size && size.width, "width")), String(coordOf(size && size.height, "height"))).then(text),
       viewportSize: () => pEvalIn(null, "page.viewportSize")("({ width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) })"),
       cdp: async (method, params, options) => cdpAnswer(options)(await pBrowse(cdpArgv(method, params, options))),
@@ -1083,8 +1084,8 @@
         focus: (options) => pApi.focus(selector, options),
         setInputFiles: (files) => pApi.upload(selector, files),
         upload: (files) => pApi.upload(selector, files),
-        scrollIntoView: () => pBrowse("scrollintoview", selector).then(text),
-        scrollIntoViewIfNeeded: () => pBrowse("scrollintoview", selector).then(text),
+        scrollIntoView: () => pOne("scrollintoview", selector).then(text),
+        scrollIntoViewIfNeeded: () => pOne("scrollintoview", selector).then(text),
         text: () => pApi.innerText(selector),
         innerText: () => pApi.innerText(selector),
         textContent: () => pApi.innerText(selector),

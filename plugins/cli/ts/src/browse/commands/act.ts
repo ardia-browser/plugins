@@ -14,14 +14,15 @@ import { markSensitiveError, type Readback, readbackNote, secretField } from "..
 import { scrollIntoView } from "../act/pointer.ts";
 import { activeWatch, attach, deferring, navigationBusy, observe, type Reaction, TimedOut, watchReaction, within } from "../changes/observe.ts";
 import { refuseIfDialogFor, raceDialog } from "../changes/dialogs.ts";
-import { guardDrift } from "../act/drift.ts";
+import { currentIdentity, guardDrift } from "../act/drift.ts";
 import { type Report } from "../changes/report.ts";
 import { BrowseError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { inputOf } from "../input/input.ts";
-import { COMMANDS_FETCH_BYTES, COMMANDS_PAGE_TEXT_MARK } from "../js/index.ts";
+import { ACTIONS_ONE_MATCH, COMMANDS_FETCH_BYTES, COMMANDS_PAGE_TEXT_MARK } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { parseRef } from "../state/refs.ts";
+import * as pierce from "../state/pierce.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
 import { canUseNativeInput, MAX_CLICK_BATCH_DELAY_MS, MAX_CLICK_BATCH_POINTS, nativeText } from "../state/tabtools.ts";
@@ -32,7 +33,8 @@ import * as temptabs from "../state/temptabs.ts";
 import type { Ctx } from "./ctx.ts";
 import { hooks, register } from "./index.ts";
 import { leadingSelector, need, parse, SELECTOR_ALIAS, SELECTOR_FLAG, withSelector } from "./parse.ts";
-import { resolveWithin, WITHIN_FLAG } from "./find-act.ts";
+import { ambiguousMatch, MAX_LISTED, resolveWithin, WITHIN_FLAG } from "./find-act.ts";
+import { ROLE_NAMES } from "../snapshot/tree.ts";
 import { tracksBorrowedNav } from "./borrowed.ts";
 import { formatG, groupThousands, parseFloatText } from "../../util/numbers.ts";
 import { joinedWords } from "../../util/space.ts";
@@ -110,10 +112,44 @@ function withinOf(options: Record<string, unknown>): string | null {
   return within;
 }
 
+async function oneMatch(ctx: Ctx, page: Page, selector: string, element: Element, explicitSelector: boolean): Promise<Element> {
+  if (parseRef(selector) !== null) return element;
+  const frame = (ctx.state.frameFor(page) || page.mainFrame) as string;
+  const label = LABEL_FALLBACK.has(ctx.command) && labelShaped(selector) ? { first: preferLabelFirst(selector, explicitSelector), fields: FIELD_CONTROL_SELECTOR } : null;
+  const done = ctx.command === "click" || ctx.command === "dblclick" ? "clicked" : "done";
+  const matches = async (roots: Element[]): Promise<[unknown, Element[]]> => {
+    const remote = await page.call(ACTIONS_ONE_MATCH, [selector, label, ...roots], { frame, byValue: false, read: true });
+    return [remote, await page.elementsFrom(remote, frame, selector, MAX_LISTED)];
+  };
+  let [remote, found] = await matches([]);
+  if (found.length === 0) {
+    const roots = await pierce.shadowRoots(page, frame);
+    if (roots.length > 0) [remote, found] = await matches(roots);
+  }
+  if (found.length === 0) throw new BrowseError(`${selector} stopped matching while it was checked, so nothing was ${done}. Check the page and try again`, null, "not_found");
+  if (found.length === 1) return found[0] as Element;
+  const summary = await page.send("Runtime.callFunctionOn", { objectId: (remote as Record<string, unknown>)["objectId"], functionDeclaration: "function () { return this.summary; }", returnByValue: true }, { session: page.sessionFor(frame) });
+  const [count, how, wanted, role] = (summary["result"] as Record<string, unknown>)["value"] as [number, string, string | null, string | null];
+  const shown = role === null ? "element" : (ROLE_NAMES[role] ?? role);
+  const listed: { ref: string; name: string }[] = [];
+  for (const match of found) {
+    const known = ctx.state.knownRef(page, match.frame, match.backendId);
+    const seen = known === null ? await currentIdentity(page, match) : null;
+    const name = known?.name ?? (seen !== null && seen !== "ignored" ? seen.name : "");
+    listed.push({ ref: `@${known?.id ?? (seen !== null && seen !== "ignored" ? ctx.state.addRef(page, match, seen.role, name) : ctx.state.addRef(page, match))}`, name });
+  }
+  const more = count > listed.length ? ` (and ${count - listed.length} more)` : "";
+  const named = role === null ? ["show exactly", "contain the text"] : ["are named exactly", "have names containing"];
+  const said = wanted === null ? `match ${selector.length > 60 ? "this locator" : `"${selector}"`}` : `${how === "exact" ? named[0] : named[1]} "${wanted}"`;
+  const fix = how === "partial" ? "Use the full name, .first(), .last() or .nth(n), or one of their refs" : "Use .first(), .last() or .nth(n), or one of their refs";
+  throw ambiguousMatch(`${count} ${shown}s ${said}${more}`, done, fix, shown, listed);
+}
+
 export async function resolve(ctx: Ctx, selector: string, explicitSelector = false, within: string | null = null): Promise<[Page, Element]> {
   const reading = CHECKS_PRESENCE.has(ctx.command);
   if (!reading) await refuseIfDialogFor(ctx.state, selector, `\`${ctx.command}\``);
-  const [page, element] = within !== null ? await resolveWithin(ctx, selector, within) : await located(ctx, selector, reading ? 0 : ctx.appearWait(APPEAR_WAIT), explicitSelector);
+  const [page, found] = within !== null ? await resolveWithin(ctx, selector, within) : await located(ctx, selector, reading ? 0 : ctx.appearWait(APPEAR_WAIT), explicitSelector);
+  const element = ctx.options["one_match"] && within === null && !reading ? await oneMatch(ctx, page, selector, found, explicitSelector) : found;
   if (!reading) await guardDrift(page, element, selector, ctx.command);
   return [page, element];
 }
@@ -441,7 +477,8 @@ export async function fillFormBatch(ctx: Ctx, entries: readonly [string, string]
         const item = detached[index]!;
         if (item.page.loader(item.element.frame) !== item.loader) continue;
         try {
-          const [resolvedPage, nextEl] = await located(ctx, item.selector, 0);
+          const [resolvedPage, nextFound] = await located(ctx, item.selector, 0);
+          const nextEl = ctx.options["one_match"] ? await oneMatch(ctx, resolvedPage, item.selector, nextFound, false) : nextFound;
           if (resolvedPage.targetId !== item.page.targetId || nextEl.frame !== item.element.frame || resolvedPage.loader(nextEl.frame) !== item.loader) {
             throw new BrowseError(`${item.selector} now matches a field in a different document, so nothing more was typed into it`, null, "element_replaced");
           }

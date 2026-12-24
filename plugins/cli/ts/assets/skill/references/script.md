@@ -94,6 +94,7 @@ Every `Page` (`p` or `page`) provides lazy, chainable locators scoped to that ta
 Locator chaining & actions:
 - Chaining: `.locator(sub)`, `.filter({ hasText, hasNotText, has })`, `.first()`, `.last()`, `.nth(i)` (supports `-1`), `.getByRole(...)`, `.getByText(...)`, `.getByLabel(...)`.
 - Actions: `.click(opts?)`, `.dblclick(opts?)`, `.fill(val)`, `.clear()`, `.type(val)`, `.pressSequentially(val)`, `.press(key)`, `.selectOption(...vals)`, `.check()`, `.uncheck()`, `.setChecked(bool)`, `.hover()`, `.focus()`, `.dragTo(target)`, `.editCell(val)`, `.setInputFiles(files)`, `.scrollIntoViewIfNeeded()`.
+- An action needs one element; hidden matches don't count while one is shown. For `getByRole` names and `getByText`, an exact match wins over partial ones (`{ name: 'Save' }` clicks "Save", not "Save as draft"). When several still match, it does nothing and throws `ambiguous` with their refs. Pick one with `.first()`, `.last()`, `.nth(i)` or a ref.
 - Reads: `.text()` / `.innerText()` / `.textContent()`, `.allTexts()` / `.allInnerTexts()`, `.allAttrs(name)` / `.allAttributes(name)`, `.allValues()`, `.allBoxes()` (bulk reads up to 1,000 elements), `.innerHTML()`, `.inputValue()`, `.getAttribute(name)`, `.boundingBox()`, `.count()`, `.isVisible()`, `.isHidden()`, `.isChecked()`, `.isEnabled()`, `.isDisabled()`, `.isEditable()`, `.evaluate(fn, ...args)`, `.evaluateAll(fn, ...args)`, `.screenshot(opts?)`, `.waitFor({ state?, timeout? })`, `.waitForText(expected, opts?)`, `.all()`.
 
 ## Events, Context & Viewport (Playwright-Compatible)

@@ -86,6 +86,7 @@ function makeMockPage(box: [number, number, number, number] = [43, 298, 803, 738
   state.hadTab = true;
   const element = new Element("F1", "obj-1", 42, "#floorplan");
   state.locate = async () => [page, element];
+  page.elementsFrom = async () => [element];
   return { state, page, element, cdpCalls, prepareArgs };
 }
 

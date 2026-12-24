@@ -13,7 +13,7 @@ import { findAct } from "../act/find-act.ts";
 import { need, parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
 import { checkedState, ELEMENT_STATES, elementIs } from "./read.ts";
-import { descendantsOf, inScope, type Scope, scopedMatches, scopeOf, WITHIN_FLAG } from "./find-act.ts";
+import { ambiguousMatch, descendantsOf, inScope, type Scope, scopedMatches, scopeOf, WITHIN_FLAG } from "./find-act.ts";
 import { tracksBorrowedNav } from "./borrowed.ts";
 import { SequenceMatcher } from "../../util/diff.ts";
 import { casefold } from "../../util/unicode.ts";
@@ -296,8 +296,7 @@ export async function findRole(
   const more = found.length > MAX_CANDIDATES ? ` (and ${found.length - MAX_CANDIDATES} more)` : "";
   const kind = how === "exact" ? "are named exactly" : "have names containing";
   const fix = how === "exact" ? "Use one of their refs (or --nth <n>, from 0)" : "Use a ref, or the full name (or --nth <n>, from 0)";
-  const lines = listed.map((item) => `  ${shown} "${shownName(item.name)}" [ref=${item.ref.slice(1)}]`).join("\n");
-  throw new BrowseError(`${found.length} ${shown}s ${kind} "${name}"${more}, so nothing was clicked. ${fix}:\n${lines}`, { candidates: listed }, "ambiguous");
+  throw ambiguousMatch(`${found.length} ${shown}s ${kind} "${name}"${more}`, "clicked", fix, shown, listed);
 }
 
 export const FIND_FLAGS = { "--name": "value", "--exact": "bool", "--partial": "bool", "--no-humanize": "bool", "--nth": "value", ...WITHIN_FLAG } as const;

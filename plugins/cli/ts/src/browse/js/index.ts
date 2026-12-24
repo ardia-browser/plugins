@@ -22,6 +22,7 @@ import ACTIONS_FOCUSED_FIELD from "./actions.focused-field.js.txt" with { type: 
 import ACTIONS_SCROLL_LOCK from "./actions.scroll-lock.js.txt" with { type: "text" };
 import ACTIONS_DOM_CLICK from "./actions.dom-click.js.txt" with { type: "text" };
 import ACTIONS_REPLACEMENT from "./actions.replacement.js.txt" with { type: "text" };
+import ACTIONS_ONE_MATCH from "./actions.one-match.js.txt" with { type: "text" };
 import AUDIT_RUN from "./audit.run.js.txt" with { type: "text" };
 import CHANGES_TEXT_JS from "./changes.text-js.js.txt" with { type: "text" };
 import COMMANDS_PAGE_TEXT_MARK from "./commands.page-text-mark.js.txt" with { type: "text" };
@@ -73,6 +74,7 @@ export {
   ACTIONS_SCROLL_LOCK,
   ACTIONS_DOM_CLICK,
   ACTIONS_REPLACEMENT,
+  ACTIONS_ONE_MATCH,
   AUDIT_RUN,
   CHANGES_TEXT_JS,
   COMMANDS_PAGE_TEXT_MARK,
