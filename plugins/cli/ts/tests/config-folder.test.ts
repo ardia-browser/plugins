@@ -195,6 +195,7 @@ linuxTest("theme list says how many more themes the older folder has, on stderr 
     const folder = path.join(home, ".config", "ardia");
     const older = path.join(folder, "config", "themes");
     put(path.join(folder, "config.json"), { theme: null, settings: {} });
+    put(path.join(folder, "themes", "mine.json"), { dark: {} });
     const calls = () => [false, true].map((json) => ran(runTheme, "list", { json }, json));
     const without = calls();
     assert.deepEqual(without.map(({ said }) => said), ["", ""]);
