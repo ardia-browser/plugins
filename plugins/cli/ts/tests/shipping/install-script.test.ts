@@ -12,6 +12,8 @@ function commandExists(name: string): boolean {
 }
 
 const RUNS_HERE = process.platform === "linux" && ["x64", "arm64"].includes(process.arch) && commandExists("flock") && commandExists("sha256sum");
+const RUNS_ON_MAC = process.platform === "darwin" && process.arch === "arm64";
+const TARBALL_PLATFORM = `${process.platform === "darwin" ? "macos" : "linux"}-${process.arch}`;
 const POSIX_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
 const FISH_LINE = "contains -- $HOME/.local/bin $PATH; or set -gx PATH $HOME/.local/bin $PATH";
 const FISH_FILE = ".config/fish/conf.d/ardia.fish";
@@ -26,7 +28,7 @@ function tarUp(tarball: string, stage: string, members: string[]): void {
 }
 
 function fakeTarball(folder: string, version: string): string {
-  const tarball = path.join(folder, `ardia-cli-${version}-linux-${process.arch}.tar.gz`);
+  const tarball = path.join(folder, `ardia-cli-${version}-${TARBALL_PLATFORM}.tar.gz`);
   const stage = fs.mkdtempSync(path.join(folder, "stage-"));
   const root = path.join(stage, `ardia-cli-${version}`);
   fs.mkdirSync(path.join(root, "bin"), { recursive: true, mode: 0o755 });
@@ -70,7 +72,7 @@ class Installer {
 
   install(version: string | null, args: string[] = [], options: { urlVersion?: string; env?: Record<string, string> } = {}) {
     const urlVersion = options.urlVersion ?? version ?? "";
-    const tarball = path.join(this.dist, `ardia-cli-${urlVersion}-linux-${process.arch}.tar.gz`);
+    const tarball = path.join(this.dist, `ardia-cli-${urlVersion}-${TARBALL_PLATFORM}.tar.gz`);
     if (!fs.existsSync(tarball)) fakeTarball(this.dist, urlVersion);
     const env = {
       PATH: `${this.tools}:/usr/local/bin:/usr/bin:/bin`,
@@ -250,7 +252,7 @@ describe.skipIf(!RUNS_HERE)("install.sh on Linux", () => {
 
   test("refuses a tarball with links that point outside it", () => {
     it.loginShell("zsh");
-    const tarball = path.join(it.dist, `ardia-cli-0.0.9-linux-${process.arch}.tar.gz`);
+    const tarball = path.join(it.dist, `ardia-cli-0.0.9-${TARBALL_PLATFORM}.tar.gz`);
     const stage = fs.mkdtempSync(path.join(it.temp, "stage-"));
     fs.mkdirSync(path.join(stage, "ardia-cli-0.0.9", "bin"), { recursive: true });
     fs.symlinkSync("/bin/sh", path.join(stage, "ardia-cli-0.0.9", "bin", "ardia"));
@@ -258,5 +260,34 @@ describe.skipIf(!RUNS_HERE)("install.sh on Linux", () => {
     fs.writeFileSync(`${tarball}.sha256`, `${sha256(tarball)}\n`);
     const run = it.install("0.0.9");
     expect([run.status, run.lines.at(-1)]).toEqual([1, "error the tarball has links that point outside it"]);
+  });
+});
+
+describe.skipIf(!RUNS_ON_MAC)("install.sh on macOS", () => {
+  test("installs, upgrades and keeps a leased version with other ln, mv, date and stat first on PATH", () => {
+    const it = new Installer();
+    try {
+      for (const tool of ["ln", "mv", "date", "stat"]) {
+        fs.writeFileSync(path.join(it.tools, tool), `#!/bin/sh\ncase $1 in -*) echo 'Usage: ${tool} [OPTION]...'; exit 0 ;; esac\nexec /bin/${tool} "$@"\n`, { mode: 0o755 });
+      }
+      const cliHome = path.join(it.home, "cli");
+      const bin = path.join(it.home, "bin", "ardia");
+      const env = { ARDIA_CLI_HOME: cliHome, ARDIA_CLI_BIN_DIR: path.dirname(bin) };
+      const runs = () => spawnSync(bin, { encoding: "utf8", timeout: 20_000 }).stdout;
+
+      const first = it.install("0.1.0", [], { env });
+      expect([first.status, first.lines.at(-1)]).toEqual([0, `installed ${bin}`]);
+      expect(runs()).toBe("ardia 0.1.0\n");
+
+      fs.writeFileSync(path.join(cliHome, "0.1.0", ".leases", String(process.pid)), "");
+      for (const version of ["0.2.0", "0.3.0"]) {
+        expect(it.install(version, [], { env }).status).toBe(0);
+        expect(runs()).toBe(`ardia ${version}\n`);
+      }
+      expect(fs.readlinkSync(path.join(cliHome, "current"))).toBe("0.3.0");
+      expect(fs.readdirSync(cliHome).filter((name) => /^\d/.test(name)).sort()).toEqual(["0.1.0", "0.2.0", "0.3.0"]);
+    } finally {
+      it.close();
+    }
   });
 });
