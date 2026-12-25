@@ -1658,9 +1658,10 @@
     }
   };
   const closeTab = async (tab) => {
-    const argv = tab === undefined || tab === null ? ["tab", "close"] : ["tab", "close", tabTargetOrId(tab)];
+    const current = tab === undefined || tab === null || (isPageHandle(tab) && !pageTrackers.has(tab));
+    const argv = current ? ["tab", "close"] : ["tab", "close", tabTargetOrId(tab)];
     const answer = await request("call", { argv, detachBorrowed: true });
-    if (tab !== undefined && tab !== null) dropManaged(tab);
+    if (!current) dropManaged(tab);
     return answer.data;
   };
   const closeSettled = (targets) => Promise.allSettled(targets.map((tab) => closeTab(tab)));

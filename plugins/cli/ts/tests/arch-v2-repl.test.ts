@@ -548,6 +548,24 @@ describe("page and tab helpers", () => {
     expect(result["value"]).toEqual(["https://x.test/a", [{ tabId: "t1" }], [{ url: "https://a.test" }]]);
   });
 
+  test("closeTab and closeTabs take the built-in page as the current tab", async () => {
+    const { requests } = await once(`
+      await closeTab(page);
+      await closeTabs([page]);
+      const opened = await openTab('https://x.test/new');
+      await closeTab(opened);
+    `, (request) => {
+      const argv = request["argv"] as string[];
+      return argv[1] === "new" ? { ok: true, text: "", data: { tabId: "t3", targetId: "T3", url: "https://x.test/new" } } : PLAIN(request);
+    });
+    expect(argvOf(requests)).toEqual([
+      ["tab", "close"],
+      ["tab", "close"],
+      ["tab", "new", "https://x.test/new"],
+      ["tab", "close", "T3"],
+    ]);
+  });
+
   test("page.fetch runs fetch in the page with the tab's cookies and parses JSON", async () => {
     const { requests, result } = await once(`
       const got = await page.fetch('/api/items?x=1', { method: 'post', body: { a: 1 } });
