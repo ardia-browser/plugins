@@ -74,7 +74,7 @@ export class Input implements PageInput {
 
   bind(viewport: Viewport): void {
     if (this.mouse !== null) return;
-    this.mouse = new Mouse(this.page);
+    this.mouse = new Mouse(this.page, () => this.modifierBits);
     const [width, height] = viewport ?? [1280, 800];
     const random = rng();
     const x = random.uniform(0.3, 0.7) * width;
@@ -89,6 +89,29 @@ export class Input implements PageInput {
 
   get holding(): boolean {
     return this.heldKeys.size > 0 || this.heldTouch !== null || (this.mouse !== null && this.mouse.held !== null);
+  }
+
+  get modifierBits(): number {
+    let bits = 0;
+    for (const key of this.heldKeys.keys()) bits |= MODIFIER_BITS[key] ?? 0;
+    return bits;
+  }
+
+  async withModifiers(modifiers: readonly string[], run: () => Promise<void>): Promise<void> {
+    const added = modifiers.filter((modifier) => !this.heldKeys.has(modifier));
+    for (const modifier of added) await this.modifierKey("rawKeyDown", modifier);
+    await run();
+    for (const modifier of added.reverse()) await this.modifierKey("keyUp", modifier);
+  }
+
+  private async modifierKey(type: "rawKeyDown" | "keyUp", modifier: string): Promise<void> {
+    const [key, code, windowsVirtualKeyCode] = MODIFIER_KEYS[modifier] as readonly [string, string, number];
+    const bit = MODIFIER_BITS[modifier] as number;
+    const modifiers = type === "keyUp" ? this.modifierBits & ~bit : this.modifierBits | bit;
+    const params = { type, key, code, windowsVirtualKeyCode, modifiers };
+    if (type === "rawKeyDown") this.heldKeys.set(key, params);
+    await this.page.send("Input.dispatchKeyEvent", params, { inputEvent: true });
+    if (type === "keyUp") this.heldKeys.delete(key);
   }
 
   keyboard(element: Element | null = null, guard: (() => Promise<void>) | null = null): Keyboard {

@@ -340,6 +340,13 @@
     }
     return [`--position=${pos.x},${pos.y}`];
   };
+  const modifiersFlag = (options) => {
+    if (!options || options.modifiers === undefined || options.modifiers === null) return [];
+    if (!Array.isArray(options.modifiers) || options.modifiers.some((name) => typeof name !== "string")) {
+      throw new TypeError("modifiers must be an array like ['Shift'] (Alt, Control, ControlOrMeta, Meta or Shift)");
+    }
+    return options.modifiers.length > 0 ? [`--modifiers=${options.modifiers.join(",")}`] : [];
+  };
   const totpHandles = new WeakMap();
   const display = async (input) => {
     let shot = input;
@@ -793,7 +800,7 @@
     const mouse = Object.freeze({
       click: (x, y, options) => {
         const opts = plainObject(options) ? options : {};
-        const argv = ["mouse", "click", String(coordOf(x, "page.mouse.click x")), String(coordOf(y, "page.mouse.click y"))];
+        const argv = ["mouse", "click", String(coordOf(x, "page.mouse.click x")), String(coordOf(y, "page.mouse.click y")), ...modifiersFlag(opts)];
         if (opts.button != null) argv.push("--button", String(opts.button));
         const count = opts.clickCount ?? opts.count;
         if (count != null) argv.push("--count", String(count));
@@ -821,7 +828,7 @@
       },
       dblclick: (x, y, options) => {
         const opts = plainObject(options) ? options : {};
-        const argv = ["mouse", "dblclick", String(coordOf(x, "page.mouse.dblclick x")), String(coordOf(y, "page.mouse.dblclick y"))];
+        const argv = ["mouse", "dblclick", String(coordOf(x, "page.mouse.dblclick x")), String(coordOf(y, "page.mouse.dblclick y")), ...modifiersFlag(opts)];
         if (opts.button != null) argv.push("--button", String(opts.button));
         return runAct(argv, opts);
       },
@@ -873,8 +880,8 @@
         await request("fillForm", bind({ entries: flat })).then(track);
         return pairs.length;
       },
-      click: (selector, options) => runAct(["click", selStr(selector, "page.click()"), ...actFlags(options, { newTab: "--new-tab", button: "--button", within: "--within" }, "page.click()", ["position"]), ...positionFlag(options)], options),
-      dblclick: (selector, options) => runAct(["dblclick", selStr(selector, "page.dblclick()"), ...actFlags(options, { within: "--within" }, "page.dblclick()", ["position"]), ...positionFlag(options)], options),
+      click: (selector, options) => runAct(["click", selStr(selector, "page.click()"), ...actFlags(options, { newTab: "--new-tab", button: "--button", within: "--within" }, "page.click()", ["position", "modifiers"]), ...positionFlag(options), ...modifiersFlag(options)], options),
+      dblclick: (selector, options) => runAct(["dblclick", selStr(selector, "page.dblclick()"), ...actFlags(options, { within: "--within" }, "page.dblclick()", ["position", "modifiers"]), ...positionFlag(options), ...modifiersFlag(options)], options),
       focus: (selector, options) => runAct(["focus", selStr(selector, "page.focus()"), ...actFlags(options, { within: "--within" }, "page.focus()")], options),
       fill: (selector, value, options) => runAct(["fill", selStr(selector, "page.fill()"), String(value), ...actFlags(options, { within: "--within" }, "page.fill()")], options),
       type: (selector, value, options) => runAct(["type", selStr(selector, "page.type()"), String(value), ...actFlags(options, { within: "--within", delay: "--delay" }, "page.type()")], options),

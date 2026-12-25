@@ -548,6 +548,27 @@ describe("page and tab helpers", () => {
     expect(result["value"]).toEqual(["https://x.test/a", [{ tabId: "t1" }], [{ url: "https://a.test" }]]);
   });
 
+  test("click, dblclick, locators and page.mouse pass modifiers on", async () => {
+    const { requests, result } = await once(`
+      await page.click('#row', { modifiers: ['Shift'] });
+      await page.dblclick('#row', { modifiers: ['Control', 'Alt'] });
+      await page.locator('#row').click({ modifiers: ['Meta'] });
+      await page.mouse.click(1, 2, { modifiers: ['Shift'] });
+      await page.mouse.dblclick(1, 2, { modifiers: ['Meta'] });
+      await page.click('#row', { modifiers: [] });
+      try { await page.click('#row', { modifiers: 'Shift' }); } catch (error) { return error.message; }
+    `);
+    expect(argvOf(requests)).toEqual([
+      ["click", "#row", "--modifiers=Shift"],
+      ["dblclick", "#row", "--modifiers=Control,Alt"],
+      ["click", "#row", "--modifiers=Meta"],
+      ["mouse", "click", "1", "2", "--modifiers=Shift"],
+      ["mouse", "dblclick", "1", "2", "--modifiers=Meta"],
+      ["click", "#row"],
+    ]);
+    expect(result["value"]).toContain("modifiers must be an array");
+  });
+
   test("page.fetch runs fetch in the page with the tab's cookies and parses JSON", async () => {
     const { requests, result } = await once(`
       const got = await page.fetch('/api/items?x=1', { method: 'post', body: { a: 1 } });

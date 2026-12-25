@@ -74,6 +74,18 @@ export function parseKey(name: string): KeySpec {
   throw new Usage(`Unknown key: ${name}`);
 }
 
+export function parseModifiers(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  const modifiers = new Set<string>();
+  for (const part of String(raw).split(/[,+]/u)) {
+    const name = trimSpace(part);
+    const modifier = MODIFIER_ALIASES.get(name.toLowerCase());
+    if (!modifier) throw new Usage(`Unknown modifier: ${name || "(empty)"} (use Control, Alt, Shift or Meta)`);
+    modifiers.add(modifier);
+  }
+  return [...modifiers];
+}
+
 export function parseCombo(combo: string): [string[], string | null] {
   let parts = combo !== "+" ? combo.split("+") : ["+"];
   if (combo.endsWith("++")) parts = [...combo.slice(0, -2).split("+"), "+"];

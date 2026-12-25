@@ -613,7 +613,10 @@ of suspecting an overlay.
 
 Held keys and buttons are tracked before each dispatch, and a gesture that's interrupted releases them in a
 bounded (2 s), shielded `finally`; `keydown` and `mouse down` stay held across commands on purpose (and keep the
-connection up). An interrupted drag reports an unknown outcome.
+connection up). Mouse events carry the modifiers held at the time, and clicks leave them held. `click`, `dblclick`,
+`mouse click` and `mouse dblclick` take `--modifiers Shift,Meta`, which holds the named keys that aren't already down for
+that click only. A click with a modifier goes over CDP, since `tabs.input` takes none, so it needs a visible tab, and it
+isn't replaced by a DOM click when the element sits outside the page. An interrupted drag reports an unknown outcome.
 
 `drag` from an HTML5 draggable (the source or an ancestor has `draggable`, as links and images do by default) goes
 through drag interception, the way Playwright does it, since a synthetic mouse drag would start a real macOS drag
