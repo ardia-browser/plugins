@@ -308,6 +308,7 @@ export class State extends Refs implements temptabs.TempTabState {
   readonly initSources = new Map<string, string>();
   readonly listeners: Listener[] = [];
   targetInfos = new Map<string, Json>();
+  private readonly livePages = new Set<string>();
   credentials: unknown = null;
   pendingReaction: unknown = null;
   consentDismissed: string | null = null;
@@ -477,6 +478,7 @@ export class State extends Refs implements temptabs.TempTabState {
 
   async refreshTargets(): Promise<Json[]> {
     const takenAt = wallSeconds();
+    const liveBefore = [...this.livePages];
     const raw = (await (this.browser as Browser).send("Target.getTargets"))["targetInfos"];
     const infos = (Array.isArray(raw) ? raw : []).map(record);
     const known = this.targetInfos;
@@ -492,6 +494,7 @@ export class State extends Refs implements temptabs.TempTabState {
       if (!this.targetInfos.has(targetId)) this.forgetTarget(targetId);
     }
     const every = infos.map((info) => info["targetId"]).filter((id): id is string => typeof id === "string" && id !== "");
+    for (const targetId of liveBefore) if (!every.includes(targetId)) this.livePages.delete(targetId);
     for (const [target, tab] of this.registry.numbers(this.instance, this.targetInfos.keys(), every, takenAt)) this.tabIds.set(target, tab);
     return pages;
   }
@@ -731,6 +734,7 @@ export class State extends Refs implements temptabs.TempTabState {
     }
     if (method === "Target.targetCreated" || method === "Target.targetInfoChanged") {
       const info = record(params["targetInfo"]);
+      if (info["type"] === "page") this.livePages.add(String(info["targetId"]));
       this.notePopup(method, info);
       if (isPageInfo(info)) {
         const id = String(info["targetId"]);
@@ -742,6 +746,7 @@ export class State extends Refs implements temptabs.TempTabState {
         if (method === "Target.targetInfoChanged" && known && !live && typeof url === "string" && url && url !== before) this.noteNavigated(id, url);
       }
     } else if (method === "Target.targetDestroyed") {
+      this.livePages.delete(String(params["targetId"]));
       this.noteClosedTab(String(params["targetId"]));
       this.forgetTarget(String(params["targetId"]));
     } else if (method === "Target.detachedFromTarget") {
@@ -907,7 +912,7 @@ export class State extends Refs implements temptabs.TempTabState {
     const address = capText(String((signal.kind === "popup" ? this.targetInfos.get(signal.target)?.["url"] || signal.url : signal.url) ?? ""), SIGNAL_STORE_URL);
     const url = address ? oneLine(maskedUrl(address), SIGNAL_URL) : "";
     if (signal.kind === "popup") {
-      const live = this.targetInfos.has(signal.target);
+      const live = this.livePages.has(signal.target);
       const named = capText(String(this.targetInfos.get(signal.target)?.["title"] || signal.title || ""), SIGNAL_STORE_TITLE);
       const title = oneLine(shownTitle(named, address), SIGNAL_TITLE);
       const shown = [title, url].filter((part) => part && part !== "about:blank").join(" | ");
