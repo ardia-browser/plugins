@@ -1098,7 +1098,10 @@ export async function click(
   button = "left",
   beforePress: (() => Promise<void>) | null = null,
   position: Position | null = null,
+  modifiers: readonly string[] = [],
 ): Promise<void> {
+  const input = inputOf(page);
+  const modified = modifiers.length > 0 || input.modifierBits !== 0;
   if (position !== null) flag("click_with_position", true);
   let x: number;
   let y: number;
@@ -1114,26 +1117,25 @@ export async function click(
       let standIn = await visibleLabel(page, element);
       if (standIn !== null) {
         flag("clicked_label_of_hidden_input", true);
-        await click(page, standIn, humanize, count, button);
+        await click(page, standIn, humanize, count, button, null, null, modifiers);
         page.state.clickNote = `${element.label} is hidden and drawn by its label, so the click went to the label`;
         return;
       }
       standIn = await visibleContent(page, element);
       if (standIn === null) throw error;
       flag("clicked_visible_content", true);
-      await click(page, standIn, humanize, count, button);
+      await click(page, standIn, humanize, count, button, null, null, modifiers);
       page.state.clickNote = `${element.label} has no box of its own, so the click went to its visible content`;
       return;
     }
-    if (beforePress !== null || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left") throw error;
+    if (beforePress !== null || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left" || modified) throw error;
     await domClick(page, element, error);
     return;
   }
-  const input = inputOf(page);
   const mouse = input.pointer;
   const which = mouseButton(button);
   const allowNativeClick =
-    beforePress === null && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
+    beforePress === null && !modified && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const press = async () => {
     if (beforePress !== null) {
       await mouse.move(x, y, humanize);
@@ -1158,7 +1160,7 @@ export async function click(
   await expectInput(
     page,
     element.frame,
-    () => input.gesture("click", press, { allowHidden: allowNativeClick }),
+    () => input.gesture("click", () => input.withModifiers(modifiers, press), { allowHidden: allowNativeClick, keepHeld: true }),
     { "mousedown|pointerdown": count, "mouseup|pointerup|pointercancel": count },
     "The click",
     element,
@@ -1167,12 +1169,21 @@ export async function click(
   );
 }
 
-export async function mouseClickAt(page: Page, x: number, y: number, button: string, count: number, humanize: boolean): Promise<void> {
+export async function mouseClickAt(
+  page: Page,
+  x: number,
+  y: number,
+  button: string,
+  count: number,
+  humanize: boolean,
+  modifiers: readonly string[] = [],
+): Promise<void> {
   const input = inputOf(page);
+  const modified = modifiers.length > 0 || input.modifierBits !== 0;
   const mouse = input.pointer;
   const which = mouseButton(button);
   const allowNativeClick =
-    !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
+    !modified && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const over = await overFrame(page, x, y);
   const press = async () => {
     if (allowNativeClick && mouse.interception === null && mouse.pressedButton === null) {
@@ -1191,7 +1202,7 @@ export async function mouseClickAt(page: Page, x: number, y: number, button: str
   await expectInput(
     page,
     page.mainFrame,
-    () => input.gesture("mouse click", press, { allowHidden: allowNativeClick }),
+    () => input.gesture("mouse click", () => input.withModifiers(modifiers, press), { allowHidden: allowNativeClick, keepHeld: true }),
     over ? {} : { "mousedown|pointerdown": count, "mouseup|pointerup|pointercancel": count },
     "The mouse click",
   );
@@ -1247,7 +1258,7 @@ export async function mouseClickBatch(
   const humanize = Boolean(options.humanize);
   const input = inputOf(page);
   const mouse = input.pointer;
-  const allowNative = !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const allowNative = input.modifierBits === 0 && !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
   const anyOver = await anyOverFrame(page, coords);
   const expectedPresses = coords.length * count;
   const last = coords[coords.length - 1] as [number, number];
@@ -1277,7 +1288,7 @@ export async function mouseClickBatch(
   await expectInput(
     page,
     page.mainFrame,
-    () => input.gesture("mouse click-batch", run, { allowHidden: allowNative }),
+    () => input.gesture("mouse click-batch", run, { allowHidden: allowNative, keepHeld: true }),
     anyOver ? {} : { "mousedown|pointerdown": expectedPresses, "mouseup|pointerup|pointercancel": expectedPresses },
     "The mouse click-batch",
   );

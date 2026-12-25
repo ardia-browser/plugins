@@ -278,7 +278,7 @@ describe("script actions take Playwright's { timeout }", () => {
       `);
       expect(invalid).toEqual(["TypeError", "TypeError", "TypeError"]);
       expect(calls).toEqual([]);
-      expect(String(unknown)).toBe("page.click() doesn't take force; it takes newTab, button, within, position, timeout, receipt");
+      expect(String(unknown)).toBe("page.click() doesn't take force; it takes newTab, button, within, position, modifiers, timeout, receipt");
       expect(calls).toEqual([]);
     } finally {
       restore();

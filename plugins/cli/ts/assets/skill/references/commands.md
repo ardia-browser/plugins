@@ -11,12 +11,12 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **cdp**: `ardia browse cdp <Domain.method> ['<json>' | --params <json>|-] [--param k=v]... [--param k:=json]... [--target browser|<tab>]` · `[--cdp-session <sessionId>] [--timeout 30s]` · `ardia browse cdp events [--target browser|<tab>] [--cdp-session <sessionId>] [--match <pattern>] [--limit 100] [--since <seq>] [--clear]` · `ardia browse cdp wait <Domain.event|Domain.*> [--target browser|<tab>] [--cdp-session <sessionId>] [--since <seq>] [--timeout 10s]` · `ardia browse cdp session [--target browser|<tab>]` · `ardia browse cdp reset [--target browser|<tab>]`
 - **check**: `ardia browse check <sel> | uncheck <sel> [--humanize] [--no-changes]`
 - **check-layout**: `ardia browse check-layout`
-- **click**: `ardia browse click <sel> [--position x,y] [--new-tab] [--button left|right|middle] [--touch] [--humanize] [--no-changes] [--no-text]`
+- **click**: `ardia browse click <sel> [--position x,y] [--modifiers Shift,Meta] [--new-tab] [--button left|right|middle] [--touch] [--humanize] [--no-changes] [--no-text]`
 - **clipboard**: `ardia browse clipboard read | write <text> | copy | paste`
 - **close** (also exit, quit): `ardia browse close [--all]`
 - **console**: `ardia browse console [--clear]`
 - **cookies**: `ardia browse cookies [get] | set <name> <value> [--url u] [--domain d] [--path p] [--httpOnly] [--secure]` · `[--sameSite Strict|Lax|None] [--expires epoch] | set --curl <file> | clear`
-- **dblclick**: `ardia browse dblclick <sel> [--position x,y] [--humanize] [--no-changes]`
+- **dblclick**: `ardia browse dblclick <sel> [--position x,y] [--modifiers Shift,Meta] [--humanize] [--no-changes]`
 - **dialog**: `ardia browse dialog status | accept [text] | dismiss`
 - **diff**: `ardia browse diff snapshot [-b baseline] [-s sel] [-i] [-c] [-d n] | screenshot --baseline <png> | url <u1> <u2>`
 - **download**: `ardia browse download <sel> <path>`
@@ -43,7 +43,7 @@ entry. Generated from that help and the command table by `bun src/skill-gen.ts -
 - **keyup**: `ardia browse keyup <key>`
 - **links**: `ardia browse links [pattern] [--limit n]`
 - **logpoint**: `ardia browse logpoint add <file:line[:column]> <expression> [--condition <js>] [--column n]` · `ardia browse logpoint list | rm <id>... | clear | scripts`
-- **mouse**: `ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] | dblclick <x> <y> [button] | click-batch <json-or-x,y...> [--button left|right|middle] [--count 1..3] [--delay ms] | stroke <json-or-x,y...> [--button left|right|middle] [--delay ms] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx] [--humanize]`
+- **mouse**: `ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] [--modifiers Shift,Meta] | dblclick <x> <y> [button] [--modifiers Shift,Meta] | click-batch <json-or-x,y...> [--button left|right|middle] [--count 1..3] [--delay ms] | stroke <json-or-x,y...> [--button left|right|middle] [--delay ms] | move <x> <y> | down [button] | up [button] | wheel <dy> [dx] [--humanize]`
 - **network**: `ardia browse network requests [--reload] [--filter p] [--type t] [--method m] [--status 2xx] [--clear] | request <id>` · `--reload starts recording and reloads the page, so its own loads are listed (--type xhr,fetch: its data calls)` · `| har start [--content text|all|none] | har stop [path] | route <url> [--abort|--body json] | unroute [url]`
 - **notes**: `ardia browse notes [get|set|append|list|rm] [site] [text|-]  (also `ardia notes`)`
 - **open** (also goto, navigate, visit): `ardia browse open [url] [--read] [--with-snapshot] [--lean] [--instant-motion] [--enable react-devtools] [--init-script <path>] [--capture-console] [--label name] [--here] [--profile name]`

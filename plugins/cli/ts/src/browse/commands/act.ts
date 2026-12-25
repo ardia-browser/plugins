@@ -19,6 +19,7 @@ import { type Report } from "../changes/report.ts";
 import { BrowseError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { inputOf } from "../input/input.ts";
+import { parseModifiers } from "../input/keys.ts";
 import { COMMANDS_FETCH_BYTES, COMMANDS_PAGE_TEXT_MARK } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { parseRef } from "../state/refs.ts";
@@ -168,15 +169,19 @@ function parseClickCount(raw: unknown): number {
 async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
   const [options, given] = parse(
     argv,
-    { "--new-tab": "bool", "--button": "value", "--position": "value", "--no-humanize": "bool", "--touch": "bool", ...SELECTOR_FLAG, ...WITHIN_FLAG },
+    { "--new-tab": "bool", "--button": "value", "--position": "value", "--modifiers": "value", "--no-humanize": "bool", "--touch": "bool", ...SELECTOR_FLAG, ...WITHIN_FLAG },
     SELECTOR_ALIAS,
   );
   const args = withSelector(options, given, 0, 0);
-  need(args, 1, "click <selector> [--position x,y] [--new-tab]");
+  need(args, 1, "click <selector> [--position x,y] [--modifiers Shift,Meta] [--new-tab]");
   const selector = args[0] as string;
   const position = parsePosition(options["position"]);
   if (position !== null && (options["new_tab"] || options["touch"])) {
     throw new Usage("--position can't be combined with --new-tab or --touch");
+  }
+  const modifiers = parseModifiers(options["modifiers"]);
+  if (modifiers.length > 0 && (options["new_tab"] || options["touch"])) {
+    throw new Usage("--modifiers can't be combined with --new-tab or --touch");
   }
   const [page, element] = await resolve(ctx, selector, false, withinOf(options));
   const humanize = humanizing(ctx, options);
@@ -194,17 +199,18 @@ async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
     const done = touched ? new Result({ clicked: selector, touch: true }) : new Result({ clicked: selector, touch: false }, `✓ Done (${TOUCH_OFF})`);
     return consentNote(ctx, attach(done, report));
   }
-  const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left", null, position));
-  return consentNote(ctx, attach(new Result({ clicked: selector, ...(position !== null ? { position } : {}) }), report));
+  const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left", null, position, modifiers));
+  return consentNote(ctx, attach(new Result({ clicked: selector, ...(position !== null ? { position } : {}), ...(modifiers.length > 0 ? { modifiers } : {}) }), report));
 }
 
 async function cmdDblclick(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--position": "value", "--no-humanize": "bool", ...WITHIN_FLAG });
-  need(args, 1, "dblclick <selector> [--position x,y]");
+  const [options, args] = parse(argv, { "--position": "value", "--modifiers": "value", "--no-humanize": "bool", ...WITHIN_FLAG });
+  need(args, 1, "dblclick <selector> [--position x,y] [--modifiers Shift,Meta]");
   const position = parsePosition(options["position"]);
+  const modifiers = parseModifiers(options["modifiers"]);
   const [page, element] = await resolve(ctx, args[0] as string, false, withinOf(options));
-  const [, report] = await observe(ctx, page, () => click(page, element, humanizing(ctx, options), 2, "left", null, position));
-  return consentNote(ctx, attach(new Result({ clicked: args[0], count: 2, ...(position !== null ? { position } : {}) }), report));
+  const [, report] = await observe(ctx, page, () => click(page, element, humanizing(ctx, options), 2, "left", null, position, modifiers));
+  return consentNote(ctx, attach(new Result({ clicked: args[0], count: 2, ...(position !== null ? { position } : {}), ...(modifiers.length > 0 ? { modifiers } : {}) }), report));
 }
 
 async function cmdHover(ctx: Ctx, argv: string[]): Promise<Result> {
@@ -873,13 +879,15 @@ function parsePointBatch(rawArgs: readonly string[], minPoints: number, label: s
 }
 
 async function cmdMouse(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--no-humanize": "bool", "--button": "value", "--count": "value", "--delay": "value" });
+  const [options, args] = parse(argv, { "--no-humanize": "bool", "--button": "value", "--count": "value", "--delay": "value", "--modifiers": "value" });
   need(args, 1, "mouse click <x> <y> [button] | dblclick <x> <y> [button] | click-batch <points> | stroke <points> | move <x> <y> | down [button] | up [button] | wheel <dy> [dx]");
   const page = await ctx.state.page();
   const input = inputOf(page);
   const mouse = input.pointer;
   const humanize = humanizing(ctx, options);
   const action = args[0];
+  const modifiers = parseModifiers(options["modifiers"]);
+  if (modifiers.length > 0 && action !== "click" && action !== "dblclick") throw new Usage(`mouse ${action} doesn't take --modifiers; hold the key with keydown`);
   if (action === "click-batch" || action === "stroke") {
     const stroke = action === "stroke";
     if (stroke && options["count"] !== undefined) throw new Usage("mouse stroke doesn't take --count");
@@ -900,8 +908,8 @@ async function cmdMouse(ctx: Ctx, argv: string[]): Promise<Result> {
     const button = (options["button"] as string | undefined) ?? (args.length > 3 ? (args[3] as string) : "left");
     const count = action === "dblclick" ? 2 : options["count"] !== undefined ? parseClickCount(options["count"]) : 1;
     flag("mouse_click", true);
-    const [, report] = await observe(ctx, page, () => mouseClickAt(page, x, y, button, count, humanize));
-    return attach(new Result({ clicked: [x, y], button: mouseButton(button), count }), report);
+    const [, report] = await observe(ctx, page, () => mouseClickAt(page, x, y, button, count, humanize, modifiers));
+    return attach(new Result({ clicked: [x, y], button: mouseButton(button), count, ...(modifiers.length > 0 ? { modifiers } : {}) }), report);
   }
   if (action === "move") {
     need(args, 3, "mouse move <x> <y>");

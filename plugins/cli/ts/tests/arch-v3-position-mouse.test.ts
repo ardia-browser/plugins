@@ -568,3 +568,79 @@ describe("element-relative --position and mouse click", () => {
     expect((strokeErr as BrowseError).code).toBe("input_not_delivered");
   });
 });
+
+describe("modifiers held during a click", () => {
+  const run = (state: State, command: string, argv: string[]) => dispatch(new Ctx(state, { settle_only: true }, process.cwd(), {}, null, command), command, argv);
+  const inputs = (calls: { method: string; params: Record<string, unknown> }[]) =>
+    calls.filter((c) => c.method.startsWith("Input.")).map((c) => [c.params["type"], c.params["key"] ?? null, c.params["modifiers"] ?? 0]);
+
+  test("click --modifiers holds the keys around the click and releases them after it", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const res = await run(state, "click", ["#floorplan", "--modifiers", "shift,cmd"]);
+    expect(res.data).toMatchObject({ clicked: "#floorplan", modifiers: ["Shift", "Meta"] });
+    expect(inputs(cdpCalls)).toEqual([
+      ["rawKeyDown", "Shift", 8],
+      ["rawKeyDown", "Meta", 12],
+      ["mouseMoved", null, 12],
+      ["mousePressed", null, 12],
+      ["mouseReleased", null, 12],
+      ["keyUp", "Meta", 8],
+      ["keyUp", "Shift", 0],
+    ]);
+    expect(inputOf(page).holding).toBe(false);
+  });
+
+  test("dblclick, mouse click and mouse dblclick take --modifiers too", async () => {
+    for (const [command, argv] of [
+      ["dblclick", ["#floorplan"]],
+      ["mouse", ["click", "10", "20"]],
+      ["mouse", ["dblclick", "10", "20"]],
+    ] as const) {
+      const { state, page, cdpCalls } = makeMockPage();
+      await run(state, command, [...argv, "--modifiers=Alt"]);
+      const presses = cdpCalls.filter((c) => c.params["type"] === "mousePressed");
+      expect(presses.length).toBeGreaterThan(0);
+      expect(presses.every((c) => c.params["modifiers"] === 1)).toBe(true);
+      expect(inputOf(page).holding).toBe(false);
+    }
+  });
+
+  test("a key held with keydown reaches every click until keyup", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const input = inputOf(page);
+    await input.gesture("keydown", () => input.pressCombo("Shift", false, true), { keepHeld: true });
+    cdpCalls.length = 0;
+    await run(state, "click", ["#floorplan"]);
+    await run(state, "mouse", ["click", "10", "20"]);
+    await run(state, "mouse", ["click-batch", "1,2", "3,4"]);
+    await run(state, "click", ["#floorplan", "--modifiers", "Shift"]);
+    const sent = inputs(cdpCalls);
+    expect(sent.filter(([type]) => type === "mousePressed")).toHaveLength(5);
+    expect(sent.every(([type, , bits]) => String(type).startsWith("mouse") && bits === 8)).toBe(true);
+    expect([...input.heldKeys.keys()]).toEqual(["Shift"]);
+    await input.gesture("keyup", () => input.pressCombo("Shift", false, false, true), { keepHeld: true });
+    cdpCalls.length = 0;
+    await run(state, "click", ["#floorplan"]);
+    expect(inputs(cdpCalls).every(([, , bits]) => bits === 0)).toBe(true);
+  });
+
+  test("a click that fails releases its modifiers", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "mousePressed") throw new BrowseError("press failed");
+      return send(method, params);
+    }) as Page["send"];
+    await expect(run(state, "click", ["#floorplan", "--modifiers", "Shift"])).rejects.toThrow("press failed");
+    expect(cdpCalls.some((c) => c.params["type"] === "keyUp" && c.params["key"] === "Shift")).toBe(true);
+    expect(inputOf(page).holding).toBe(false);
+  });
+
+  test("--modifiers refuses unknown keys, --new-tab, --touch and mouse actions that aren't clicks", async () => {
+    const { state } = makeMockPage();
+    for (const argv of [["--modifiers", "Hyper"], ["--modifiers", ""], ["--modifiers", "Shift", "--new-tab"], ["--modifiers", "Shift", "--touch"]]) {
+      await expect(run(state, "click", ["#floorplan", ...argv])).rejects.toBeInstanceOf(Usage);
+    }
+    await expect(run(state, "mouse", ["move", "1", "2", "--modifiers", "Shift"])).rejects.toBeInstanceOf(Usage);
+  });
+});
