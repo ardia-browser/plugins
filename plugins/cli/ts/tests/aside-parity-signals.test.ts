@@ -197,6 +197,91 @@ describe("State records async steering signals", () => {
     expect(state.drainSignals().lines).toEqual(["popup opened and closed again (Late | https://late.test/)"]);
   });
 
+  function loadingPopup(state: State) {
+    const opener = { targetId: "T1", type: "page", url: "https://shop.test/cart", title: "Cart" };
+    const blank = { targetId: "P1", type: "page", url: "", title: "", openerId: "T1" };
+    const listed: Record<string, unknown>[] = [opener, blank];
+    fakeBrowser(state, async (call) => (call.method === "Target.getTargets" ? { targetInfos: [...listed] } : {}));
+    state.onEvent("Target.targetCreated", { targetInfo: blank }, null);
+    return { listed, blank };
+  }
+
+  test("a popup that has no address yet is reported as open, before and after the tabs are listed again", async () => {
+    const early = freshState();
+    loadingPopup(early);
+    expect(early.drainSignals().lines).toEqual([`popup opened: tab ${early.tabId("P1")}`]);
+
+    const listed = freshState();
+    loadingPopup(listed);
+    await listed.refreshTargets();
+    expect(listed.drainSignals().lines).toEqual([`popup opened: tab ${listed.tabId("P1")}`]);
+    expect([...listed.targetInfos.keys()]).toEqual(["T1"]);
+  });
+
+  test("a popup reported while it loads keeps its tab id once it has an address", async () => {
+    const state = freshState();
+    const { listed, blank } = loadingPopup(state);
+    await state.refreshTargets();
+    const { lines } = state.drainSignals();
+    listed[1] = { ...blank, url: "https://pay.test/", title: "Pay" };
+    await state.refreshTargets();
+    const tab = state.describeTabs().find((row) => row.targetId === "P1");
+    expect(tab?.url).toBe("https://pay.test/");
+    expect(lines).toEqual([`popup opened: tab ${tab?.tabId}`]);
+    expect(state.drainSignals().lines).toEqual([]);
+  });
+
+  test("using a popup's tab before it has an address doesn't make it closed", async () => {
+    const state = freshState();
+    loadingPopup(state);
+    await expect(state.page("P1")).rejects.toThrow("That tab was closed");
+    expect(state.drainSignals().lines).toEqual([`popup opened: tab ${state.tabId("P1")}`]);
+
+    const later = freshState();
+    const popup = loadingPopup(later);
+    await expect(later.page("P1")).rejects.toThrow("That tab was closed");
+    popup.listed[1] = { ...popup.blank, url: "https://pay.test/", title: "Pay" };
+    await later.refreshTargets();
+    expect(later.drainSignals().lines).toEqual([`popup opened: tab ${later.tabId("P1")} (Pay | https://pay.test/)`]);
+  });
+
+  test("a popup that closed before it had an address says so", async () => {
+    const state = freshState();
+    loadingPopup(state);
+    await state.refreshTargets();
+    state.onEvent("Target.targetDestroyed", { targetId: "P1" }, null);
+    expect(state.drainSignals().lines).toEqual(["popup opened and closed again"]);
+  });
+
+  test("a popup that closed while the session wasn't listening is found closed when the tabs are listed again", async () => {
+    const state = freshState();
+    const { listed } = loadingPopup(state);
+    listed.pop();
+    await state.refreshTargets();
+    expect(state.drainSignals().lines).toEqual(["popup opened and closed again"]);
+  });
+
+  test("a popup that opens or closes while the tabs are being listed is reported as it is now, not as the list had it", async () => {
+    const opener = { targetId: "T1", type: "page", url: "https://shop.test/cart", title: "Cart" };
+    const pay = { targetId: "P1", type: "page", url: "https://pay.test/", title: "Pay", openerId: "T1" };
+    const opening = freshState();
+    fakeBrowser(opening, async () => {
+      opening.onEvent("Target.targetCreated", { targetInfo: pay }, null);
+      return { targetInfos: [opener] };
+    });
+    await opening.refreshTargets();
+    expect(opening.drainSignals().lines).toEqual([`popup opened: tab ${opening.tabId("P1")} (Pay | https://pay.test/)`]);
+
+    const closing = freshState();
+    closing.onEvent("Target.targetCreated", { targetInfo: pay }, null);
+    fakeBrowser(closing, async () => {
+      closing.onEvent("Target.targetDestroyed", { targetId: "P1" }, null);
+      return { targetInfos: [opener, pay] };
+    });
+    await closing.refreshTargets();
+    expect(closing.drainSignals().lines).toEqual(["popup opened and closed again (Pay | https://pay.test/)"]);
+  });
+
   test("a popup's and a closed tab's address never shows a code, state or token from its query or fragment", () => {
     const state = freshState();
     const secret = "https://app.test/cb?code=SECRET1&state=SECRET2&lang=en#access_token=SECRET3";
