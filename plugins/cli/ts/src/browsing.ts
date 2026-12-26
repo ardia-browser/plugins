@@ -15,6 +15,7 @@ import { truthy } from "./util/values.ts";
 
 const DEFAULT_PROFILE_ID = "default";
 const WEBKIT_EPOCH_OFFSET = 11644473600;
+const MIN_SQLITE_INTEGER = -(2 ** 63);
 const HISTORY_BUDGET_S = 20;
 const MAX_ROWS = 200_000;
 const MAX_SESSION_BYTES = 256 * 1024 * 1024;
@@ -586,7 +587,8 @@ export function history(root: string, options: HistoryOptions, named = false): R
   const chromium = checkedRoot(root, named);
   const session = readSession(root, chromium, deadline);
   const profiles = pickProfiles(profileDirs(chromium, session), options.profile);
-  const cutoff = BigInt(Math.trunc((now() - options.days * 86400 + WEBKIT_EPOCH_OFFSET) * 1_000_000));
+  const cutoffMicros = (now() - options.days * 86400 + WEBKIT_EPOCH_OFFSET) * 1_000_000;
+  const cutoff = BigInt(Math.trunc(Math.max(MIN_SQLITE_INTEGER, cutoffMicros)));
   const rows: Row[] = [];
   cleanStaleSnapshots();
   for (const [label, folder] of profiles) {

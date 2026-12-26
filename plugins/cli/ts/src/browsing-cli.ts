@@ -58,6 +58,7 @@ export function runBrowsing(args: BrowsingArgs): Said {
   try {
     if (args.command === "pinned") rows = pinned(root, named);
     else {
+      if (!Number.isFinite(args.days)) return { status: 1, out: [], err: ["ardia history: --days must be a finite number"] };
       if (args.days <= 0) return { status: 1, out: [], err: ["ardia history: --days must be more than 0"] };
       if (args.limit < 0n) return { status: 1, out: [], err: ["ardia history: --limit can't be negative"] };
       rows = history(root, { days: args.days, limit: args.limit === 0n ? undefined : Number(args.limit), profile: args.profile, domains: args.domains }, named);
