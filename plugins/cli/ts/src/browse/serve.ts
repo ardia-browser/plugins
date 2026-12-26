@@ -386,6 +386,14 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   for (const secret of urlsWithSecrets(endpoint.ws)) secrets.add(secret);
   const root = rootOf(endpoint);
   const keySource = endpointKey(endpoint, root);
+  let stdin: Value = null;
+  const urlArgs = rest[0] === "read" ? rest.slice(1) : undefined;
+  const daemonRead = urlArgs !== undefined && !servesHere("read", urlArgs);
+  if (daemonRead) {
+    checkIdle(found);
+    stdin = await daemonErrors(() => readStdinUrls(urlArgs), Object.fromEntries(options));
+    if (stdin instanceof Map) return stdin;
+  }
   const rawCommand = rest[0] as string;
   if (rawCommand === "repl") rest = ["script", "--repl", ...rest.slice(1)];
   const command = rest[0] as string;
@@ -397,7 +405,7 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   options.set("_session", session);
   const stdinWanted = wantsStdin(command, rest.slice(1));
   const errors = stdinWanted ? pythonStdioErrors() : "strict";
-  checkIdle(found);
+  if (!daemonRead) checkIdle(found);
   const key = sessionKey(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1");
   const args = rest.slice(1);
   const withNotice = (answer: JsonObject): JsonObject => {
@@ -409,12 +417,10 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
     const local = await localAnswer(() => runLocal(command, args, root, plainOptions, process.cwd()), plainOptions);
     if (local !== undefined) return local;
   }
-  let stdin: Value = null;
   const cdpFlags = command === "cdp" ? await daemonErrors(() => checkCdpFlags(args), plainOptions) : {};
   if (cdpFlags instanceof Map) return cdpFlags;
   if (command === "notes" && args.includes("-")) stdin = await daemonErrors(() => readStdinNote(), plainOptions);
   else if (command === "cdp" && cdpFlags["params"] === "-") stdin = await daemonErrors(() => readCdpStdin(), plainOptions);
-  else if (command === "read") stdin = await daemonErrors(() => readStdinUrls(args), plainOptions);
   if (stdin instanceof Map) return stdin;
   if (command === "cdp") {
     const refused = await daemonErrors(() => checkCdpParams(cdpFlags, stdin as string | null), plainOptions);

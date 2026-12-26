@@ -1116,6 +1116,9 @@ or eval value that is a list of objects prints one compact JSON row per line (as
 shares it between them (`readpages.pages_cap`): research reads of 8 to 12 pages used to come back cut to a few hundred
 characters each.
 
+With `read --stdin` or `read -`, split URL lists longer than 1,048,576 characters into smaller lists. An oversized list
+returns a usage error before reading any of its URLs.
+
 ### Site menus
 
 A whole-page `read` (and `open --read`) prints each site menu and link-heavy footer outside the page's `main` or

@@ -11,6 +11,7 @@ import { browseDir, checkName, closeFd, listNames, lockHeld, readPrivateJson } f
 import { ALIASES as READ_ALIASES, flags as readFlags, MAX_STDIN, readsStdin, runsLocally as readRunsLocally, singleFetch } from "./read/args.ts";
 import { worktreeRoot } from "./session.ts";
 import { untrustedText } from "./untrusted.ts";
+import { groupThousands } from "../util/numbers.ts";
 import { plainStr } from "../util/plain-values.ts";
 
 export const LOCAL_AUTH = ["save", "list", "show", "delete", "totp"];
@@ -118,7 +119,9 @@ export function readRunsHere(args: string[]): boolean {
 export function readStdinUrls(args: string[]): string | null {
   const parsed = readArgs(args);
   if (parsed === null || !readsStdin(parsed[0] as never, parsed[1])) return null;
-  return readStdin(MAX_STDIN);
+  const text = readStdin(MAX_STDIN + 1);
+  if (codePointLength(text) > MAX_STDIN) throw new Usage(`The URL list from stdin is over ${groupThousands(String(MAX_STDIN))} characters; split it into smaller lists`, null, "usage");
+  return text;
 }
 
 export function readStdinNote(): string {
