@@ -213,10 +213,11 @@ export function defaultUrl(meta: Meta): string | null {
     if (host.includes("*") || scheme === "file") continue;
     scheme = scheme === "*" ? "https" : scheme;
     if (scheme !== "http" && scheme !== "https") continue;
-    return `${scheme}://${host}/${path.split("*")[0]}`;
+    const candidate = `${scheme}://${host}/${path.split("*")[0]}`;
+    if (urlRuns(meta, candidate)) return candidate;
   }
   for (const glob of meta.includes) {
-    if (!glob.includes("*") && !glob.includes("?") && /^https?:\/\//.test(glob)) return glob;
+    if (!glob.includes("*") && !glob.includes("?") && /^https?:\/\//.test(glob) && urlRuns(meta, glob)) return glob;
   }
   return null;
 }

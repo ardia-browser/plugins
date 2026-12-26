@@ -2354,8 +2354,9 @@ looks in the cwd.
 - `ardia scripts test FILE [--url URL] [--expect JS] [--wait S] [--screenshot PATH] [--keep] [--json] [--data-dir DIR]
   [--port N] [--ws URL]` finds Ardia like `browse` (exit 2 when it can't), opens its own background target at `about:blank`,
   attaches a flat session, turns on Runtime and Page, registers the script with `Page.addScriptToEvaluateOnNewDocument`
-  (no `worldName`: the token policy refuses named worlds), and only then navigates to `--url` (default: the first
-  `@match` whose host has no wildcard, path up to its first `*`). The registered source is a wrapper around the
+  (no `worldName`: the token policy refuses named worlds), and only then navigates to `--url`. Without `--url`, it tries
+  concrete hosts from `@match` (path up to the first `*`) and literal HTTP(S) `@include` URLs. It uses the first candidate
+  where the script would run, or asks for `--url`. The registered source is a wrapper around the
   build that applies the `@match`/`@include`/excludes rules, `@noframes` and `@run-at` like the extension would, and
   reports start/skip/done through `console.debug` with a random marker. Matching is a port of Chromium's
   `URLPattern::MatchesURL` (`extensions/common/url_pattern.cc`) and `base::MatchPattern` (`base/strings/pattern.cc`)
