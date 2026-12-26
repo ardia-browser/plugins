@@ -1,4 +1,5 @@
 import { opaqueSlot } from "./opaque.ts";
+import { SCRIPT_SOURCE_FLAGS } from "./script/args.ts";
 import { waitTakesNext } from "./wait-flags.ts";
 import { BOOL_FLAGS, COMMAND_FLAGS, COMMAND_NAME, COMMAND_OWNS, LAUNCH_HINTS, LAUNCH_ONLY, VALUE_FLAGS } from "./tables.ts";
 import { canonical, own } from "./engine/command.ts";
@@ -123,11 +124,20 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
 
 export function hasHelpFlag(rest: readonly string[]): boolean {
   const command = rest[0] === undefined ? undefined : canonical(rest[0]);
+  const script = command === "script" || command === "repl";
   const positionals: string[] = [];
   let afterDash = false;
   for (let i = 1; i < rest.length; i += 1) {
     const token = rest[i] as string;
+    if (!afterDash && script && rest[i + 1] === "--") {
+      const kind = own(SCRIPT_SOURCE_FLAGS, token);
+      if (kind === "value" || kind === "multi") {
+        i += 1;
+        continue;
+      }
+    }
     if (!afterDash && token === "--") {
+      if (script) return false;
       afterDash = true;
       continue;
     }

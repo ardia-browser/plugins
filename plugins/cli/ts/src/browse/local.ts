@@ -9,6 +9,7 @@ import { Usage } from "./daemon-errors.ts";
 import { Result } from "./daemon/render.ts";
 import { browseDir, checkName, closeFd, listNames, lockHeld, readPrivateJson } from "./paths.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags, MAX_STDIN, readsStdin, runsLocally as readRunsLocally, singleFetch } from "./read/args.ts";
+import { SCRIPT_SOURCE_ALIASES, SCRIPT_SOURCE_FLAGS } from "./script/args.ts";
 import { worktreeRoot } from "./session.ts";
 import { untrustedText } from "./untrusted.ts";
 import { plainStr } from "../util/plain-values.ts";
@@ -176,26 +177,7 @@ export function inlineCode(text: string, repl = false): boolean {
 }
 
 export function scriptSource(args: string[], cwd: string, expand: (path: string) => string): string {
-  const [options, positional] = parse(
-    args,
-    {
-      "--timeout": "value",
-      "--stdin": "bool",
-      "--repl": "bool",
-      "--persist": "bool",
-      "--reset": "bool",
-      "--file": "value",
-      "-f": "value",
-      "--eval": "value",
-      "-e": "value",
-      "-c": "value",
-      "--close": "bool",
-      "--keep": "multi",
-      "--ephemeral": "bool",
-      "--cleanup": "bool",
-    },
-    { "-f": "--file", "-e": "--eval", "-c": "--eval", "--persist": "--repl", "--ephemeral": "--close", "--cleanup": "--close" },
-  );
+  const [options, positional] = parse(args, SCRIPT_SOURCE_FLAGS, SCRIPT_SOURCE_ALIASES);
   if (positional.length > 1) throw new Usage("Usage: ardia repl [file.js | '<code>'] [--file path] [--eval code] [--timeout 90s] [--close] [--reset]");
   let source: string;
   const evalCode = options["eval"] as string | undefined;
