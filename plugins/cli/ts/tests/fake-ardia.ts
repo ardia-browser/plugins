@@ -3,6 +3,13 @@ import net from "node:net";
 export type Request = { method: string; params: Record<string, unknown> | undefined };
 type Reply = (params: Record<string, unknown> | undefined) => unknown;
 
+export class FakeError {
+  constructor(
+    readonly code: string,
+    readonly message: string,
+  ) {}
+}
+
 export class FakeArdia {
   requests: Request[] = [];
   subscribers = new Set<net.Socket>();
@@ -32,7 +39,8 @@ export class FakeArdia {
         buffer = buffer.slice(end + 1);
         const request = JSON.parse(line) as { id: number; method: string; params?: Record<string, unknown> };
         this.requests.push({ method: request.method, params: request.params });
-        socket.write(`${JSON.stringify({ id: request.id, result: this.answer(request.method, request.params, socket) })}\n`);
+        const answer = this.answer(request.method, request.params, socket);
+        socket.write(`${JSON.stringify({ id: request.id, [answer instanceof FakeError ? "error" : "result"]: answer })}\n`);
       }
     });
     socket.on("close", () => {

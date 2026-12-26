@@ -25,6 +25,7 @@ import {
   setHostOverride,
 } from "../src/remote.ts";
 import { call as controlCall, ControlFailure, withSession } from "../src/control.ts";
+import { CONTROL_OFF_HELP } from "../src/protocol.ts";
 import { Io } from "../src/cli-command.ts";
 import { runPlugins } from "../src/plugins-cli.ts";
 
@@ -122,6 +123,8 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
 
     const seenCiphertexts: string[] = [];
     const sessions = new Map<string, { crypto: RemoteCryptoSession; greeted: boolean }>();
+    const off = { code: "failed", message: "Control is off." };
+    let helloOff = false;
 
     const server = Bun.serve({
       port: 0,
@@ -158,7 +161,9 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
             const plain = state.crypto.open("c2h", Number(msg["seq"]), ct).toString("utf8");
             const req = JSON.parse(plain) as { id: number; method: string };
             const replyObj =
-              req.method === "hello"
+              (req.method === "hello" && helloOff) || req.method === "turned.off"
+                ? { id: req.id, error: off }
+                : req.method === "hello"
                 ? { id: req.id, result: { app: "Ardia", version: "0.3.0", protocol: 4, minClientProtocol: 4 } }
                 : req.method === "fail.me"
                   ? { id: req.id, error: { code: "refused", message: "plugin refused" } }
@@ -225,6 +230,11 @@ describe("Remote Control E2E encrypted RPC over WebSocket relay", () => {
       if (dropErr?.failure.kind === "unreachable") {
         expect(dropErr.failure.sent).toBe(true);
       }
+
+      const failureOf = (method: string) => controlCall(undefined, method, undefined, 5).then(() => undefined, (error: ControlFailure) => error.failure);
+      expect(await failureOf("turned.off")).toEqual({ kind: "method", code: "failed", message: CONTROL_OFF_HELP });
+      helloOff = true;
+      expect(await failureOf("tabs.list")).toEqual({ kind: "unreachable", message: CONTROL_OFF_HELP, sent: false });
 
       expect(seenCiphertexts.length).toBeGreaterThanOrEqual(8);
       expect(seenCiphertexts.join("|")).not.toContain("tabs.list");

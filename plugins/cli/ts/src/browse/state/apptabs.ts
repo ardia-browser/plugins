@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { peerPid, peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
+import { CONTROL_OFF_HELP, explained } from "../../protocol.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
 import { type Caller, pairedSocket, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
@@ -180,7 +181,7 @@ class ControlConn {
       }
       if (reply["id"] === 1 && !this.greeted) {
         if (reply["error"] !== undefined || record(reply["result"])["app"] !== "Ardia") {
-          this.failAll(new ControlRefused("unreachable", "something other than Ardia answers on the control socket"));
+          this.failAll(helloRefused(failed["message"]));
           return;
         }
         this.greeted = true;
@@ -504,8 +505,13 @@ export class ControlRefused extends Error {
     readonly code: string,
     message: string,
   ) {
-    super(message);
+    super(explained(message));
   }
+}
+
+export function helloRefused(message: unknown): ControlRefused {
+  const off = typeof message === "string" && explained(message) === CONTROL_OFF_HELP;
+  return new ControlRefused("unreachable", off ? CONTROL_OFF_HELP : "something other than Ardia answers on the control socket");
 }
 
 export class NotConnected extends ControlRefused {
@@ -855,7 +861,7 @@ function openedAppTab(reply: unknown): string | null {
 
 function profileRefusal(error: ControlRefused): BrowseError {
   if (error.code === "unreachable" || error.code === "not_connected") {
-    return new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
+    return new BrowseError(error.message === CONTROL_OFF_HELP ? error.message : "--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
   }
   if (error.code === "unknown_method") {
     return new BrowseError("This Ardia doesn't support opening tabs by profile yet; update Ardia", null, "ardia_too_old");

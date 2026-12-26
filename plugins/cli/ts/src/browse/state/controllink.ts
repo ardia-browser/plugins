@@ -2,7 +2,7 @@ import net from "node:net";
 import { peerUid } from "../../libc.ts";
 import { uid } from "../../paths.ts";
 import { type Caller, PROTOCOL, wire } from "../daemon/announce.ts";
-import { type AppTabState, connectFailure, ControlRefused, controlSocket, MethodUnknown, NotConnected, socketProblem } from "./apptabs.ts";
+import { type AppTabState, connectFailure, ControlRefused, controlSocket, helloRefused, MethodUnknown, NotConnected, socketProblem } from "./apptabs.ts";
 import { record } from "./records.ts";
 
 export const LINK_OPEN_TIMEOUT = 5;
@@ -128,7 +128,7 @@ export class ControlLink {
       }
       const code = String(failed["code"] || "failed");
       const message = String(failed["message"] || "failed");
-      waiter.reject(reply["id"] === HELLO_ID ? new ControlRefused("unreachable", "something other than Ardia answers on the control socket") : code === "unknown_method" ? new MethodUnknown(message) : new ControlRefused(code === "not_connected" ? "failed" : code, message));
+      waiter.reject(reply["id"] === HELLO_ID ? helloRefused(message) : code === "unknown_method" ? new MethodUnknown(message) : new ControlRefused(code === "not_connected" ? "failed" : code, message));
     }
   }
 
