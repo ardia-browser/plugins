@@ -346,6 +346,7 @@ function spawnFlusher(flusher: string, target: Target, cleanOptOutEnv = false): 
       stdio: ["pipe", "ignore", "ignore"],
       cwd: "/",
       detached: true,
+      windowsHide: true,
       ...(env !== undefined ? { env } : {}),
     });
     child.on("error", () => {});

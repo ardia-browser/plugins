@@ -14,6 +14,7 @@ export type DaemonConfig = {
   debug: boolean;
   noAutoDialog: boolean;
   pinTab: boolean;
+  backgroundOnly: boolean;
   harnessSeed: bigint | null;
   readyFd: number | null;
 };
@@ -101,6 +102,7 @@ export function parseConfig(text: string): DaemonConfig {
     debug: flag(parsed, "debug"),
     noAutoDialog: flag(parsed, "no_auto_dialog"),
     pinTab: flag(parsed, "pin_tab"),
+    backgroundOnly: flag(parsed, "background_only"),
     harnessSeed: wholeNumber(parsed, "harness_seed", 0n, 2n ** 64n),
     readyFd: (() => {
       const fd = wholeNumber(parsed, "ready_fd", 3n, 3n);

@@ -1,5 +1,5 @@
 import { redact } from "../../redact.ts";
-import { type Browser } from "../cdp/browser.ts";
+import { BACKGROUND_ONLY_ERROR, type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
@@ -304,6 +304,10 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
 }
 
 export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
+  if (ctx.state.backgroundOnly) {
+    if (options["show"] || ctx.options["show"]) throw new Usage(BACKGROUND_ONLY_ERROR);
+    return false;
+  }
   return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
 }
 
@@ -539,6 +543,7 @@ async function tabShown(state: State, page: Page): Promise<boolean | null> {
 }
 
 export async function showTab(ctx: Ctx, given: Page, handOff = true): Promise<Page> {
+  if (ctx.state.backgroundOnly) throw new Usage(BACKGROUND_ONLY_ERROR);
   let page = given;
   if (await engineOffscreen(ctx.state, page.targetId)) {
     if (!handOff) throw new Usage(OPEN_HERE_OFFSCREEN);

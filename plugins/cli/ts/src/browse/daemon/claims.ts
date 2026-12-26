@@ -37,11 +37,11 @@ export function claim(browseFd: number, key: string, session: string, targetId: 
     const owner = current?.get("owner");
     if (current && owner !== key && lockHeld(`${strOf(owner ?? null)}.lock`, browseFd)) {
       const holder = strOf(current.get("session") ?? null);
-      throw new BrowseError(
-        `Session ${holder} is already capturing or routing this tab; stop it there first (\`ardia browse --session ${holder} ...\`)`,
-        null,
-        "tab_owned",
-      );
+      const message =
+        kind === "control"
+          ? `Tab is currently controlled by session ${holder}; open your own background tab with \`open <url>\` / \`openTab(url)\`, or wait until ${holder} releases it (\`tab release\`)`
+          : `Session ${holder} is already capturing or routing this tab; stop it there first (\`ardia browse --session ${holder} ...\`)`;
+      throw new BrowseError(message, null, "tab_owned");
     }
     const kinds = new Set(current && owner === key ? kindsOf(current) : []);
     kinds.add(kind);
@@ -69,5 +69,22 @@ export function release(browseFd: number, key: string, targetId: string | null =
       if (kinds.length > 0) writePrivateJson(entry, folder, new Map([...current, ["kinds", kinds]]));
       else unlinkQuietly(entry, folder);
     }
+  });
+}
+
+export function holders(browseFd: number, kind: string | null = null): Map<string, { owner: string; session: string }> {
+  return locked(browseFd, (folder) => {
+    const active = new Map<string, { owner: string; session: string }>();
+    for (const entry of listNames(folder)) {
+      if (!entry.endsWith(".json") || entry.startsWith(".")) continue;
+      const current = record(readPrivateJson(entry, folder));
+      if (!current) continue;
+      const owner = strOf(current.get("owner") ?? null);
+      const target = strOf(current.get("target") ?? null);
+      if (!owner || !target || !lockHeld(`${owner}.lock`, browseFd)) continue;
+      if (kind !== null && !kindsOf(current).includes(kind)) continue;
+      active.set(target, { owner, session: strOf(current.get("session") ?? null) || owner });
+    }
+    return active;
   });
 }

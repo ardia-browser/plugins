@@ -132,6 +132,17 @@ export function failure(method: string, error: CommandFailed): BrowseError {
   return new CdpError(method, detail, null, error.code);
 }
 
+const BACKGROUND_ONLY_BLOCKED_CDP: ReadonlySet<string> = new Set([
+  "Page.bringToFront",
+  "Target.activateTarget",
+  "Browser.setWindowBounds",
+  "Browser.close",
+  "Page.setWindowOpenHandler",
+]);
+
+export const BACKGROUND_ONLY_ERROR =
+  "Background-only mode is enabled (--background-only). Use `open <url>` without --show or `openTab(url)` so user windows and focus stay untouched.";
+
 export class Browser {
   link: CdpLink | null = null;
   closedByUs = false;
@@ -140,6 +151,7 @@ export class Browser {
     readonly endpoint: Endpoint,
     readonly onEvent: EventCallback,
     readonly unreachable: (error: unknown) => string = (error) => (error instanceof Error && error.message) || "can't connect",
+    readonly backgroundOnly = false,
   ) {}
 
   get instance(): string | null {
@@ -207,6 +219,13 @@ export class Browser {
   }
 
   async [sendReserved](method: string, params: CdpResult | null | undefined, options: SendOptions, ident?: number): Promise<CdpResult> {
+    if (
+      this.backgroundOnly &&
+      (BACKGROUND_ONLY_BLOCKED_CDP.has(method) ||
+        (method === "Target.createTarget" && (params?.["background"] !== true || Boolean(params?.["newWindow"]))))
+    ) {
+      throw new ForbiddenCommand(BACKGROUND_ONLY_ERROR);
+    }
     const { session, timeout, mutation, signal } = readOptions(options);
     const link = this.link;
     if (link === null || link.lost) {

@@ -186,7 +186,7 @@ export function launcherOf(rows: ReadonlyMap<number, ProcessRow>, start: number)
 }
 
 export function worktreeRoot(cwd: string): string {
-  const done = spawnSync(process.platform === "darwin" ? "/usr/bin/git" : "git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000 });
+  const done = spawnSync(process.platform === "darwin" ? "/usr/bin/git" : "git", ["rev-parse", "--show-toplevel"], { windowsHide: true, cwd, encoding: "utf8", timeout: 10_000 });
   const found = done.error === undefined && done.status === 0 && typeof done.stdout === "string" ? done.stdout.trim() : "";
   const base = found || cwd;
   try {
