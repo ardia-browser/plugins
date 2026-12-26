@@ -484,7 +484,7 @@ describe.skipIf(!fs.existsSync(BINARY))("built binary over stdio", () => {
         { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "browser_repl", arguments: { code: "return document.title" } } },
         { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: ACTIVE_TAB_URI } },
       ];
-      const ndjson = await runBinary(["mcp", "--socket", daemon.path], Buffer.from(messages.map((message) => `${JSON.stringify(message)}\n`).join("")));
+      const ndjson = await runBinary(["mcp", "--socket", daemon.path, "--port", "65536"], Buffer.from(messages.map((message) => `${JSON.stringify(message)}\n`).join("")));
       expect(ndjson.status).toBe(0);
       const replies = new Map(ndjson.out.toString().trim().split("\n").map((line) => {
         const reply = JSON.parse(line) as Record<string, unknown>;

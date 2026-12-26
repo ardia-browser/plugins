@@ -448,7 +448,7 @@ export class SessionDaemon implements Daemon {
     this.session = sessionName(found);
     const namespace = namespaceName(found);
     this.namespace = namespace;
-    const endpoint = endpointChoice(found);
+    const endpoint = endpointChoice(found, socket === undefined);
     this.root = rootOf(endpoint);
     const keySource = endpointKey(endpoint, this.root);
     this.keySource = keySource;
