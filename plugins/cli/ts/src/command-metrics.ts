@@ -75,6 +75,7 @@ export const TS_ONLY_FLAGS: readonly string[] = [
   "tab_clone_unpaired",
   "tab_readopted_after_restart",
   "tab_blank_url_kept",
+  "popup_adopted",
   "drag_interception_unavailable",
   "drag_synthetic",
   "edit_cell",

@@ -312,6 +312,7 @@ async function sendTabInput(page: Page, actionLabel: string, params: Record<stri
   if (tab === null) return false;
   const loader = page.loader(page.mainFrame);
   try {
+    page.state.noteInput(page.targetId);
     const reply = record(await appCall(page.state, TAB_INPUT_METHOD, { tab, ...params }, INPUT_TIMEOUT));
     const ok = expectSent ? reply["sent"] === true : reply["acked"] === true;
     if (ok) {
@@ -368,6 +369,7 @@ export async function nativeMouseClickBatch(
   const loader = page.loader(page.mainFrame);
   const timeout = Math.max(INPUT_TIMEOUT, Math.ceil((points.length * delayMs) / 1000) + INPUT_TIMEOUT);
   try {
+    page.state.noteInput(page.targetId);
     const reply = record(
       await appCall(
         page.state,
