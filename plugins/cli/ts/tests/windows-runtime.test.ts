@@ -242,3 +242,34 @@ windows("two clients can connect before the listener handles the first one", asy
     server.close();
   }
 });
+
+test("an explicit installed Windows profile uses User Data, including case and separator variants", () => {
+  const local = process.env.LOCALAPPDATA;
+  try {
+    process.env.LOCALAPPDATA = "C:\\Example\\Local";
+    expect(controlFilePath("c:/example/local/ARDIA/.", false, true, true)).toBe("c:\\example\\local\\ARDIA\\User Data\\ArdiaControl.json");
+    expect(controlFilePath(windowsDataDir(), false, true, true, true)).toContain("\\Chromium\\");
+    expect(controlFilePath("C:\\Example\\Local\\Ardia Test", false, true, true)).toContain("\\Chromium\\");
+  } finally {
+    if (local === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = local;
+  }
+});
+
+windows("agent sessions survive exited shell wrappers while terminal sessions keep launchers separate", async () => {
+  const { deriveAutoSession, agentSalt } = await import("../src/browse/session.ts");
+  const rows = new Map([[42, { pid: 42, ppid: 1, started: "100", name: "node.exe" }]]);
+  const id = (parent: number, env: NodeJS.ProcessEnv) => deriveAutoSession(process.cwd(), rows, parent, agentSalt(env));
+  for (const key of ["CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "ARDIA_AGENT_ID"]) {
+    expect(id(42, { [key]: "first" })).toBe(id(43, { [key]: "first" }));
+    expect(id(42, { [key]: "first" })).not.toBe(id(42, { [key]: "second" }));
+  }
+  expect(id(42, { WT_SESSION: "pane" })).not.toBe(id(43, { WT_SESSION: "pane" }));
+});
+
+windows("browser runs are identified by the Windows process creation time", async () => {
+  const { processStart } = await import("../src/browse/state/state.ts");
+  const start = processStart(process.pid);
+  expect(start).toMatch(/^\d+$/u);
+  expect(windowsProcess(process.pid)?.started).toBe(start);
+});

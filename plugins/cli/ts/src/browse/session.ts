@@ -188,7 +188,7 @@ export function launcherOf(rows: ReadonlyMap<number, ProcessRow>, start: number)
 }
 
 export function worktreeRoot(cwd: string): string {
-  const done = spawnSync(process.platform === "darwin" ? "/usr/bin/git" : "git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000 });
+  const done = spawnSync(process.platform === "darwin" ? "/usr/bin/git" : "git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true });
   const found = done.error === undefined && done.status === 0 && typeof done.stdout === "string" ? done.stdout.trim() : "";
   const base = found || cwd;
   try {
@@ -198,12 +198,14 @@ export function worktreeRoot(cwd: string): string {
   }
 }
 
-export const AUTO_SESSION_SALT_ENVS: readonly string[] = [
+const AGENT_IDS = [
   "CODEX_THREAD_ID",
   "CLAUDE_CODE_SESSION_ID",
   "OPENCODE_SESSION_ID",
   "ANTIGRAVITY_CONVERSATION_ID",
   "PASEO_AGENT_ID",
+];
+const TERMINAL_IDS = [
   "TMUX_PANE",
   "ZELLIJ_PANE_ID",
   "WEZTERM_PANE",
@@ -212,6 +214,8 @@ export const AUTO_SESSION_SALT_ENVS: readonly string[] = [
   "TERM_SESSION_ID",
   "WT_SESSION",
 ];
+
+export const AUTO_SESSION_SALT_ENVS: readonly string[] = [...AGENT_IDS, ...TERMINAL_IDS];
 
 export function agentSalt(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = (env["ARDIA_AGENT_ID"] ?? "").trim().slice(0, 200);
@@ -230,8 +234,9 @@ export function autoSessionId(worktree: string, salt = "", launcher: ProcessRow 
   return `${AUTO_PREFIX}-${digest}`;
 }
 
-export function deriveAutoSession(cwd: string, rows: ReadonlyMap<number, ProcessRow> = processRows(), parent = process.ppid, salt = agentSalt()): string {
-  return autoSessionId(worktreeRoot(cwd), salt, launcherOf(rows, parent));
+export function deriveAutoSession(cwd: string, rows?: ReadonlyMap<number, ProcessRow>, parent = process.ppid, salt = agentSalt()): string {
+  const byAgent = WINDOWS && salt !== "" && !TERMINAL_IDS.some((key) => salt.startsWith(`${key}=`));
+  return autoSessionId(worktreeRoot(cwd), salt, byAgent ? null : launcherOf(rows ?? processRows(), parent));
 }
 
 export type Token = number;

@@ -90,6 +90,7 @@ export class Runner {
       cwd: process.platform === "win32" ? path.dirname(command[0] as string) : "/",
       env: runnerEnv(),
       stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
       serialization: "json",
       ipc: (message: unknown) => this.receive(message),
       onExit: (_child, code, signal) => this.exited(code, signal === null || signal === undefined ? null : String(signal)),

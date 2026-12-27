@@ -201,10 +201,12 @@ async function gate<T>(work: (() => Promise<T>)[], width: number): Promise<T[]> 
 }
 
 export function processStart(pid: number): string {
-  if (process.platform === "darwin" && libcLoaded()) {
+  if (process.platform === "win32" || (process.platform === "darwin" && libcLoaded())) {
     try {
       return processBasicInfo(pid)?.started ?? "";
-    } catch {}
+    } catch {
+      if (process.platform === "win32") return "";
+    }
   }
   try {
     const found = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" } });

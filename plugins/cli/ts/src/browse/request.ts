@@ -4,7 +4,8 @@ import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
 import { fstatSync } from "node:fs";
 import { dataRoot, installedDataDir } from "../control.ts";
-import { LINUX } from "../paths.ts";
+import { LINUX, WINDOWS } from "../paths.ts";
+import { isWindowsInstall } from "../socket-folder.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
@@ -212,6 +213,7 @@ export function endpointKey(endpoint: Endpoint, root: string, environment: NodeJ
 }
 
 function namesInstalledFolder(endpoint: Endpoint, root: string, environment: NodeJS.ProcessEnv): boolean {
+  if (WINDOWS) return !endpoint.dataDir && Boolean(environment["ARDIA_DATA_DIR"]) && isWindowsInstall(root);
   return LINUX && Boolean(endpoint.dataDir || environment["ARDIA_DATA_DIR"]) && root === installedDataDir();
 }
 

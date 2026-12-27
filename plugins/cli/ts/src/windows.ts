@@ -301,13 +301,14 @@ export function windowsProcess(pid: number): { ppid: number; started: string; na
   if (handle === 0n) return null;
   try {
     const row = processRow(pid);
+    if (!row) return null;
     const times = Buffer.alloc(32);
     const file = Buffer.alloc(65536);
     const length = Buffer.alloc(4);
     length.writeUInt32LE(file.length / 2);
     if (!api.GetProcessTimes(handle, ptr(times), ptr(times, 8), ptr(times, 16), ptr(times, 24))) return null;
     const path = api.QueryFullProcessImageNameW(handle, 0, ptr(file), ptr(length)) ? file.toString("utf16le", 0, length.readUInt32LE() * 2) : "";
-    return { ppid: row?.ppid ?? 0, started: times.readBigUInt64LE().toString(), name: row?.name || basename(path), path };
+    return { ppid: row.ppid, started: times.readBigUInt64LE().toString(), name: row.name || basename(path), path };
   } finally {
     api.CloseHandle(handle);
   }

@@ -421,7 +421,7 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   const found = await whileStarting(
     (seen) => {
       checkCancelled(signal);
-      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named, seen);
+      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined, WINDOWS, !setting(config.data_dir)), signal, undefined, undefined, named, seen);
     },
     (error) => error instanceof ControlMissing,
     watch,
@@ -436,7 +436,7 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
     return (await resolve(config, signal)).instance;
   }
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), undefined, false);
+  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined, WINDOWS, !setting(config.data_dir)), undefined, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 
