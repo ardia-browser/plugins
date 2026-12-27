@@ -1,0 +1,4 @@
+/plugins/cli/**/*.sh text eol=lf
+/plugins/cli/ts/assets/** text eol=lf
+/.github/release/*.sh text eol=lf
+/.github/workflows/*.yml text eol=lf

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { dumps, Float, parseText, type Value } from "../../json.ts";
-import { openAt } from "../../libc.ts";
+import { O_DIRECTORY, openAt, openPath } from "../../libc.ts";
 import { uid } from "../../paths.ts";
 import { inert, jsonSafe } from "../../printable.ts";
 import { redact } from "../../redact.ts";
@@ -31,7 +31,7 @@ export const NARROWER: Readonly<Record<string, string>> = {
   flow: "flow run <name> --fields a,b --limit n --where field=value",
 };
 
-const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
+const { O_RDONLY, O_NOFOLLOW, O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
 const NAME_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789_";
 const TEMP_ATTEMPTS = 100;
 
@@ -300,9 +300,9 @@ export function spill(text: string): string | null {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    dir = fs.openSync(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    dir = openPath(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     const info = fs.fstatSync(dir);
-    if (!info.isDirectory() || info.uid !== uid() || (info.mode & 0o077) !== 0) return null;
+    if (!info.isDirectory() || (process.platform !== "win32" && (info.uid !== uid() || (info.mode & 0o077) !== 0))) return null;
     for (let attempt = 0; attempt < TEMP_ATTEMPTS && fd === undefined; attempt += 1) {
       name = randomName();
       try {

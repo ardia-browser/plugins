@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "node:path";
 import { buildStamp } from "../version.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
@@ -143,7 +144,8 @@ export function endpointChoice(found: Found): Endpoint {
     number = parsed.value;
   }
   if (!ws && number === undefined) checkEnvEndpoint(process.env);
-  return { ws, port: number, dataDir: found.value("data_dir") };
+  const dataDir = found.value("data_dir");
+  return { ws, port: number, dataDir: process.platform === "win32" && dataDir ? resolvePath(dataRoot(dataDir)) : dataDir };
 }
 
 export function checkEnvEndpoint(environment: NodeJS.ProcessEnv): void {
@@ -184,7 +186,8 @@ export function urlsWithSecrets(ws: string | undefined): string[] {
 }
 
 export function rootOf(endpoint: Endpoint): string {
-  return dataRoot(endpoint.dataDir);
+  const root = dataRoot(endpoint.dataDir);
+  return process.platform === "win32" ? resolvePath(root) : root;
 }
 
 export function wsKey(url: string): string {

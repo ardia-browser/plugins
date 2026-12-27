@@ -1,5 +1,5 @@
 import { writeSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { connectLocal, PipeSocket, type LocalSocket } from "./windows-pipe.ts";
 import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
 import { turnedAway } from "./connection.ts";
 import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value } from "./json.ts";
@@ -104,7 +104,7 @@ export class StreamConnection {
   info: JsonObject = new Map();
 
   constructor(
-    private readonly socket: Socket,
+    private readonly socket: LocalSocket,
     readonly path = "",
   ) {
     socket.on("data", (chunk: Buffer) => this.received(chunk));
@@ -300,14 +300,14 @@ export class StreamConnection {
   }
 }
 
-function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<Socket> {
+function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<LocalSocket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     if (stopped?.aborted) {
       reject(new Stopped());
       return;
     }
-    const socket = createConnection({ path, allowHalfOpen: true });
+    const socket = connectLocal(path, true);
     const settle = () => {
       clearTimeout(timer);
       stopped?.removeEventListener("abort", abandon);
@@ -332,12 +332,13 @@ function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Pr
       settle();
       const errno = errnoOf(error);
       socket.destroy();
+      if (socket instanceof PipeSocket) { reject(unreachable(error.message)); return; }
       reject(errno === ENOENT || errno === ECONNREFUSED ? unreachable() : unreachable(`${name}: ${strerror(errno)}`));
     });
   });
 }
 
-function socketFd(socket: Socket): number | undefined {
+function socketFd(socket: LocalSocket): number | undefined {
   const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
   return typeof fd === "number" ? fd : undefined;
 }
@@ -369,7 +370,7 @@ export async function connectStream(paths: string | readonly [string, ...string[
   } catch {
     peer = undefined;
   }
-  if (peer !== uid()) {
+  if (!(socket instanceof PipeSocket) && peer !== uid()) {
     socket.destroy();
     throw unreachable(`${name} ${peer === undefined ? "couldn't check who serves it" : "is served by another user"}`);
   }
