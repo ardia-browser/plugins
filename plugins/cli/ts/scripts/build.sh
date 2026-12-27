@@ -40,9 +40,10 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}((-[a-z]
   || { echo "build.sh: bad version: $version" >&2; exit 64; }
 case $(uname -s) in
   MINGW*|MSYS*)
-    case ${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}} in
-      ARM64) target=${target:-bun-windows-arm64} ;;
-      *) target=${target:-bun-windows-x64-baseline} ;;
+    platform=$(sh "$here/../scripts/windows-platform.sh")
+    case $platform in
+      windows-arm64) target=${target:-bun-windows-arm64} ;;
+      windows-x64) target=${target:-bun-windows-x64-baseline} ;;
     esac ;;
 esac
 case $target in

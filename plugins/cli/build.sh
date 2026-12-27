@@ -37,10 +37,7 @@ case $(uname -s)-$(uname -m) in
   Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
   MINGW*-*|MSYS*-*)
     suffix=.exe
-    case ${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}} in
-      ARM64) platform=windows-arm64 ;;
-      *) platform=windows-x64 ;;
-    esac ;;
+    platform=$(sh "$here/scripts/windows-platform.sh") ;;
   *) echo "Unsupported host: $(uname -s) $(uname -m)" >&2; exit 64 ;;
 esac
 tarball="$out/ardia-cli-$version-$platform.tar.gz"

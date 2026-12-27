@@ -55,10 +55,7 @@ case $(uname -s)-$(uname -m) in
   Linux-x86_64) host=linux-x64 ;;
   Linux-aarch64|Linux-arm64) host=linux-arm64 ;;
   MINGW*-*|MSYS*-*)
-    case ${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}} in
-      ARM64) host=windows-arm64 ;;
-      *) host=windows-x64 ;;
-    esac ;;
+    host=$(sh "$(dirname "$0")/windows-platform.sh") ;;
   *) host=unsupported ;;
 esac
 platform=${platform:-$host}
@@ -200,6 +197,18 @@ cp "$work/esbuild/$esbuild_entry" "$root/libexec/esbuild$suffix"
 chmod 755 "$root/libexec/esbuild$suffix"
 rm -rf "$work/esbuild"
 [ "$("$root/libexec/esbuild$suffix" --version)" = "$esbuild_version" ] || { echo "build.sh: the bundled esbuild doesn't run" >&2; exit 1; }
+
+if [ -n "$suffix" ]; then
+  case $platform in
+    windows-arm64) machine=aa64 ;;
+    windows-x64) machine=8664 ;;
+  esac
+  for program in "$root/bin/ardia.exe" "$root/libexec/esbuild.exe"; do
+    pe=$(od -An -tu4 -j60 -N4 "$program")
+    actual=$(od -An -tx2 -j"$((pe + 4))" -N2 "$program" | tr -d '[:space:]')
+    [ "$actual" = "$machine" ] || { echo "build.sh: $program has PE machine $actual, expected $machine for $platform" >&2; exit 1; }
+  done
+fi
 
 probe=$work/probe.js
 printf 'process.stdout.write("runtime-switch-open")\n' >"$probe"
