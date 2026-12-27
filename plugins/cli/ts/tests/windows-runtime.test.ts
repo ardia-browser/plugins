@@ -8,7 +8,7 @@ import { Ctx, pyResolve } from "../src/browse/commands/ctx.ts";
 import { fromControl, readControlFile } from "../src/browse/endpoint.ts";
 import { linkOnPipe } from "../src/browse/exchange.ts";
 import { computerMain } from "../src/computer/cli.ts";
-import { call, dataRoot } from "../src/control.ts";
+import { call, dataRoot, dataTarget, targetControlFile } from "../src/control.ts";
 import { closePath, flock, O_DIRECTORY, openAt, openPath } from "../src/libc.ts";
 import { abspath, baseName } from "../src/paths.ts";
 import { checkInputs, packagedExecutable, which } from "../src/scripts/build.ts";
@@ -253,6 +253,28 @@ test("an explicit installed Windows profile uses User Data, including case and s
   } finally {
     if (local === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = local;
+  }
+});
+
+test("all readers distinguish ARDIA_DATA_DIR from an explicit flag for the same folder", () => {
+  const previous = process.env.ARDIA_DATA_DIR;
+  const local = process.env.LOCALAPPDATA;
+  try {
+    process.env.LOCALAPPDATA = "C:\\Example\\Local";
+    process.env.ARDIA_DATA_DIR = windowsDataDir();
+    expect(dataTarget(undefined).fromEnv).toBe(true);
+    expect(dataTarget(windowsDataDir()).fromEnv).toBe(false);
+    if (process.platform === "win32") {
+      expect(targetControlFile(dataTarget(undefined))).toBe(join(windowsDataDir(), "Chromium", "ArdiaControl.json"));
+      expect(targetControlFile(dataTarget(windowsDataDir()))).toBe(join(windowsDataDir(), "User Data", "ArdiaControl.json"));
+    }
+    delete process.env.ARDIA_DATA_DIR;
+    expect(dataTarget(undefined).fromEnv).toBe(false);
+  } finally {
+    if (local === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = local;
+    if (previous === undefined) delete process.env.ARDIA_DATA_DIR;
+    else process.env.ARDIA_DATA_DIR = previous;
   }
 });
 

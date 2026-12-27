@@ -88,9 +88,15 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
-export function dataTarget(dataDir: string | undefined): DataTarget {
+export type ControlTarget = DataTarget & { readonly fromEnv: boolean };
+
+export function dataTarget(dataDir: string | undefined): ControlTarget {
   const named = namedDataRoot(dataDir);
-  return { root: named ?? installedDataDir(), isDefault: named === undefined };
+  return { root: named ?? installedDataDir(), isDefault: named === undefined, fromEnv: !dataDir && named !== undefined };
+}
+
+export function targetControlFile(target: ControlTarget): string {
+  return controlFilePath(target.root, LINUX, !target.isDefault, WINDOWS, target.fromEnv);
 }
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {

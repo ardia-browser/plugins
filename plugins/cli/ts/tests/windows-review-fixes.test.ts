@@ -25,6 +25,7 @@ import { closePath, O_DIRECTORY, openPath } from "../src/libc.ts";
 import { type AppTabState, connectFailure, ControlRefused, controlSocket, NotConnected } from "../src/browse/state/apptabs.ts";
 import { ControlLink } from "../src/browse/state/controllink.ts";
 import type { State } from "../src/browse/state/state.ts";
+import { dataTarget } from "../src/control.ts";
 import { history } from "../src/browsing.ts";
 import { ControlFailure, dataRoot, socketFile, withSession } from "../src/control.ts";
 import { HISTORY_ARGUMENT } from "../src/flush-argument.ts";
@@ -68,7 +69,7 @@ windows("packaged Windows history passes its remaining budget to the history chi
     writeFileSync(join(profile, "History"), "the parent must not open this invalid database");
     for (const path of ["B:/~BUN/root/ardia.exe", "/B:/~BUN/root/ardia.exe", "B:\\~BUN\\root\\ardia.exe"]) {
       process.argv[1] = path;
-      expect(history(root, { days: 1, limit: undefined, profile: undefined, domains: false }, true)).toEqual([]);
+      expect(history(dataTarget(root), { days: 1, limit: undefined, profile: undefined, domains: false })).toEqual([]);
     }
     expect(calls).toHaveLength(3);
     for (const [executable, args, options] of calls) {
@@ -79,6 +80,7 @@ windows("packaged Windows history passes its remaining budget to the history chi
       expect(request.budget_ms).toBeGreaterThan(0);
       expect(request.budget_ms).toBeLessThanOrEqual(20_000);
       expect(options.timeout).toBe(request.budget_ms);
+      expect(options.windowsHide).toBe(true);
     }
   } finally {
     spawn.mockRestore();

@@ -4,6 +4,7 @@ import { closePath, followed, O_DIRECTORY, openAt, openPath } from "./libc.ts";
 import { tmpdir } from "node:os";
 import { now } from "./clock.ts";
 import { basename, dirname } from "node:path";
+import type { ControlTarget } from "./control.ts";
 import { EndpointError, requireControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
@@ -44,9 +45,9 @@ function outOfTime(deadline: number, what: string): void {
   if (monotonic() > deadline) throw new OutOfTime(`${what} ran out of time`);
 }
 
-function checkedRoot(root: string, named: boolean): string {
+function checkedRoot(target: ControlTarget): string {
   try {
-    return dirname(requireControl(root, named).file);
+    return dirname(requireControl(target).file);
   } catch (error) {
     if (error instanceof EndpointError) throw new NotRunning(error.message);
     throw error;
@@ -239,10 +240,10 @@ function orderedWindows(session: JsonObject): JsonObject[] {
   return windows.map((window) => ({ window, rank: rank(window) })).sort((a, b) => a.rank - b.rank).map(({ window }) => window);
 }
 
-export function pinned(root: string, named = false): Row[] {
+export function pinned(target: ControlTarget): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  const chromium = checkedRoot(root, named);
-  const session = readSession(root, chromium, deadline);
+  const chromium = checkedRoot(target);
+  const session = readSession(target.root, chromium, deadline);
   const names = profileNames(session);
   const savedOrder = strings(session.get("profileOrder"));
   const order = [...savedOrder.filter((pid) => names.has(pid)), ...[...names.keys()].filter((pid) => !savedOrder.includes(pid))];
@@ -478,7 +479,7 @@ function readProfileBounded(folder: string, cutoff: bigint, deadline: number): V
     if (!isCompiledPath(process.argv[1] ?? "")) return readProfile(folder, work, cutoff, deadline);
     const remaining = Math.max(1, Math.ceil((deadline - monotonic()) * 1000));
     const input = dumps(object([["folder", folder], ["work", work], ["cutoff", cutoff], ["budget_ms", BigInt(remaining)]]), "compact");
-    const child = spawnSync(process.execPath, [HISTORY_ARGUMENT], { input, timeout: remaining, killSignal: "SIGKILL", maxBuffer: 1 << 30 });
+    const child = spawnSync(process.execPath, [HISTORY_ARGUMENT], { input, windowsHide: true, timeout: remaining, killSignal: "SIGKILL", maxBuffer: 1 << 30 });
     if (child.error !== undefined || child.signal !== null) throw new OutOfTime("reading history ran out of time");
     const answer = parse(child.stdout, 100);
     if (!(answer instanceof Map)) throw new BrowsingDataError(`can't read ${baseName(folder)}'s history (the reader gave no answer)`);
@@ -569,10 +570,10 @@ function hostOf(url: string): string {
 
 export type HistoryOptions = { days: number; limit: number | undefined; profile: string | undefined; domains: boolean };
 
-export function history(root: string, options: HistoryOptions, named = false): Row[] {
+export function history(target: ControlTarget, options: HistoryOptions): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  const chromium = checkedRoot(root, named);
-  const session = readSession(root, chromium, deadline);
+  const chromium = checkedRoot(target);
+  const session = readSession(target.root, chromium, deadline);
   const profiles = pickProfiles(profileDirs(chromium, session), options.profile);
   const cutoff = BigInt(Math.trunc((now() - options.days * 86400 + WEBKIT_EPOCH_OFFSET) * 1_000_000));
   const rows: Row[] = [];

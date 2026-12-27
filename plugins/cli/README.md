@@ -34,6 +34,33 @@ beside it and esbuild in `libexec/`; there is no Python and no Rust in it. The v
 (`ARDIA_PLUGIN_VERSION` overrides it for a local build). It needs Bun 1.4.5 and a C compiler; `scripts/build.sh --help`
 lists the rest.
 
+## Windows preview
+
+Build on Windows with Git Bash, Bun 1.4.5, Node.js and npm. Run
+`sh plugins/cli/build.sh out` from the repository root. Keep `out/cli/bin/ardia.exe`
+and `out/cli/libexec` together in that layout. Add the absolute path to the
+`bin` folder to your user PATH and open a new terminal.
+
+Start the GPUI browser with command control enabled, then run these in PowerShell.
+
+```powershell
+ardia --version
+ardia call status
+ardia methods
+```
+
+For a separate preview, pass the browser's own `--data-dir` to the CLI.
+For example, use `ardia --data-dir "$env:LOCALAPPDATA\Ardia Preview" call status`.
+The folder must be private to your account. If the browser refuses to create its
+control file, check for inherited write permissions on that folder.
+
+Agents can run `ardia mcp` over standard input and output. Codex and Antigravity
+can keep a session across shell restarts when they pass their conversation ID.
+For other clients, set a distinct `ARDIA_AGENT_ID` per conversation.
+Only run trusted scripts. Windows runs them with your account's permissions
+without an OS sandbox. The separate `ardia computer` desktop driver is unavailable
+on Windows.
+
 ## Release
 
 The command has its own version and releases, apart from Ardia's. Bump `version` in `plugin.json`, merge, and push

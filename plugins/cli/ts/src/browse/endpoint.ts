@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { basename } from "node:path";
 import http from "node:http";
 import { constants } from "node:os";
-import { installedDataDir, missingControl, namedDataRoot, NOT_REACHABLE } from "../control.ts";
+import { dataTarget, installedDataDir, missingControl, targetControlFile, NOT_REACHABLE } from "../control.ts";
 import { isWindowsPipe } from "../windows-pipe.ts";
 import { parse, parseText } from "../json.ts";
 import { codeOf, errnoOf, LINUX, uid, WINDOWS } from "../paths.ts";
@@ -417,15 +417,15 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   if (typeof config.port === "number" || typeof config.port === "bigint") return fromPort(typeof config.port === "bigint" ? config.port : Number(config.port), "--port", signal);
   const fromEnv = envEndpoint();
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
-  const named = namedDataRoot(setting(config.data_dir) ?? undefined);
+  const target = dataTarget(setting(config.data_dir) ?? undefined);
   const found = await whileStarting(
     (seen) => {
       checkCancelled(signal);
-      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined, WINDOWS, !setting(config.data_dir)), signal, undefined, undefined, named, seen);
+      return fromControl(targetControlFile(target), signal, undefined, undefined, target.isDefault ? undefined : target.root, seen);
     },
     (error) => error instanceof ControlMissing,
     watch,
-    { root: named ?? installedDataDir(), isDefault: named === undefined },
+    target,
   );
   checkCancelled(signal);
   return found;
@@ -435,8 +435,8 @@ export async function resolveInstance(config: EndpointConfig, signal: AbortSigna
   if (setting(config.ws) !== null || typeof config.port === "number" || typeof config.port === "bigint" || envEndpoint() !== null) {
     return (await resolve(config, signal)).instance;
   }
-  const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const record = readControlFile(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined, WINDOWS, !setting(config.data_dir)), undefined, false);
+  const target = dataTarget(setting(config.data_dir) ?? undefined);
+  const record = readControlFile(targetControlFile(target), undefined, false);
   return `${record.pid}:${record.generation ?? 0n}:${record.browser}`;
 }
 
