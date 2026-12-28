@@ -855,13 +855,14 @@ tree as is, without compaction, so the report and the refs it gives come from th
   (`overflow: hidden` or `clip`, as a collapsed accordion), is dropped, so an invisible toast or a closed panel
   can't read as the page saying something. Controls inside stay (an `opacity: 0` checkbox over its label is real);
   `visibility: hidden` and `display: none` are already out of the accessibility tree. Screen-reader-only text
-  (1px, clipped) stays, since it is what the page means to say. Closed shadow roots are probed too: when the page
-  has an upgraded custom element without an open root, or an element that can hold a shadow root (`div`, `section`,
-  `span`, `article`, `p`, a heading, …) with no children of its own but a box, `DOM.getDocument` (`pierce`) finds the
-  closed ones and the probe
-  and the clickable scan run inside them through `DOM.resolveNode` and `Runtime.callFunctionOn`, so their hidden
-  text is dropped and their `cursor: pointer` elements get refs. When `DOM.getDocument` overflows on a deep tree it
-  retries at depth 64, 24 and 8 and fills the cut branches with `DOM.describeNode` (24 levels each, 400 at most).
+  (1px, clipped) stays, since it is what the page means to say. Closed shadow roots are probed too. A script
+  (`browse/js/snapshot.closed-hosts.js.txt`) lists the elements that may hold one: custom elements without an open
+  root, and elements that can hold a shadow root (`div`, `section`, `span`, `article`, `p`, a heading, …) with a box
+  that draw none of their own text or children, or have a child that names a slot. `DOM.describeNode` asks about each
+  of those, the whole document is never read, and the probe and the clickable scan run inside the closed roots found
+  (32 at most) through `DOM.resolveNode` and `Runtime.callFunctionOn`, so their hidden text is dropped and their
+  `cursor: pointer` elements get refs. A closed root on a `div`-like element that shows its own content through the
+  default slot isn't found: its text and controls are listed from the accessibility tree without those two checks.
   A snapshot that dropped hidden text, or was scoped to a dialog, doesn't become the view the next action's change
   report compares with, so text it left out never reads as new.
 - Compaction. A wrapper with no name, ref or value (`group`, `listitem`, `generic`, …) with one child is replaced by
@@ -964,8 +965,9 @@ POST http://127.0.0.1:8792/api/events → 200
   (`browse/js/changes.view-watch.js.txt`) saw no DOM change and no input, focus, scroll, toggle, load or media event,
   and the address, title, viewport, form values and style rules are the same. The page is read again when in doubt:
   after an `eval`, a `set`, a `cdp` call or a dialog, with a frame, with an animation or a player with controls
-  running, or with a closed shadow root, which the observer can't see into (one `DOM.getDocument` (`pierce`) finds
-  any). A change none of these see (an ARIA state a custom element sets through `ElementInternals`) is listed with
+  running, or with a closed shadow root, which the observer can't see into (found the same way a snapshot finds
+  them; one on a `div`-like element that shows its own content through the default slot is missed, and a change
+  inside it alone is listed with the next action). A change none of these see (an ARIA state a custom element sets through `ElementInternals`) is listed with
   the next action.
 - **URL and title** of the session's tab, when they changed. The URLs keep their path and query, but the values of
   keys that look like credentials (`code`, `token`, `pass`, `secret`, `key`, `sig`, `auth`, `session`, `state`,
