@@ -23,7 +23,7 @@ export class Mouse {
   held: string | null = null;
   interception: DragHandoff | null = null;
 
-  constructor(readonly page: Page) {}
+  constructor(readonly page: Page, private readonly heldModifiers: () => number = () => 0) {}
 
   async move(x: number, y: number, humanize = false): Promise<void> {
     if (humanize) await this.moveHumanized(x, y);
@@ -135,8 +135,9 @@ export class Mouse {
   }
 
   private async send(params: CdpResult): Promise<void> {
+    const modifiers = this.heldModifiers();
     try {
-      await this.page.send("Input.dispatchMouseEvent", params, { inputEvent: true, timeout: MOUSE_TIMEOUT });
+      await this.page.send("Input.dispatchMouseEvent", modifiers === 0 ? params : { ...params, modifiers }, { inputEvent: true, timeout: MOUSE_TIMEOUT });
     } catch (error) {
       if (error instanceof OutcomeUnknown && error.text.includes("didn't answer")) {
         throw new OutcomeUnknown("the mouse input", "Ardia didn't answer an input event in time");

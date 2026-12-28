@@ -13,8 +13,14 @@ export const MODIFIER_KEYS: Readonly<Record<string, readonly [string, string, nu
 };
 export const MODIFIER_ALIASES: ReadonlyMap<string, string> = new Map([
   ["alt", "Alt"], ["option", "Alt"], ["control", "Control"], ["ctrl", "Control"], ["meta", "Meta"], ["cmd", "Meta"], ["command", "Meta"],
-  ["super", "Meta"], ["shift", "Shift"], ["controlormeta", "Meta"],
+  ["super", "Meta"], ["shift", "Shift"],
 ]);
+
+function modifierNamed(name: string): string | undefined {
+  const lowered = name.toLowerCase();
+  if (lowered === "controlormeta") return process.platform === "darwin" ? "Meta" : "Control";
+  return MODIFIER_ALIASES.get(lowered);
+}
 
 export type KeySpec = readonly [string, string, number, string | null];
 
@@ -62,7 +68,7 @@ export function parseKey(name: string): KeySpec {
   const canonical = KEY_ALIASES.get(lowered) ?? name;
   const wanted = canonical.toLowerCase();
   for (const [known, spec] of NAMED_KEYS) if (known.toLowerCase() === wanted) return spec;
-  const modifier = MODIFIER_ALIASES.get(lowered);
+  const modifier = modifierNamed(lowered);
   if (modifier) {
     const [key, code, keycode] = MODIFIER_KEYS[modifier] as readonly [string, string, number];
     return [key, code, keycode, null];
@@ -74,6 +80,18 @@ export function parseKey(name: string): KeySpec {
   throw new Usage(`Unknown key: ${name}`);
 }
 
+export function parseModifiers(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  const modifiers = new Set<string>();
+  for (const part of String(raw).split(/[,+]/u)) {
+    const name = trimSpace(part);
+    const modifier = modifierNamed(name);
+    if (!modifier) throw new Usage(`Unknown modifier: ${name || "(empty)"} (use Control, Alt, Shift or Meta)`);
+    modifiers.add(modifier);
+  }
+  return [...modifiers];
+}
+
 export function parseCombo(combo: string): [string[], string | null] {
   let parts = combo !== "+" ? combo.split("+") : ["+"];
   if (combo.endsWith("++")) parts = [...combo.slice(0, -2).split("+"), "+"];
@@ -81,12 +99,12 @@ export function parseCombo(combo: string): [string[], string | null] {
   if (parts.length === 0) parts = [combo];
   const modifiers: string[] = [];
   for (const part of parts.slice(0, -1)) {
-    const modifier = MODIFIER_ALIASES.get(part.toLowerCase());
+    const modifier = modifierNamed(part);
     if (!modifier) throw new Usage(`Unknown modifier in ${combo}: ${part} (use Control, Alt, Shift or Meta)`);
     modifiers.push(modifier);
   }
   const last = parts.at(-1) as string;
-  const lastModifier = MODIFIER_ALIASES.get(last.toLowerCase());
+  const lastModifier = modifierNamed(last);
   if (lastModifier && modifiers.length === 0) return [[lastModifier], null];
   parseKey(last);
   return [modifiers, last];

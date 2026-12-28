@@ -7,6 +7,7 @@ import { Ctx } from "../src/browse/commands/ctx.ts";
 import { dispatch } from "../src/browse/commands/index.ts";
 import { BrowseError, OutcomeUnknown, Usage } from "../src/browse/daemon-errors.ts";
 import { inputOf, installInput } from "../src/browse/input/input.ts";
+import { parseCombo, parseKey, parseModifiers } from "../src/browse/input/keys.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { begin as beginFlowStep } from "../src/browse/flows/flowlog.ts";
 import { dropRepl } from "../src/browse/script/host.ts";
@@ -566,5 +567,192 @@ describe("element-relative --position and mouse click", () => {
     }
     expect(strokeErr).toBeInstanceOf(BrowseError);
     expect((strokeErr as BrowseError).code).toBe("input_not_delivered");
+  });
+});
+
+describe("modifiers held during a click", () => {
+  const run = (state: State, command: string, argv: string[]) => dispatch(new Ctx(state, { settle_only: true }, process.cwd(), {}, null, command), command, argv);
+  const inputs = (calls: { method: string; params: Record<string, unknown> }[]) =>
+    calls.filter((c) => c.method.startsWith("Input.")).map((c) => [c.params["type"], c.params["key"] ?? null, c.params["modifiers"] ?? 0]);
+
+  test("click --modifiers holds the keys around the click and releases them after it", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const res = await run(state, "click", ["#floorplan", "--modifiers", "shift,cmd"]);
+    expect(res.data).toMatchObject({ clicked: "#floorplan", modifiers: ["Shift", "Meta"] });
+    expect(inputs(cdpCalls)).toEqual([
+      ["rawKeyDown", "Shift", 8],
+      ["rawKeyDown", "Meta", 12],
+      ["mouseMoved", null, 12],
+      ["mousePressed", null, 12],
+      ["mouseReleased", null, 12],
+      ["keyUp", "Meta", 8],
+      ["keyUp", "Shift", 0],
+    ]);
+    expect(inputOf(page).holding).toBe(false);
+  });
+
+  test("dblclick, mouse click and mouse dblclick take --modifiers too", async () => {
+    for (const [command, argv] of [
+      ["dblclick", ["#floorplan"]],
+      ["mouse", ["click", "10", "20"]],
+      ["mouse", ["dblclick", "10", "20"]],
+    ] as const) {
+      const { state, page, cdpCalls } = makeMockPage();
+      await run(state, command, [...argv, "--modifiers=Alt"]);
+      const presses = cdpCalls.filter((c) => c.params["type"] === "mousePressed");
+      expect(presses.length).toBeGreaterThan(0);
+      expect(presses.every((c) => c.params["modifiers"] === 1)).toBe(true);
+      expect(inputOf(page).holding).toBe(false);
+    }
+  });
+
+  test("a key held with keydown reaches every click until keyup", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const input = inputOf(page);
+    await input.gesture("keydown", () => input.pressCombo("Shift", false, true), { keepHeld: true });
+    cdpCalls.length = 0;
+    await run(state, "click", ["#floorplan"]);
+    await run(state, "mouse", ["click", "10", "20"]);
+    await run(state, "mouse", ["click-batch", "1,2", "3,4"]);
+    await run(state, "click", ["#floorplan", "--modifiers", "Shift"]);
+    const sent = inputs(cdpCalls);
+    expect(sent.filter(([type]) => type === "mousePressed")).toHaveLength(5);
+    expect(sent.every(([type, , bits]) => String(type).startsWith("mouse") && bits === 8)).toBe(true);
+    expect([...input.heldKeys.keys()]).toEqual(["Shift"]);
+    await input.gesture("keyup", () => input.pressCombo("Shift", false, false, true), { keepHeld: true });
+    cdpCalls.length = 0;
+    await run(state, "click", ["#floorplan"]);
+    expect(inputs(cdpCalls).every(([, , bits]) => bits === 0)).toBe(true);
+  });
+
+  test("a click that fails releases its modifiers", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "mousePressed") throw new BrowseError("press failed");
+      return send(method, params);
+    }) as Page["send"];
+    await expect(run(state, "click", ["#floorplan", "--modifiers", "Shift"])).rejects.toThrow("press failed");
+    expect(cdpCalls.some((c) => c.params["type"] === "keyUp" && c.params["key"] === "Shift")).toBe(true);
+    expect(inputOf(page).holding).toBe(false);
+  });
+
+  const holdKey = async (page: Page, key: string) => {
+    const input = inputOf(page);
+    await input.gesture("keydown", () => input.pressCombo(key, false, true), { keepHeld: true });
+  };
+
+  test("dismissing a banner on the way keeps a held key for the click and doesn't apply it to the banner's button", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const button = new Element("F1", "obj-2", 43, "Accept all");
+    const call = page.call;
+    let covered = true;
+    page.call = (async (fn: string, args: unknown[] = []) => {
+      const target = args[0];
+      if (fn.includes("__ardiaConsentMeta.set")) return { objectId: "obj-2" };
+      if (fn.includes("__ardiaConsentMeta.get")) return { name: "Accept all", choice: "accepted", kind: "consent", layer: "div#cookie-banner" };
+      const facts = await call(fn, args);
+      if (fn === PREPARE_ACTION && target !== button && covered) return { ...(facts as object), cover: "div#cookie-banner" };
+      return facts;
+    }) as Page["call"];
+    page.elementFrom = (async () => button) as Page["elementFrom"];
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "mouseReleased") covered = false;
+      return send(method, params);
+    }) as Page["send"];
+    await holdKey(page, "Shift");
+    cdpCalls.length = 0;
+    await run(state, "click", ["#floorplan"]);
+    expect(inputs(cdpCalls).filter(([type]) => type !== "mouseMoved")).toEqual([
+      ["mousePressed", null, 0],
+      ["mouseReleased", null, 0],
+      ["mousePressed", null, 8],
+      ["mouseReleased", null, 8],
+    ]);
+    expect([...inputOf(page).heldKeys.keys()]).toEqual(["Shift"]);
+  });
+
+  test("a click with a key already held still needs a visible tab", async () => {
+    for (const [command, argv] of [
+      ["click", ["#floorplan"]],
+      ["dblclick", ["#floorplan"]],
+      ["mouse", ["click", "10", "20"]],
+      ["mouse", ["click-batch", "1,2", "3,4"]],
+    ] as const) {
+      const { state, page, cdpCalls } = makeMockPage();
+      await holdKey(page, "Shift");
+      cdpCalls.length = 0;
+      page.hidden = async () => true;
+      const error = await run(state, command, [...argv]).catch((e: unknown) => e);
+      expect([command, argv[0], (error as BrowseError).code]).toEqual([command, argv[0], "tab_hidden"]);
+      expect(inputs(cdpCalls)).toEqual([]);
+      expect([...inputOf(page).heldKeys.keys()]).toEqual(["Shift"]);
+    }
+  });
+
+  test("ControlOrMeta is Meta on macOS and Control elsewhere", async () => {
+    const real = process.platform;
+    try {
+      for (const [platform, key] of [["darwin", "Meta"], ["linux", "Control"], ["win32", "Control"]] as const) {
+        Object.defineProperty(process, "platform", { value: platform });
+        expect([platform, parseModifiers("ControlOrMeta")]).toEqual([platform, [key]]);
+        expect([platform, parseModifiers(`ControlOrMeta,${key}`)]).toEqual([platform, [key]]);
+        expect([platform, parseCombo("ControlOrMeta+a")]).toEqual([platform, [[key], "a"]]);
+        expect([platform, parseCombo("ControlOrMeta")]).toEqual([platform, parseCombo(key)]);
+        expect([platform, parseKey("ControlOrMeta")[0]]).toEqual([platform, key]);
+        expect([platform, parseModifiers("Meta,Control")]).toEqual([platform, ["Meta", "Control"]]);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", { value: real });
+    }
+  });
+
+  test("a click that landed before its modifier failed to release has an unknown outcome", async () => {
+    for (const [command, argv] of [["click", ["#floorplan"]], ["mouse", ["click", "10", "20"]]] as const) {
+      const { state, page, cdpCalls } = makeMockPage();
+      const send = page.send;
+      let failures = 1;
+      page.send = (async (method: string, params?: Record<string, unknown>) => {
+        const answer = await send(method, params);
+        if (params?.["type"] === "keyUp" && failures-- > 0) throw new BrowseError("release failed");
+        return answer;
+      }) as Page["send"];
+      const error = await run(state, command, [...argv, "--modifiers", "Shift"]).catch((e: unknown) => e);
+      expect(cdpCalls.filter((c) => c.params["type"] === "mouseReleased")).toHaveLength(1);
+      expect([command, (error as BrowseError).code]).toEqual([command, "outcome_unknown"]);
+      expect(inputOf(page).holding).toBe(false);
+    }
+    const { page, element } = makeMockPage();
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "keyUp") throw new BrowseError("detached", null, "tab_detached");
+      return send(method, params);
+    }) as Page["send"];
+    inputOf(page).releaseAll = async () => true;
+    const detached = await click(page, element, false, 1, "left", null, null, ["Shift"]).catch((e: unknown) => e);
+    expect((detached as BrowseError).code).toBe("tab_detached");
+  });
+
+  test("one modifier that can't be released doesn't leave the others down", async () => {
+    const { state, page, cdpCalls } = makeMockPage();
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "mousePressed") throw new BrowseError("press failed");
+      const answer = await send(method, params);
+      if (params?.["type"] === "keyUp" && params["key"] === "Shift") throw new BrowseError("release failed");
+      return answer;
+    }) as Page["send"];
+    await expect(run(state, "click", ["#floorplan", "--modifiers", "Shift,Meta"])).rejects.toBeInstanceOf(OutcomeUnknown);
+    expect(cdpCalls.filter((c) => c.params["type"] === "keyUp").map((c) => c.params["key"])).toEqual(["Shift", "Meta"]);
+    expect(inputOf(page).holding).toBe(false);
+  });
+
+  test("--modifiers refuses unknown keys, --new-tab, --touch and mouse actions that aren't clicks", async () => {
+    const { state } = makeMockPage();
+    for (const argv of [["--modifiers", "Hyper"], ["--modifiers", ""], ["--modifiers", "Shift", "--new-tab"], ["--modifiers", "Shift", "--touch"]]) {
+      await expect(run(state, "click", ["#floorplan", ...argv])).rejects.toBeInstanceOf(Usage);
+    }
+    await expect(run(state, "mouse", ["move", "1", "2", "--modifiers", "Shift"])).rejects.toBeInstanceOf(Usage);
   });
 });

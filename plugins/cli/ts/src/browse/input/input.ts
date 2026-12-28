@@ -1,4 +1,5 @@
 import { Cancelled, later, shield, sleep, withSignal } from "../cdp/cancel.ts";
+import { LOST_MIDWAY } from "../act/retry.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { firstFrame } from "../state/frames-drawn.ts";
 import { Page, type PageInput, type Viewport, type Element } from "../state/page.ts";
@@ -69,12 +70,13 @@ export class Input implements PageInput {
   readonly heldKeys: HeldKeys = new Map();
   mouse: Mouse | null = null;
   heldTouch: { x: number; y: number; id: number } | null = null;
+  private unmodified = false;
 
   constructor(readonly page: Page) {}
 
   bind(viewport: Viewport): void {
     if (this.mouse !== null) return;
-    this.mouse = new Mouse(this.page);
+    this.mouse = new Mouse(this.page, () => (this.unmodified ? 0 : this.modifierBits));
     const [width, height] = viewport ?? [1280, 800];
     const random = rng();
     const x = random.uniform(0.3, 0.7) * width;
@@ -91,6 +93,43 @@ export class Input implements PageInput {
     return this.heldKeys.size > 0 || this.heldTouch !== null || (this.mouse !== null && this.mouse.held !== null);
   }
 
+  get modifierBits(): number {
+    let bits = 0;
+    for (const key of this.heldKeys.keys()) bits |= MODIFIER_BITS[key] ?? 0;
+    return bits;
+  }
+
+  async withModifiers(modifiers: readonly string[], run: () => Promise<void>): Promise<void> {
+    const added = modifiers.filter((modifier) => !this.heldKeys.has(modifier));
+    for (const modifier of added) await this.modifierKey("rawKeyDown", modifier);
+    await run();
+    try {
+      for (const modifier of added.reverse()) await this.modifierKey("keyUp", modifier);
+    } catch (error) {
+      if (!(error instanceof BrowseError) || error instanceof ConnectionLost || error instanceof OutcomeUnknown || LOST_MIDWAY.has(error.code ?? "")) throw error;
+      throw new OutcomeUnknown("the click", `it was sent, but a modifier key couldn't be released (${error.message})`);
+    }
+  }
+
+  async withoutModifiers(run: () => Promise<void>): Promise<void> {
+    this.unmodified = true;
+    try {
+      await run();
+    } finally {
+      this.unmodified = false;
+    }
+  }
+
+  private async modifierKey(type: "rawKeyDown" | "keyUp", modifier: string): Promise<void> {
+    const [key, code, windowsVirtualKeyCode] = MODIFIER_KEYS[modifier] as readonly [string, string, number];
+    const bit = MODIFIER_BITS[modifier] as number;
+    const modifiers = type === "keyUp" ? this.modifierBits & ~bit : this.modifierBits | bit;
+    const params = { type, key, code, windowsVirtualKeyCode, modifiers };
+    if (type === "rawKeyDown") this.heldKeys.set(key, params);
+    await this.page.send("Input.dispatchKeyEvent", params, { inputEvent: true });
+    if (type === "keyUp") this.heldKeys.delete(key);
+  }
+
   keyboard(element: Element | null = null, guard: (() => Promise<void>) | null = null): Keyboard {
     return new Keyboard(element !== null ? new FocusedKeyTarget(this.page, this.heldKeys, element, guard) : new KeyTarget(this.page, this.heldKeys));
   }
@@ -103,12 +142,15 @@ export class Input implements PageInput {
         this.heldTouch = null;
       }
     }
+    const failed: unknown[] = [];
     for (const [key, params] of [...this.heldKeys]) {
       const up: Record<string, unknown> = {};
       for (const name of ["key", "code", "windowsVirtualKeyCode"]) if (Object.hasOwn(params, name)) up[name] = params[name];
       up["type"] = "keyUp";
       try {
         await this.page.send("Input.dispatchKeyEvent", up, { inputEvent: true, timeout: RELEASE_TIMEOUT });
+      } catch (error) {
+        failed.push(error);
       } finally {
         this.heldKeys.delete(key);
       }
@@ -128,6 +170,7 @@ export class Input implements PageInput {
         mouse.pressedButton = null;
       }
     }
+    if (failed.length > 0) throw failed[0];
   }
 
   async releaseAll(): Promise<boolean> {

@@ -32,8 +32,8 @@ export const KEPT_HEADERS = ["accept"];
 const NO_HUMANIZE: Flags = { "--no-humanize": "bool" };
 const COMMAND_FLAGS: Readonly<Record<string, Flags>> = {
   open: { "--enable": "multi", "--init-script": "multi", "--capture-console": "bool", "--headers": "value", "--label": "value", "--show": "bool", "--lean": "bool", "--instant-motion": "bool" },
-  click: { "--new-tab": "bool", "--button": "value", "--position": "value", "--touch": "bool", "--within": "value", "--no-humanize": "bool", "--selector": "value" },
-  dblclick: { "--position": "value", "--within": "value", "--no-humanize": "bool" },
+  click: { "--new-tab": "bool", "--button": "value", "--position": "value", "--modifiers": "value", "--touch": "bool", "--within": "value", "--no-humanize": "bool", "--selector": "value" },
+  dblclick: { "--position": "value", "--modifiers": "value", "--within": "value", "--no-humanize": "bool" },
   hover: { "--position": "value", "--within": "value", "--no-humanize": "bool" },
   type: { "--no-humanize": "bool", "--delay": "value" },
   find: { "--name": "value", "--exact": "bool", "--partial": "bool", "--no-humanize": "bool", "--nth": "value" },
@@ -361,9 +361,10 @@ async function describe(state: State, page: Page | null, name: string, argv: str
     const target = elementTarget(state, args[0] as string);
     const rest = TYPING.has(name) ? [args.slice(1).join(" ")] : args.slice(1);
     const positionFlags = options["position"] !== undefined ? [`--position=${String(options["position"])}`] : [];
+    const modifierFlags = options["modifiers"] !== undefined ? [`--modifiers=${String(options["modifiers"])}`] : [];
     const buttonFlags = name === "click" && typeof options["button"] === "string" ? ["--button", options["button"]] : [];
     const withinFlags = typeof options["within"] === "string" ? ["--within", options["within"]] : [];
-    const extraFlags = [...buttonFlags, ...withinFlags, ...positionFlags];
+    const extraFlags = [...buttonFlags, ...withinFlags, ...positionFlags, ...modifierFlags];
     if (target === null) step.why = `${args[0]} was a ref with no role and name to find it by`;
     else if ("role" in target && name === "scrollintoview") step.why = "scrollintoview of a ref has no role-based form";
     else if ("role" in target && extraFlags.length > 0) step.replay = [name, `role=${target["role"]}[name=${JSON.stringify(target["name"])}]`, ...rest, ...extraFlags];
