@@ -754,7 +754,7 @@ is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refu
 address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. A copy that has to load its page (`--fresh`,
 or a source still loading its first page) gets as long as `open` gives a page, 25 s unless `AGENT_BROWSER_DEFAULT_TIMEOUT`
 says otherwise, while Ardia lists it without one; any other gets 3 s. When its page doesn't come, or the clone is
-interrupted, the copy is closed once Ardia has named it. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
+interrupted, Ardia is asked to close the copy; the answer, or the next command's after an interruption, says if it stays. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
 `tab_asleep`). When a tab's page is replaced, the session follows it only where the app's `targetId` says it went,
 keeping whether it borrowed or opened the tab; otherwise it's `tab_gone` and the agent re-picks. `alert` and `beforeunload`
 dialogs are accepted, as in agent-browser, unless `--no-auto-dialog`. `get cdp-url` refuses any URL that carries a

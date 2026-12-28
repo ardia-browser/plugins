@@ -149,6 +149,7 @@ test("a copy that loads its page itself is waited for as long as the command may
 
 test("a copy with nothing left to load gets three seconds", async () => {
   expect(await waitFor((at) => ({ targetId: at < 10 ? null : COPY }), { preserved: true })).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
+  expect(await waitFor((at) => ({ targetId: at < 2 ? null : COPY }), { preserved: true, timeout: 1 })).toMatchObject({ target: COPY, waited: 2 });
   expect(await waitFor(() => null)).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
   const failed = await waitFor(() => ({ targetId: null, url: "chrome-error://chromewebdata/" }));
   expect(failed).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
@@ -174,14 +175,14 @@ test("the answer says that the page never came, after the time a page gets", asy
   expect(state.current).toBe(SOURCE);
 });
 
-for (const when of ["while the copy loads", "before Ardia answers"] as const) {
-  test(`a clone interrupted ${when} closes its copy`, async () => {
+for (const [when, closed] of [["while the copy loads", true], ["before Ardia answers", true], ["while the copy loads", false], ["before Ardia answers", false]] as const) {
+  test(`a clone interrupted ${when} ${closed ? "closes its copy" : "says later that its copy is still open"}`, async () => {
     const stop = new AbortController();
     const { dir, calls } = await controlServer((method) => {
       if (method === (when === "before Ardia answers" ? "tabs.clone" : "windows")) stop.abort();
       if (method === "tabs.clone") return { ...CLONED, preserved: false };
       if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: null }] }];
-      if (method === "tabs.closeClone") return { tab: "tab-2", closed: true };
+      if (method === "tabs.closeClone") return { tab: "tab-2", closed };
       return {};
     });
     const state = stateWith(browserWith([SOURCE]), dir);
@@ -189,6 +190,9 @@ for (const when of ["while the copy loads", "before Ardia answers"] as const) {
     const closes = () => calls.filter((call) => call.method === "tabs.closeClone").map((call) => call.params);
     for (let tries = 0; closes().length === 0 && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(closes()).toEqual([{ tab: "tab-2", session: "cli-k1" }]);
+    for (let tries = 0; !closed && !state.notice && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    if (closed) expect(state.notice || "").toBe("");
+    else expect(state.notice).toContain("An interrupted `tab clone` made a copy, and the copy tab-2 is still open");
     expect(state.current).toBe(SOURCE);
   });
 }
@@ -229,7 +233,7 @@ test("an interruption while an unreachable copy is closed doesn't leave it open 
   expect((error as BrowseError).text).toContain("so the copy was closed");
 });
 
-async function cloneLoading(url: (asked: number) => string, options: { ready?: string; text?: number } = {}) {
+async function cloneLoading(url: (asked: number) => string, options: { ready?: (asked: number) => string; text?: number; attach?: number } = {}) {
   let asked = 0;
   const { dir, calls } = await controlServer((method) => {
     if (method === "tabs.clone") return { ...CLONED, preserved: false };
@@ -239,16 +243,19 @@ async function cloneLoading(url: (asked: number) => string, options: { ready?: s
   });
   const browser = new FakeBrowser((method, params) => {
     if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: "" })) };
-    if (method === "Page.getFrameTree") return frameTree("FRAME-MAIN", "LOADER-1", url((asked += 1)));
+    if (method === "Page.getFrameTree") return frameTree("FRAME-MAIN", `LOADER-${asked < 4 ? 1 : 2}`, url((asked += 1)));
+    if (method === "Target.attachToTarget" && options.attach !== undefined) {
+      return () => new Promise((resolve) => setTimeout(() => resolve({ sessionId: "SESSION-1" }), options.attach));
+    }
     if (method !== "Runtime.callFunctionOn") return undefined;
     const code = String(params["functionDeclaration"]);
-    if (code.includes("[document.readyState")) return { result: { type: "object", value: [options.ready ?? "complete", options.text ?? 0] } };
-    return code.includes("document.readyState") ? { result: { type: "string", value: options.ready ?? "complete" } } : undefined;
+    if (code.includes("[document.readyState")) return { result: { type: "object", value: [options.ready?.(asked) ?? "complete", options.text ?? 0] } };
+    return code.includes("document.readyState") ? { result: { type: "string", value: options.ready?.(asked) ?? "complete" } } : undefined;
   });
   const state = stateWith(browser, dir);
   const outcome = await dispatch(new Ctx(state, { no_changes: true, timeout_ms: 1500 }, "/", {}, null, "tab"), "tab", ["clone"]).then(
-    (result) => ({ data: result.data as Record<string, unknown>, error: "" }),
-    (thrown: unknown) => ({ data: null, error: (thrown as BrowseError).text }),
+    (result) => ({ data: result.data as Record<string, unknown>, said: String(result.text), error: "" }),
+    (thrown: unknown) => ({ data: null, said: "", error: (thrown as BrowseError).text }),
   );
   return { ...outcome, asked, state, closes: calls.filter((call) => call.method === "tabs.closeClone").length };
 }
@@ -265,7 +272,7 @@ test("a copy that stays blank, fails or never finishes is closed, not handed ove
   for (const [url, options, said] of [
     ["about:blank", {}, "the copy's page was still loading after 2s, so the copy was closed"],
     ["", {}, "the copy's page was still loading after 2s, so the copy was closed"],
-    ["https://mail.test/", { ready: "loading" }, "the copy's page was still loading after 2s, so the copy was closed"],
+    ["https://mail.test/", { ready: () => "loading" }, "the copy's page was still loading after 2s, so the copy was closed"],
     ["chrome-error://chromewebdata/", {}, "the copy's page failed to load, so the copy was closed"],
   ] as const) {
     const done = await cloneLoading(() => url, options);
@@ -275,8 +282,24 @@ test("a copy that stays blank, fails or never finishes is closed, not handed ove
 }, 20_000);
 
 test("a copy that shows its content but keeps loading something is handed over, as open does", async () => {
-  const done = await cloneLoading(() => "https://mail.test/", { ready: "interactive", text: 40 });
+  const done = await cloneLoading(() => "https://mail.test/", { ready: () => "interactive", text: 40 });
   expect(done.error).toBe("");
   expect(done.data?.["targetId"]).toBe(COPY);
-  expect(done.state.loadNote).toContain("hadn't finished loading");
+  expect(done.data?.["stillLoading"]).toBe(true);
+  expect(done.said).toContain("hadn't finished loading after 1.5 s");
+  expect(done.state.loadNote).toBeNull();
+});
+
+test("a copy whose first page goes on to another one is handed over with the second", async () => {
+  const done = await cloneLoading((asked) => (asked <= 4 ? "https://mail.test/start" : "https://mail.test/inbox"), { ready: (asked) => (asked <= 4 ? "loading" : "complete") });
+  expect(done.error).toBe("");
+  expect(done.data?.["targetId"]).toBe(COPY);
+  expect(done.state.pages.get(COPY)?.url).toBe("https://mail.test/inbox");
+});
+
+test("attaching to the copy counts towards the time its page gets", async () => {
+  const began = performance.now();
+  const done = await cloneLoading(() => "about:blank", { attach: 1200 });
+  expect(done.error).toContain("still loading after 2s");
+  expect(performance.now() - began).toBeLessThan(2600);
 });
