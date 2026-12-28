@@ -6,6 +6,8 @@ import path from "node:path";
 import "./libc-loaded.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
+import { CLONE_WAIT, copyTarget } from "../src/browse/commands/tabs.ts";
+import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { State } from "../src/browse/state/state.ts";
 import { FakeBrowser } from "./m3/core-helpers.ts";
@@ -28,6 +30,7 @@ async function controlServer(handler: (method: string, params: Record<string, un
   const calls: Call[] = [];
   const server = net.createServer((socket) => {
     let buffer = "";
+    socket.on("error", () => {});
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
@@ -115,3 +118,74 @@ test("a copy this session can't reach is closed and reported as a failure, leavi
   expect(state.current).toBe(SOURCE);
   expect(state.opened.size).toBe(0);
 }, 15_000);
+
+type Copy = { targetId: string | null } | null;
+
+async function waitFor(copyAt: (seconds: number) => Copy, options: { preserved?: boolean; timeout?: number; driveable?: boolean } = {}) {
+  let clock = 0;
+  const { dir } = await controlServer((method) => {
+    if (method !== "windows") return {};
+    const copy = copyAt(clock);
+    return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, ...(copy === null ? [] : [{ id: "tab-2", ...copy }])] }];
+  });
+  const state = stateWith(browserWith(options.driveable === false ? [SOURCE] : [SOURCE, COPY]), dir);
+  return copyTarget(state, "tab-2", {
+    preserved: options.preserved ?? false,
+    timeout: options.timeout ?? 25,
+    now: () => clock,
+    pause: async (seconds) => {
+      clock += Math.max(seconds, 0.5);
+    },
+  });
+}
+
+test("a copy that loads its page itself is waited for as long as the command may take", async () => {
+  const arrived = await waitFor((at) => ({ targetId: at < 10 ? null : COPY }));
+  expect(arrived).toEqual({ target: COPY, waited: 10, loading: false });
+  const never = await waitFor(() => ({ targetId: null }), { timeout: 12 });
+  expect(never).toEqual({ target: null, waited: 12, loading: true });
+});
+
+test("a copy with nothing left to load gets three seconds", async () => {
+  expect(await waitFor((at) => ({ targetId: at < 10 ? null : COPY }), { preserved: true })).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
+  expect(await waitFor(() => null)).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
+  expect(await waitFor((at) => (at < 5 ? { targetId: null } : null))).toMatchObject({ target: null, waited: 4.5 + CLONE_WAIT });
+  expect(await waitFor((at) => ({ targetId: at < 5 ? null : COPY }), { driveable: false })).toMatchObject({ target: null, waited: 4.5 + CLONE_WAIT });
+});
+
+test("the answer names a page that never came, and --timeout sets how long it gets", async () => {
+  const { dir, calls } = await controlServer((method) => {
+    if (method === "tabs.clone") return { ...CLONED, preserved: false };
+    if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: null }] }];
+    if (method === "tabs.closeClone") return { tab: "tab-2", closed: true };
+    return {};
+  });
+  const state = stateWith(browserWith([SOURCE]), dir);
+  const error = await dispatch(new Ctx(state, { no_changes: true, timeout_ms: 1000 }, "/", {}, null, "tab"), "tab", ["clone"]).then(
+    () => null,
+    (thrown: unknown) => thrown,
+  );
+  expect((error as BrowseError).code).toBe("tab_clone_unpaired");
+  expect((error as BrowseError).text).toContain("within 1s (it was still loading; --timeout waits longer), so the copy was closed");
+  expect(calls.filter((call) => call.method === "tabs.closeClone").length).toBe(1);
+  expect(state.current).toBe(SOURCE);
+});
+
+for (const when of ["while the copy loads", "before Ardia answers"] as const) {
+  test(`a clone interrupted ${when} closes its copy`, async () => {
+    const stop = new AbortController();
+    const { dir, calls } = await controlServer((method) => {
+      if (method === (when === "before Ardia answers" ? "tabs.clone" : "windows")) stop.abort();
+      if (method === "tabs.clone") return { ...CLONED, preserved: false };
+      if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: null }] }];
+      if (method === "tabs.closeClone") return { tab: "tab-2", closed: true };
+      return {};
+    });
+    const state = stateWith(browserWith([SOURCE]), dir);
+    await expect(withSignal(stop.signal, () => run(state, ["clone"]))).rejects.toBeInstanceOf(Cancelled);
+    const closes = () => calls.filter((call) => call.method === "tabs.closeClone").map((call) => call.params);
+    for (let tries = 0; closes().length === 0 && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closes()).toEqual([{ tab: "tab-2", session: "cli-k1" }]);
+    expect(state.current).toBe(SOURCE);
+  });
+}

@@ -789,10 +789,11 @@ export async function appActiveTarget(state: AppTabState, timeout = WINDOWS_TIME
   return null;
 }
 
-export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<Map<string, string>> {
+export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2, listed?: (rows: readonly AppRow[]) => void): Promise<Map<string, string>> {
   const windows = await appWindows(state, timeout);
   if (windows === null) return new Map();
   const rows = appTabRows(windows);
+  listed?.(rows);
   const paired = pairByTarget(rows, state.targetInfos);
   const metaByApp = new Map<string, AppTabMeta>();
   if (state.appTabMeta && paired.size > 0 && [...paired.values()].some((entry) => entry.container === null)) {
