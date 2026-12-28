@@ -8,7 +8,7 @@ import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { CLONE_WAIT, copyTarget } from "../src/browse/commands/tabs.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
-import { BrowseError } from "../src/browse/daemon-errors.ts";
+import { BrowseError, CdpError, CdpTimeout } from "../src/browse/daemon-errors.ts";
 import { appTabMap } from "../src/browse/state/apptabs.ts";
 import { State } from "../src/browse/state/state.ts";
 import { FakeBrowser, frameTree } from "./m3/core-helpers.ts";
@@ -282,11 +282,12 @@ test("the two look-ups behind a tab list share one limit", async () => {
   expect(performance.now() - began).toBeLessThan(4400);
 }, 15_000);
 
-type Loading = { ready?: (asked: number) => string; text?: number; attach?: number; title?: string; asking?: (asked: number, state: State) => void; interrupted?: number };
+type Loading = { ready?: (asked: number) => string; text?: number; attach?: (attached: number) => number; title?: string; asking?: (asked: number, state: State) => void; relisting?: (state: State) => Error | undefined };
 
 async function cloneLoading(url: (asked: number) => string, options: Loading = {}) {
   let asked = 0;
   let listed = 0;
+  let attached = 0;
   const { dir, calls } = await controlServer((method) => {
     if (method === "tabs.clone") return { ...CLONED, preserved: false };
     if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: COPY }] }];
@@ -294,27 +295,38 @@ async function cloneLoading(url: (asked: number) => string, options: Loading = {
     return {};
   });
   const browser = new FakeBrowser((method, params) => {
-    if (method === "Target.getTargets" && (listed += 1) === options.interrupted) return new Cancelled();
+    if (method === "Target.getTargets" && (listed += 1) === 2) {
+      const failed = options.relisting?.(state);
+      if (failed !== undefined) return failed;
+    }
     if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: options.title ?? "" })) };
     if (method === "Page.getFrameTree") {
       asked += 1;
       options.asking?.(asked, state);
       return frameTree("FRAME-MAIN", `LOADER-${asked <= 4 ? 1 : 2}`, url(asked));
     }
-    if (method === "Target.attachToTarget" && options.attach !== undefined) {
-      return () => new Promise((resolve) => setTimeout(() => resolve({ sessionId: "SESSION-1" }), options.attach));
+    if (method === "Target.attachToTarget") {
+      attached += 1;
+      const sessionId = `SESSION-${attached}`;
+      return () => new Promise((resolve) => setTimeout(() => resolve({ sessionId }), options.attach?.(attached) ?? 0));
     }
     if (method !== "Runtime.callFunctionOn") return undefined;
     const code = String(params["functionDeclaration"]);
     if (code.includes("[document.readyState")) return { result: { type: "object", value: [options.ready?.(asked) ?? "complete", options.text ?? 0] } };
     return code.includes("document.readyState") ? { result: { type: "string", value: options.ready?.(asked) ?? "complete" } } : undefined;
   });
+  const limits: (number | null | undefined)[] = [];
+  const send = browser.send.bind(browser);
+  browser.send = (method, params, given) => {
+    if (method === "Target.getTargets") limits.push(given?.timeout);
+    return send(method, params, given);
+  };
   const state: State = stateWith(browser, dir);
   const outcome = await dispatch(new Ctx(state, { no_changes: true, timeout_ms: 1500 }, "/", {}, null, "tab"), "tab", ["clone"]).then(
     (result) => ({ data: result.data as Record<string, unknown>, said: String(result.text), notice: result.notice, error: "" }),
     (thrown: unknown) => ({ data: null, said: "", notice: null, error: (thrown as BrowseError).text }),
   );
-  return { ...outcome, asked, state, attaches: browser.attaches, closes: calls.filter((call) => call.method === "tabs.closeClone").length };
+  return { ...outcome, asked, state, attaches: attached, limits, closes: calls.filter((call) => call.method === "tabs.closeClone").length };
 }
 
 test("a copy Ardia already names is handed over only once its page is there", async () => {
@@ -365,9 +377,43 @@ test("the answer names the address the copy ended on, and says when it isn't the
 });
 
 test("a clone interrupted while it reads where the copy ended up closes the copy", async () => {
-  const done = await cloneLoading(() => "https://mail.test/login", { interrupted: 2 });
+  const done = await cloneLoading(() => "https://mail.test/login", { relisting: () => new Cancelled() });
   expect([done.data, done.closes, done.state.opened.size, done.state.current]).toEqual([null, 1, 0, SOURCE]);
 });
+
+test("a loaded copy is handed over although its new title can't be read, within the time left", async () => {
+  for (const failed of [new CdpTimeout("Target.getTargets", 1), new CdpError("Target.getTargets", "Internal error")]) {
+    const done = await cloneLoading(() => "https://mail.test/login", { relisting: () => failed });
+    expect(done.error).toBe("");
+    expect(done.data).toMatchObject({ targetId: COPY, url: "https://mail.test/login", redirected: true });
+    expect([done.state.current, done.closes]).toEqual([COPY, 0]);
+    expect(done.limits[1]).toBeGreaterThan(0);
+    expect(done.limits[1]).toBeLessThanOrEqual(1.5);
+  }
+});
+
+test("a page that moves on while its title is read doesn't mix two addresses in the answer", async () => {
+  const done = await cloneLoading(() => "https://mail.test/login", {
+    relisting: (state) => {
+      (state.pages.get(COPY) as { url: string }).url = "https://mail.test/";
+      return undefined;
+    },
+  });
+  expect(done.data).toMatchObject({ url: "https://mail.test/login", redirected: true });
+  expect(done.notice).toContain("to https://mail.test/login");
+});
+
+test("attaching to the copy again takes no longer than the clone has left", async () => {
+  const began = performance.now();
+  const done = await cloneLoading(() => "about:blank", {
+    attach: (attached) => (attached === 1 ? 0 : 6000),
+    asking: (asked, state) => {
+      if (asked === 2) state.pages.get(COPY)?.detach();
+    },
+  });
+  expect(performance.now() - began).toBeLessThan(4500);
+  expect([done.error.includes("still loading after 2s, so the copy was closed"), done.attaches, done.closes]).toEqual([true, 2, 1]);
+}, 15_000);
 
 test("a copy whose connection Ardia ends while its page loads is attached again and handed over", async () => {
   const done = await cloneLoading((asked) => (asked < 5 ? "about:blank" : "https://mail.test/"), {
@@ -382,7 +428,7 @@ test("a copy whose connection Ardia ends while its page loads is attached again 
 
 test("attaching to the copy counts towards the time its page gets", async () => {
   const began = performance.now();
-  const done = await cloneLoading(() => "about:blank", { attach: 1200 });
+  const done = await cloneLoading(() => "about:blank", { attach: () => 1200 });
   expect(done.error).toContain("still loading after 2s");
   expect(performance.now() - began).toBeLessThan(2600);
 });

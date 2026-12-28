@@ -475,9 +475,9 @@ export class State extends Refs implements temptabs.TempTabState {
     if (browser !== null) await browser.close();
   }
 
-  async refreshTargets(): Promise<Json[]> {
+  async refreshTargets(timeout?: number): Promise<Json[]> {
     const takenAt = wallSeconds();
-    const raw = (await (this.browser as Browser).send("Target.getTargets"))["targetInfos"];
+    const raw = (await (this.browser as Browser).send("Target.getTargets", null, timeout === undefined ? {} : { timeout }))["targetInfos"];
     const infos = (Array.isArray(raw) ? raw : []).map(record);
     const known = this.targetInfos;
     const pages = infos.flatMap((info) => {

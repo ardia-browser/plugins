@@ -6,7 +6,7 @@ import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { formatG } from "../../util/numbers.ts";
 import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, notReached, tabsInProfile, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
-import { type Element, type Page } from "../state/page.ts";
+import { type Element, type Page, quiet } from "../state/page.ts";
 import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { monotonic } from "../state/wait.ts";
@@ -154,6 +154,16 @@ export async function copyTarget(
 }
 
 type Landed = { url: string; title: string; redirect: ReturnType<typeof describeRedirect> };
+
+async function titleOf(state: State, target: string, left: number): Promise<string> {
+  try {
+    if (left > 0) await state.refreshTargets(Math.min(left, WINDOWS_TIMEOUT));
+  } catch (error) {
+    if (!quiet(error)) throw error;
+  }
+  return String(state.targetInfos.get(target)?.["title"] ?? "");
+}
+
 type Copied = { target: string; note: string | null; landed: Landed | null } | { target: null; problem: string };
 
 async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Promise<Copied> {
@@ -168,9 +178,10 @@ async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Pr
   try {
     const page = await state.page(target);
     const note = await firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout);
-    const redirect = describeRedirect(requested, page.url);
-    if (redirect !== null) await state.refreshTargets();
-    return { target, note, landed: { url: page.url, title: String(state.targetInfos.get(target)?.["title"] ?? ""), redirect } };
+    const url = page.url;
+    const redirect = describeRedirect(requested, url);
+    const title = redirect === null ? "" : await titleOf(state, target, timeout - (monotonic() - began));
+    return { target, note, landed: { url, title, redirect } };
   } catch (error) {
     state.tabOpenFailed(target);
     state.forgetTarget(target);
