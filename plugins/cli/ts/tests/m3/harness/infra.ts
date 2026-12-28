@@ -11,7 +11,7 @@ const PROBE_MS = 200;
 const TAKE_MS = 600_000;
 const CHROME_START_MS = 30_000;
 export const CHROME_ENV = "ARDIA_M3_CHROME";
-export const CHROME_FLAGS = ["--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update",
+export const CHROME_FLAGS = ["--headless", "--disable-renderer-backgrounding", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update",
   "--disable-sync", "--disable-default-apps", "--mute-audio", "--hide-scrollbars", "--force-color-profile=srgb"];
 
 export class PortsBusy extends Error {

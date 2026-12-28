@@ -79,7 +79,7 @@ describe.skipIf(!CHROME)("clicks inside same-origin frames land where the frame 
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
     site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    chrome = spawn(CHROME as string, ["--headless", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
+    chrome = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
       stdio: "ignore",
       detached: true,
     });

@@ -53,7 +53,7 @@ async function freshPage(): Promise<Page> {
 describe.skipIf(!CHROME)("reads against headless Chrome", () => {
   beforeAll(async () => {
     profile = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-d4-live-"));
-    child = spawn(CHROME as string, ["--headless", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+    child = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
     let ws: string | null = null;
     for (let tries = 0; tries < 300 && ws === null; tries += 1) {
       ws = await answers();

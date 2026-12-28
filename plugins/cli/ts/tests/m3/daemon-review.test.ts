@@ -380,7 +380,7 @@ describe.skipIf(!CHROME)("caller attribution against headless Chrome for Testing
     const found = fresh();
     const child = spawn(
       CHROME as string,
-      ["--headless", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${CHROME_PORT}`, `--user-data-dir=${path.join(found.root, "profile")}`, "about:blank"],
+      ["--headless", "--disable-renderer-backgrounding", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${CHROME_PORT}`, `--user-data-dir=${path.join(found.root, "profile")}`, "about:blank"],
       { stdio: "ignore", detached: true },
     );
     browsers.push(child);

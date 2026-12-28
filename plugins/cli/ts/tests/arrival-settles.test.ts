@@ -314,7 +314,7 @@ describe.skipIf(chrome === undefined)("against a real browser", () => {
         stream: await withTab(at + '/live?d=250', count),
       };`;
     const answer = await rig.run(PROGRAM, ["browse", "--port", String(place.port), "--session", "arrival", "script", "--close", "--json"], place, source);
-    expect({ exit: answer.exit, err: answer.err }).toEqual({ exit: 0, err: "" });
+    expect(answer).toEqual({ exit: 0, err: "", out: expect.any(String) });
     expect(JSON.parse(answer.out).data.value).toEqual({ withTab: 1, withTabs: [1, 1], goto: 1, reload: 1, history: [1, 1], click: 1, stream: 1 });
   });
 });

@@ -54,7 +54,7 @@ describe.skipIf(!CHROME)("a long filter list reads as one line against headless 
     server = spawn(process.execPath, ["-e", serve], { stdio: ["ignore", "pipe", "ignore"] });
     const port = await new Promise<string>((resolve) => (server as ChildProcess).stdout?.once("data", (chunk) => resolve(String(chunk).trim())));
     base = `http://127.0.0.1:${port}`;
-    chrome = spawn(CHROME as string, ["--headless", "--no-first-run", "--window-size=1440,900", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
+    chrome = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", "--window-size=1440,900", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
       stdio: "ignore",
       detached: true,
     });
