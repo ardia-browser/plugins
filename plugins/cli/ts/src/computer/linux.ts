@@ -215,6 +215,10 @@ export function isGnome(env: Env): boolean {
   return desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
 }
 
+export function isPlasma(env: Env): boolean {
+  return desktops(env).includes("kde") || env.KDE_FULL_SESSION === "true";
+}
+
 export function routeFor(env: Env, gnome: { major: number; text: string } | undefined): Route {
   const type = sessionType(env);
   if (type === undefined) return { route: "agent-display", kind: "agent_display", why: "no graphical session here", chosen: "detected" };
@@ -228,8 +232,8 @@ export function routeFor(env: Env, gnome: { major: number; text: string } | unde
     if (gnome.major > high) return { route: "agent-display", kind: "agent_display", why: `${gnome.text} on Wayland can't be driven (cua's GNOME helper stops at GNOME ${high})`, chosen: "detected" };
     return { route: "agent-display", kind: "agent_display", why: `${gnome.text} on Wayland is older than cua's GNOME helper (${low} to ${high})`, chosen: "detected" };
   }
+  if (isPlasma(env)) return { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected" };
   const name = desktops(env)[0];
-  if (name === "kde" || env.KDE_FULL_SESSION === "true") return { route: "agent-display", kind: "agent_display", why: "KDE Plasma on Wayland can't be driven yet", chosen: "detected" };
   return { route: "agent-display", kind: "agent_display", why: `${name === undefined ? "an unknown desktop" : env.XDG_CURRENT_DESKTOP} on Wayland can't be driven yet`, chosen: "detected" };
 }
 
@@ -663,7 +667,10 @@ async function waitForAgentEnv(env: Env, signal?: AbortSignal): Promise<Env> {
 export async function displayOn(size: string, speak: Speaker, env: Env = driverEnv()): Promise<Env> {
   runtimeDir(env);
   const sway = onPath(linuxTools.sway, env);
-  if (sway === undefined) throw new Refused("the agent display needs sway, which isn't installed here; install sway (sudo apt install sway), then run ardia computer display on", "agent_display_unavailable");
+  if (sway === undefined) {
+    const desktop = (await detectRoute(env)).route === "desktop" ? ", or run ardia computer setup --route desktop to drive this desktop" : "";
+    throw new Refused(`the agent display needs sway, which isn't installed here; install sway, then run ardia computer display on${desktop}`, "agent_display_unavailable");
+  }
   let unit: string;
   try {
     unit = agentDisplayUnit(sway, swayConfigPath());
@@ -735,6 +742,12 @@ export async function lingerOff(env: Env = driverEnv()): Promise<boolean> {
   if (user === undefined) return false;
   const ran = await tool([linuxTools.loginctl, "show-user", user, "--property=Linger", "--value"], env);
   return ran !== undefined && ran.code === 0 && ran.stdout.trim() === "no";
+}
+
+export async function kwinStatus(binary: string, env: Env): Promise<string[] | undefined> {
+  const ran = await tool([binary, "kwin-capture", "status"], env);
+  const found = ran?.code === 0 ? ran.stdout.split("\n").filter((line) => line.trim() !== "") : [];
+  return found.length === 0 ? undefined : found;
 }
 
 function gnomeHelperVersion(file: string): number | undefined {

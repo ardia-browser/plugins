@@ -2895,8 +2895,14 @@ helper's files are checked again right before `install.sh` runs.
   their sockets): `desktop`, with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (the driver's Wayland backend is opt-in);
 - GNOME 45 to 49 on Wayland (`gnome-shell --version`): `desktop`, plus cua's verified `wayland-helper/install.sh`,
   which installs and enables the `winrects@cua` GNOME Shell extension; setup then says to log out and in once;
+- KDE Plasma on Wayland (`XDG_CURRENT_DESKTOP` names `KDE`, or `KDE_FULL_SESSION=true`): `desktop`, with the driver's
+  Wayland backend on. Accessibility actions work as they are. Window capture stays off until you run
+  `ardia computer kwin-capture on`, and raw clicks and keys in a window also need cua's optional
+  [KWin helper](https://github.com/trycua/cua/tree/main/libs/cua-driver/kwin-target-helper), which you build and
+  install yourself. Setup turns neither on: it prints what `kwin-capture status` reports. On KWin 6.7 and older, run
+  `kwin-capture on` again after ardia installs a newer driver;
 - GNOME 50 and later (cua's helper stops at 49 and upstream refuses newer shells after crashes, so ardia never installs
-  it there), KDE Plasma, any other Wayland desktop, or no graphical session: `agent-display`.
+  it there), any other Wayland desktop, or no graphical session: `agent-display`.
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
 session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
@@ -2942,8 +2948,9 @@ display, and otherwise (a service on the agent display, or one it can't place) f
 nothing. `ardia computer display`:
 
 - `on [--size WxH]` (default 1920x1080, or the size it had) needs `sway` on PATH, else it fails with
-  `agent_display_unavailable` and `install sway (sudo apt install sway), then run ardia computer display on`; ardia
-  never runs sudo. It needs a user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
+  `agent_display_unavailable` and `install sway, then run ardia computer display on`, adding
+  `or run ardia computer setup --route desktop to drive this desktop` when detection picks `desktop` here; ardia
+  never installs it. It needs a user manager, else `systemd_user_unavailable` (the missing-`systemctl` line only when the
   program doesn't exist; any other startup error is reported as it is). It writes the config and unit, runs
   `daemon-reload` and `enable`, starts the service (or restarts it, when either file changed or differs from what sway
   last started with, recorded as a hash in the route file after each start, so a restart that failed is retried), waits

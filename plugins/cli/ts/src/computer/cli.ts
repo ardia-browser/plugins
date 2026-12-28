@@ -22,7 +22,7 @@ import { interrupted } from "../control.ts";
 import { RunCancelled } from "../proc/group.ts";
 import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, linuxNotInstalledLine, notInstalledLine, permissionLines } from "./guidance.ts";
 import {
-  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, lingerOff, onPath, readAgentEnv,
+  agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, isPlasma, kwinStatus, lingerOff, onPath, readAgentEnv,
   agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
   withLifecycleLock,
 } from "./linux.ts";
@@ -157,6 +157,14 @@ function agentDisplayLines(): string[] {
   return ["apps: start them on the agent display with ardia computer display run <app> [args]"];
 }
 
+async function plasmaLines(binary: string, env: Env): Promise<string[]> {
+  const status = (await kwinStatus(binary, env)) ?? ["couldn't read the KWin status; ardia computer kwin-capture status says why"];
+  return [
+    "KDE Plasma: accessibility actions work as they are. Window capture needs ardia computer kwin-capture on, and raw clicks and keys in a window also need the Cua KWin helper; setup turns neither on. Current status:",
+    ...status.map((line) => `  ${line}`),
+  ];
+}
+
 async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<number> {
   const failed = await guarded(io, async () =>
     withApplicationsLock(async () =>
@@ -183,6 +191,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
         rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
         io.out(routeLine(route));
         if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
+        if (route.kind === "wayland" && isPlasma(env)) for (const line of await plasmaLines(binary, env)) io.out(line);
         if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
         io.out(NEXT_LINE);
         return undefined;
@@ -266,8 +275,8 @@ const DISPLAY_USAGE = "usage: ardia computer display {on,off,status} [--size WID
 const DISPLAY_HELP = `${DISPLAY_USAGE}
 
 Linux only. The agent display is a headless sway session that ardia runs as the systemd user service ${UNIT}, for
-desktops cua-driver can't drive (GNOME 50 and later, KDE Plasma, no desktop at all). Apps started on it with display
-run open there, and ardia computer drives them.
+desktops cua-driver can't drive (GNOME 50 and later, unknown Wayland desktops, no desktop at all). Apps started on it
+with display run open there, and ardia computer drives them.
 
   on       write its sway config and unit, start it and point ardia computer at it (--size, default ${DEFAULT_SIZE})
   off      stop and remove it; commands that need a display then stop until display on or setup --route desktop

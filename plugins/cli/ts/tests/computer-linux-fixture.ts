@@ -29,6 +29,7 @@ export const realDriverWrite = driverOutput.write;
 export const SESSION_ENV = [
   "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XAUTHORITY", "FAKE_SHOW_ENV", "FAKE_GNOME", "FAKE_LINGER",
   "FAKE_NO_USER_BUS", "FAKE_SERVE_HANG", "FAKE_STOP_IGNORE", "FAKE_DISPLAY_BROKEN", "FAKE_STOP_FAIL", "FAKE_SERVE_WRONG_ENV", "FAKE_RELOAD_FAIL", "FAKE_SERVE_EXIT_HOLD", "FAKE_STOP_SLOW_FAIL",
+  "FAKE_KWIN_FAIL", "KDE_FULL_SESSION",
 ];
 export const savedEnv = Object.fromEntries(["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME", ...SESSION_ENV].map((name) => [name, process.env[name]]));
 export const servers: net.Server[] = [];
@@ -115,6 +116,9 @@ export function fakeDriver(serveJs: string): string {
 here=$(cd "$(dirname "$0")/../.." && pwd)
 echo "$* | WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-} DISPLAY=\${DISPLAY:-} ENABLE=\${CUA_DRIVER_RS_ENABLE_WAYLAND:-}" >> "$here/driver.log"
 case "$1" in
+  kwin-capture)
+    [ -n "\${FAKE_KWIN_FAIL:-}" ] && exit 1
+    printf 'kwin window capture: off\\ndesktop entry: none\\nkwin helper: not installed\\n' ;;
   serve)
     if [ -n "\${FAKE_SERVE_HANG:-}" ]; then echo $$ > "$here/hang.pid"; exec sleep 30; fi
     if [ -n "\${FAKE_SERVE_EXIT_HOLD:-}" ]; then sleep 30 >&2 & echo $! > "$here/hold.pid"; exit 7; fi
