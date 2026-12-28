@@ -135,7 +135,7 @@ export class Decider {
     let answered: Promise<Buffer>;
     try {
       child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) }, (started) => {
-        answered = this.exchange(started, bytes);
+        answered = this.output(started);
       });
     } catch (error) {
       this.log.write(`hook ${hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
@@ -145,6 +145,7 @@ export class Decider {
       await this.kill(child);
       return;
     }
+    child.child.stdin?.end(bytes);
     const outcome = await new Promise<{ kind: "output"; output: Buffer } | { kind: "timeout" } | { kind: "cancelled" }>((resolve) => {
       const timer = setTimeout(() => resolve({ kind: "timeout" }), Math.max(seconds - MARGIN, 0.01) * 1000);
       controller.stop = () => {
@@ -167,13 +168,9 @@ export class Decider {
     if (await connection.answer(ident, answer === undefined ? null : answer)) this.answered += 1;
   }
 
-  private exchange(child: GroupChild, payload: Buffer): Promise<Buffer> {
+  private output(child: GroupChild): Promise<Buffer> {
     return new Promise((resolve) => {
-      const stdin = child.child.stdin;
-      if (stdin !== null) {
-        stdin.on("error", () => {});
-        stdin.end(payload);
-      }
+      child.child.stdin?.on("error", () => {});
       const chunks: Buffer[] = [];
       let size = 0;
       let over = false;

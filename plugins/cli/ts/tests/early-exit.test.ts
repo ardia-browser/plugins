@@ -9,16 +9,21 @@ const TS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED = cases.map(([name, , expected]) => [name, expected]);
 
 describe.skipIf(process.platform !== "darwin")("a program that finished before spawn returned", () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "ardia-early-exit-")));
-  const library = path.join(dir, "early-exit.dylib");
-  const note = path.join(dir, "ended");
+  let dir = "";
+  let library = "";
+  let note = "";
 
   beforeAll(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "ardia-early-exit-")));
+    library = path.join(dir, "early-exit.dylib");
+    note = path.join(dir, "ended");
     const built = spawnSync("/usr/bin/xcrun", ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-o", library, path.join(TS_DIR, "tests", "early-exit.c")], { encoding: "utf8", timeout: 60_000 });
     expect(built.stderr).toBe("");
     expect(built.status).toBe(0);
   }, 70_000);
-  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => {
+    if (dir !== "") fs.rmSync(dir, { recursive: true, force: true });
+  });
 
   function bun(args: string[], extra: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string; endedEarly: number } {
     fs.writeFileSync(note, "");

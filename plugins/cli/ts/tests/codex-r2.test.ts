@@ -9,7 +9,7 @@ import { registerGroup, unregisterGroup } from "../src/libc.ts";
 import { cleanEvent } from "../src/telemetry-schema.ts";
 import { consentedInstall, readConsent } from "../src/telemetry.ts";
 import { loadPlist } from "../src/plist.ts";
-import { liveGroups, run as runGroup, spawnGroup } from "../src/proc/group.ts";
+import { GroupChild, liveGroups, run as runGroup, spawnGroup } from "../src/proc/group.ts";
 import { run as runAuth } from "../src/browse/auth/run.ts";
 import { closeEncoder, spawnEncoder } from "../src/browse/capture/record.ts";
 import { textFromBytes, tools } from "../src/browse/read/pdftext.ts";
@@ -315,6 +315,32 @@ describe("one stop path for helpers", () => {
       expect(fs.readFileSync(marker, "utf8")).toContain("term");
       expect(answers).toEqual([]);
     });
+  });
+
+  test("decide: a decision cancelled while its program starts never sends it the event", async () => {
+    const decider = new Decider(memoryLog());
+    const waiting = hook({ name: "waiting", on: "link.opening", run: ["/bin/sh", "-c", "cat"] });
+    const accepted = new Map<string, [string, Hook]>([["waiting", ["rev", waiting]]]);
+    const answers: unknown[] = [];
+    const sentWhenStopped: boolean[] = [];
+    const terminate = GroupChild.prototype.terminate;
+    GroupChild.prototype.terminate = function (...rest) {
+      sentWhenStopped.push(this.child.stdin?.writableEnded ?? true);
+      return terminate.apply(this, rest);
+    };
+    try {
+      decider.handle(value({ decide: "d1", event: "link.opening", hook: "waiting", revision: "rev", deadline: 4000, data: { url: "https://a/" } }) as JsonObject, accepted, {
+        answer: async (_ident, answer) => {
+          answers.push(answer);
+          return true;
+        },
+      });
+      await decider.stop();
+    } finally {
+      GroupChild.prototype.terminate = terminate;
+    }
+    expect(sentWhenStopped).toEqual([false]);
+    expect(answers).toEqual([]);
   });
 
   test("hooks: stopping the runner while its timeout is already stopping the hook sends one TERM and one KILL", async () => {
