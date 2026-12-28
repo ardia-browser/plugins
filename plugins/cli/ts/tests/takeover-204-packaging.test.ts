@@ -8,7 +8,7 @@ const TS = path.resolve(import.meta.dir, "..");
 const CLI = path.resolve(TS, "..");
 const REPO = path.resolve(CLI, "..", "..");
 const RELEASE = path.join(REPO, ".github", "workflows", "cli-release.yml");
-const HOST_PLATFORM = process.platform === "darwin" && process.arch === "arm64" ? "macos-arm64" : process.platform === "linux" && ["x64", "arm64"].includes(process.arch) ? `linux-${process.arch}` : null;
+const HOST_PLATFORM = process.platform === "darwin" && ["arm64", "x64"].includes(process.arch) ? `macos-${process.arch}` : process.platform === "linux" && ["x64", "arm64"].includes(process.arch) ? `linux-${process.arch}` : null;
 const VERSION = "7.7.7";
 const BUILD = `${VERSION}+0123456789ab`;
 const OTHER_BUILD = `${VERSION}+ba9876543210`;

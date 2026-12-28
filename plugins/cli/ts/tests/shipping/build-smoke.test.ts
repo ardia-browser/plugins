@@ -10,7 +10,8 @@ const CLI = path.resolve(import.meta.dir, "..", "..", "..");
 const WORKFLOWS = path.resolve(CLI, "..", "..", ".github", "workflows");
 const PINNED_BUN = "1.4.5";
 const APPLE_SILICON = process.platform === "darwin" && process.arch === "arm64";
-const PACKS_HERE = APPLE_SILICON || (process.platform === "linux" && ["x64", "arm64"].includes(process.arch));
+const MACOS = process.platform === "darwin" && ["arm64", "x64"].includes(process.arch);
+const PACKS_HERE = MACOS || (process.platform === "linux" && ["x64", "arm64"].includes(process.arch));
 
 function commandExists(name: string): boolean {
   return spawnSync("/bin/sh", ["-c", `command -v ${name}`], { stdio: "ignore", timeout: 20_000 }).status === 0;
@@ -35,7 +36,7 @@ describe("scripts/build.sh", () => {
     for (const line of runs) expect(line).toMatch(/^ARDIA_CLI_HOME="\$work\/[^"]+" ARDIA_TELEMETRY=off "\$root\/bin\/ardia" /);
   });
 
-  test.skipIf(!APPLE_SILICON)("a missing or other bun stops the build before any download", () => {
+  test.skipIf(!MACOS)("a missing or other bun stops the build before any download", () => {
     const dir = scratch();
     try {
       const home = path.join(dir, "home");
@@ -64,7 +65,7 @@ describe("plugins/cli/build.sh", () => {
   test.skipIf(!(PACKS_HERE && commandExists("npm") && pinnedBun()))(
     "ARDIA_SIGN_CMD signs the folder both tarballs are packed from, and a failing one packs nothing",
     () => {
-      const platform = process.platform === "darwin" ? "macos-arm64" : `linux-${process.arch}`;
+      const platform = process.platform === "darwin" ? `macos-${process.arch}` : `linux-${process.arch}`;
       const names = [`ardia-cli-7.7.7-${platform}.tar.gz`, `cli-plugin-7.7.7-${platform}.tar.gz`];
       const dir = scratch();
       try {

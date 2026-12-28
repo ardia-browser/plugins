@@ -3,7 +3,7 @@
 # from beside itself (bin/ardia-libc.so), and esbuild (libexec/esbuild), the helper `ardia scripts` and userscripts
 # bundle with. No Python, no Rust: axe-core and every other asset are embedded in bin/ardia.
 #
-#   plugins/cli/scripts/build.sh <version> <out dir> [--platform macos-arm64|linux-x64|linux-arm64] [--from <folder>] [--bun-only]
+#   plugins/cli/scripts/build.sh <version> <out dir> [--platform macos-arm64|macos-x64|linux-x64|linux-arm64] [--from <folder>] [--bun-only]
 #   plugins/cli/scripts/build.sh -h | --help
 #
 # Writes <out dir>/ardia-cli-<version>-<platform>.tar.gz and its .sha256 (sha256sum format). bin/ardia is the native
@@ -12,7 +12,7 @@
 # libexec folders of a folder built before (plugins/cli/build.sh's signed plugin folder) instead of building them, with
 # the same layout, after checking that its ardia (and ardia-core, when there is one) says <version> with one build
 # id. The platform defaults to
-# the host's and must match it (macos-arm64, linux-x64 or linux-arm64), since the build runs the
+# the host's and must match it (macos-arm64, macos-x64, linux-x64 or linux-arm64), since the build runs the
 # program it made. linux-x64 builds on Bun's baseline runtime (bun-linux-x64-baseline), so ardia-core runs on x86-64
 # CPUs without AVX2 (Celeron, Pentium Silver, Atom, pre-2013 Intel). Needs Bun 1.4.5 (on PATH or ~/.bun/bin/bun), a
 # C compiler (xcrun clang on macOS, cc on Linux) and
@@ -52,6 +52,7 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-z]{
 
 case $(uname -s)-$(uname -m) in
   Darwin-arm64) host=macos-arm64 ;;
+  Darwin-x86_64) host=macos-x64 ;;
   Linux-x86_64) host=linux-x64 ;;
   Linux-aarch64|Linux-arm64) host=linux-arm64 ;;
   *) host=unsupported ;;
@@ -63,6 +64,12 @@ case $platform in
     esbuild_platform=darwin-arm64
     esbuild_sha256=1980cde09749094452b20d36ff267585ccb3f72749c7bc97291cd9996ccf5a2a
     esbuild_sha512=n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==
+    ;;
+  macos-x64)
+    bun_target=bun-darwin-x64
+    esbuild_platform=darwin-x64
+    esbuild_sha256=abb6a7a895aaf2cc0df36fecc3bf0042479ffec51a643a056d54e9109f27db55
+    esbuild_sha512=uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==
     ;;
   linux-x64)
     bun_target=bun-linux-x64-baseline
@@ -76,24 +83,27 @@ case $platform in
     esbuild_sha256=a96dbfa41d3ef5dbd1ef22b1c10d5187be9267e86093a870f06402a7ec931596
     esbuild_sha512=pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==
     ;;
-  *) echo "build.sh: the platform is macos-arm64, linux-x64 or linux-arm64, got $platform" >&2; exit 64 ;;
+  *) echo "build.sh: the platform is macos-arm64, macos-x64, linux-x64 or linux-arm64, got $platform" >&2; exit 64 ;;
 esac
 [ "$platform" = "$host" ] || { echo "build.sh: build $platform on a $platform host (this one is $(uname -s) $(uname -m))" >&2; exit 64; }
 esbuild_asset=esbuild-$esbuild_platform-$esbuild_version.tgz
 esbuild_url=https://registry.npmjs.org/@esbuild/$esbuild_platform/-/$esbuild_platform-$esbuild_version.tgz
 
-if [ "$platform" != macos-arm64 ]; then
-  case ${XDG_CACHE_HOME:-} in
-    /*) cache=$XDG_CACHE_HOME/ardia-cli-build ;;
-    *) cache=$HOME/.cache/ardia-cli-build ;;
-  esac
-  sha256() { sha256sum "$@"; }
-  sha512_base64() { openssl dgst -sha512 -binary "$1" | base64 -w 0; }
-else
-  cache=$HOME/Library/Caches/ardia-cli-build
-  sha256() { shasum -a 256 "$@"; }
-  sha512_base64() { openssl dgst -sha512 -binary "$1" | base64; }
-fi
+case $platform in
+  macos-*)
+    cache=$HOME/Library/Caches/ardia-cli-build
+    sha256() { shasum -a 256 "$@"; }
+    sha512_base64() { openssl dgst -sha512 -binary "$1" | base64; }
+    ;;
+  *)
+    case ${XDG_CACHE_HOME:-} in
+      /*) cache=$XDG_CACHE_HOME/ardia-cli-build ;;
+      *) cache=$HOME/.cache/ardia-cli-build ;;
+    esac
+    sha256() { sha256sum "$@"; }
+    sha512_base64() { openssl dgst -sha512 -binary "$1" | base64 -w 0; }
+    ;;
+esac
 
 cli_dir=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -116,13 +126,16 @@ pack() {
   links=$(find "$root" -type l | head -n 5)
   [ -z "$links" ] || { echo "build.sh: the CLI has links, and Ardia refuses them: $links" >&2; exit 1; }
   tarball=ardia-cli-$version-$platform.tar.gz
-  if [ "$platform" != macos-arm64 ]; then
-    tar --sort=name --owner=0 --group=0 --numeric-owner --no-xattrs --no-acls --no-selinux \
-      -czf "$out/$tarball.part" -C "$work" "ardia-cli-$version"
-  else
-    COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
-      -czf "$out/$tarball.part" -C "$work" "ardia-cli-$version"
-  fi
+  case $platform in
+    macos-*)
+      COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+        -czf "$out/$tarball.part" -C "$work" "ardia-cli-$version"
+      ;;
+    *)
+      tar --sort=name --owner=0 --group=0 --numeric-owner --no-xattrs --no-acls --no-selinux \
+        -czf "$out/$tarball.part" -C "$work" "ardia-cli-$version"
+      ;;
+  esac
   mv "$out/$tarball.part" "$out/$tarball"
   (cd "$out" && sha256 "$tarball" >"$tarball.sha256")
   printf '%s\n' "$out/$tarball"

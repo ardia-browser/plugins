@@ -10,6 +10,7 @@ out=$1
 version=$2
 case $(uname -s)-$(uname -m) in
   Darwin-arm64) platform=macos-arm64 ;;
+  Darwin-x86_64) platform=macos-x64 ;;
   Linux-x86_64) platform=linux-x64 ;;
   Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
   *) echo "Unsupported host: $(uname -s) $(uname -m)" >&2; exit 64 ;;
