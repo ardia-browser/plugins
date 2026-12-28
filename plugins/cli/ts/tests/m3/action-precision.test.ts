@@ -649,6 +649,11 @@ function dialogPage(autoDialog = true): FakeDialogPage {
   return { dialog: null, state: { autoDialog, listeners: [] }, frames: new Map([["F", {}]]), targetId: "T" } as unknown as FakeDialogPage;
 }
 
+function fireDialog(page: FakeDialogPage, method: string, params: Record<string, unknown>): void {
+  page.dialog = method === "Page.javascriptDialogOpening" ? params : null;
+  for (const listener of [...page.state.listeners]) listener(page, method, params, null);
+}
+
 describe("blocking dialogs", () => {
   test("an open confirm refuses the action at once, with the dialog and how to answer it", async () => {
     const page = dialogPage();
@@ -841,6 +846,44 @@ describe("review round 1", () => {
     expect(error.message).toContain('saying "Sure?"');
     await sleep(0.5);
     expect(sent).toEqual(["press"]);
+  });
+
+  test("a dialog that opens and is answered back to back isn't reported as open", async () => {
+    const page = dialogPage();
+    setTimeout(() => {
+      fireDialog(page, "Page.javascriptDialogOpening", { type: "confirm", message: "Sure?" });
+      fireDialog(page, "Page.javascriptDialogClosed", {});
+    }, 20);
+    const error = await failure(() => raceDialog(page, () => sleep(5), "`click`"));
+    expect(error.code).toBe("dialog_blocked");
+    expect(error.message).toBe(
+      '`click` opened a JavaScript confirm dialog saying "Sure?", and something else already answered it. ' +
+        "The rest of `click` was stopped, so check the page before running it again",
+    );
+    expect(error.data).toEqual({ dialog: { type: "confirm", message: "Sure?", defaultPrompt: null }, landed: true });
+  });
+
+  test("a dialog answered before the action was sent says it wasn't sent", async () => {
+    const page = dialogPage();
+    setTimeout(() => {
+      fireDialog(page, "Page.javascriptDialogOpening", { type: "confirm", message: "Sure?" });
+      fireDialog(page, "Page.javascriptDialogClosed", {});
+    }, 20);
+    const error = await failure(() => raceDialog(page, () => sleep(5), "`click`", false));
+    expect(error.message).toBe('A JavaScript confirm dialog saying "Sure?" opened on this tab before `click` was sent, and something else already answered it. Check the page, then run `click` again');
+    expect(error.data?.["landed"]).toBe(false);
+  });
+
+  test("when the first dialog was answered and a second is open, the error names the open one", async () => {
+    const page = dialogPage();
+    setTimeout(() => {
+      fireDialog(page, "Page.javascriptDialogOpening", { type: "confirm", message: "First?" });
+      fireDialog(page, "Page.javascriptDialogClosed", {});
+      fireDialog(page, "Page.javascriptDialogOpening", { type: "prompt", message: "Second?" });
+    }, 20);
+    const error = await failure(() => raceDialog(page, () => sleep(5), "`click`"));
+    expect(error.message).toStartWith('`click` opened a JavaScript prompt dialog saying "Second?", and the page is frozen until it\'s answered.');
+    expect((error.data?.["dialog"] as { type: string }).type).toBe("prompt");
   });
 
   test("the opening event latches even before the page record is set", async () => {

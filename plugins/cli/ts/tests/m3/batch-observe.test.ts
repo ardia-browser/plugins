@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PREPARE_ACTION } from "../../src/browse/act/pointer.ts";
 import { FIELD_FACTS } from "../../src/browse/act/fields.ts";
-import { fieldTarget } from "../../src/browse/commands/batch.ts";
+import { DIALOG_ANSWERED_BAIL, fieldTarget } from "../../src/browse/commands/batch.ts";
 import { dispatch } from "../../src/browse/commands/all.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
@@ -214,6 +214,23 @@ describe("a JavaScript dialog in a batch", () => {
     ]);
     expect((results[0] as { error?: string }).error).toContain('`click` opened a JavaScript confirm dialog saying "Discard the draft?"');
     expect((results[1] as { error?: string }).error).toContain("a JavaScript dialog is open and --bail stops here");
+    expect(browser.count("Input.insertText")).toBe(0);
+  });
+
+  test("--bail doesn't call a dialog open that something else already answered", async () => {
+    const { state, browser } = dialogSetup();
+    const open = browser.opened;
+    browser.opened = () => {
+      open?.();
+      setTimeout(() => {
+        const page = state.pages.get("T");
+        if (page) page.dialog = null;
+      }, 100);
+    };
+    const { results } = await batch(state, ["--bail", "click #go", "fill #a one"]);
+    expect(results.map((result) => (result as { code?: string }).code ?? null)).toEqual(["dialog_blocked", "not_run"]);
+    expect((results[0] as { error?: string }).error).toContain("something else already answered it");
+    expect((results[1] as { error?: string }).error).toBe(DIALOG_ANSWERED_BAIL);
     expect(browser.count("Input.insertText")).toBe(0);
   });
 

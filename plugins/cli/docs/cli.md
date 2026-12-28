@@ -1050,7 +1050,8 @@ POST http://127.0.0.1:8792/api/events → 200
 - **Dialogs.** A `confirm`, `prompt` (or, with `--no-auto-dialog`, any) dialog freezes the page. A command on a tab
   with one open fails at once with `dialog_blocked`, its type and message and how to answer it, instead of waiting for
   the page. An action that opens one stops at once: no more of its input is sent, its own cleanup (releasing a held
-  button) finishes, and it fails the same way saying it landed, even if the dialog is answered a moment later. One
+  button) finishes, and it fails the same way saying it landed. If something else (another client, or Ardia itself) has
+  answered the dialog by then, it still fails with `dialog_blocked`, but says so instead of asking for an answer. One
   that opens while the page settles afterwards keeps the action's result, with the open dialog in the report, also in a
   `script`'s light settle. A dialog already open when a command starts, or that opens while the before view is taken,
   stops it before anything is sent. `eval` that opens one fails the same way. Nothing answers them silently. `batch --bail` stops at the line that opened one and marks the rest `not_run`;
