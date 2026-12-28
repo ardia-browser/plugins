@@ -147,3 +147,22 @@ test("browser detection distinguishes the main executable from helpers and stale
     return "/usr/lib/ardia/chrome";
   })).toBe(true);
 });
+
+test("browse treats help flags after -- as script filenames", () => {
+  const t = scratch();
+  const run = client(t.root, t.data);
+  const script = (...args: string[]) => run("browse", "--session", "help-separator", "--json", "script", ...args);
+  try {
+    expect(script("--help").stdout).toStartWith("ardia browse script");
+    expect(script("--eval", "--", "--help").stdout).toStartWith("ardia browse script");
+    for (const file of ["--help", "-h"]) {
+      writeFileSync(path.join(t.root, file), `return ${JSON.stringify(file)}`);
+      const result = script("--", file);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ success: true, data: { value: file } });
+    }
+  } finally {
+    run("browse", "--session", "help-separator", "close");
+    t.done();
+  }
+});
