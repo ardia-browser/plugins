@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../../src/browse/js/index.ts";
-import { type Message, retiredDocumentRead } from "../canon.ts";
+import { type Message, retiredDocumentRead, watchesNetwork } from "../canon.ts";
 import { load, type Rewrite } from "./normalize.ts";
 import { BROWSE_LIBRARY } from "./paths.ts";
 
@@ -47,6 +47,14 @@ export const DIVERGENCES: Record<string, Divergence> = {
     python: "nothing: Python read the whole page before each action",
     ts: "Runtime.callFunctionOn with changes.view-watch.js.txt to arm a watch before that read; replay answers that the page can't be watched, so the page is read before each action as recorded",
     why: "an unchanged page is not read twice; browse-page-reads.test.ts covers the reuse, which these recordings predate",
+  },
+  "arrival-network": {
+    row: null,
+    decision: "ardia#18875: a page a command loads has settled when the command returns",
+    commands: "back, forward, reload, diff url, tab new, window new, and an open without a change report, the first time the tab's network is watched",
+    python: "nothing: Python returned at the load event",
+    ts: 'Network.enable {"maxTotalBufferSize": 1048576, "maxResourceBufferSize": 1048576} on the page session before the navigation; replay answers it with an empty result',
+    why: "requests the page already started are waited for, as after a click",
   },
   "temp-tab-marker": {
     row: null,
@@ -227,6 +235,7 @@ export class Rewriter implements Rewrite {
     }
     const current = paramsOf(message);
     if (this.names.has("oopif-auto-attach") && method === "Target.setAutoAttach") return null;
+    if (this.names.has("arrival-network") && watchesNetwork(message)) return null;
     if (this.names.has("first-frame") && method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PAGE_FIRST_FRAME || params["functionDeclaration"] === PAGE_DRAWS)) return null;
     if (this.names.has("view-watch") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === CHANGES_VIEW_WATCH) return null;
     if (this.names.has("closed-hosts") && (retiredDocumentRead(message) || (method === "Runtime.callFunctionOn" && params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS))) return null;

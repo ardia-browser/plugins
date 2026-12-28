@@ -332,6 +332,9 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
   re-checks `ArdiaControl.json` (or `/json/version`) and refuses, ending the session, if the browser instance
   (`pid:generation:browser path`, or the browser WebSocket path) changed. Admission and the idle check run on one
   event loop under the command lock, so a disconnect never races a command.
+  Before it asks for a new DevTools token it closes the control connection of the last one, so a session never waits for
+  a slot it holds itself. If every slot is taken it tries again for up to 2 s, and a connection that breaks before the
+  token arrives is opened once more (`controlGrant`).
 - **Connection loss is terminal.** When Ardia closes the connection itself (Stop, control turned off, Ardia quit),
   the session ends: queued commands fail, nothing reconnects and nothing is replayed. The CDP link (`cdp/link.ts`) opens once
   and never reconnects, with a 256 MB `max_size`; a message over it closes the connection (1009). A link found dead when a command
@@ -961,7 +964,11 @@ POST http://127.0.0.1:8792/api/events → 200
   than the new rows' names (a form dialog) it's left out. Cut text ends with `… more: read -s <css>`; after a
   navigation the `+` list gets what's left of about 5,400 characters and the removed nodes of the last view are a
   count. Values of password fields never show. `open <url>` reports the page it lands on the same way, as a click
-  that navigates does (not inside `script`, where `goto` stays light).
+  that navigates does (not inside `script`, where `goto` prints no report).
+  Every command that loads a page (`open`, `goto`, `tab new`, `withTab` and the other tab helpers, `window new`,
+  `back`, `forward`, `reload`, `a11y <url>`, `diff url`) returns once the page has loaded and the requests it already
+  started are answered, by the rules under **Network writes** and at most 1.5 s after the load, with the shorter quiet
+  window a script's actions use. A request the page starts later still needs `wait`. `--no-changes` returns at load.
 - **The view before.** An action reads the page before and after it. It skips the first read when the page is as
   the last action on the tab left it: a `MutationObserver` in the isolated world
   (`browse/js/changes.view-watch.js.txt`) saw no DOM change and no input, focus, scroll, toggle, load or media event,
@@ -1867,7 +1874,12 @@ version of that unsound: e7f251520 and the commits before it).
   `connectFailure`). Until Ardia has answered `hello` nothing else was sent, so `controlCall` tries again every 100 ms
   for up to 2 s, within its own timeout; after that answer only reads such as `windows` are sent a second time. If none
   frees up, `set viewport` answers `unreachable` and says too many programs are connected, never
-  `viewport_needs_hidden_tab`.
+  `viewport_needs_hidden_tab`. `open --profile`, `tab new --profile` and `tab clone` say the same, except that
+  `tab clone --tab t1` can fail earlier, because it finds `t1` in the tab list, which a full Ardia doesn't give out. On macOS the look-up of
+  the process behind such a connection can fail with `ENOTCONN` first; that counts as full too, not as another Ardia.
+- Commands that use the control socket directly (`ardia tabs`, `call`, `events`, the hooks service) follow the same rule
+  (`ts/src/full-socket.ts`): they try again for up to 2 s before Ardia has answered `hello`, never after, and then say
+  that too many programs are connected instead of that Ardia isn't running.
 
 A refused `Target.attachToTarget` also says what Ardia's own tab list has for that page (`ardia windows`): the tab and
 its address, or that no tab holds it. The command used to print the off-the-list sentence for every refusal, which hid
@@ -2507,7 +2519,8 @@ CLI read the file again once, then refuse.
   Windows, which don't list the method), or when `connect()` itself fails (no socket, refused, or a sandbox's EACCES or
   EPERM: `not_connected`) and the file still holds a token.
 - **Never once connected:** a stream that ends before the reply (an approval revoked or expired, or control turned off
-  while waiting), a timeout or a bad reply never falls back. The socket has had its say by then.
+  while waiting), a timeout or a bad reply never falls back. The socket has had its say by then. That holds when the
+  second try after a broken connection (`controlGrant`) can't connect or finds every connection taken.
 - **No fallback:** a refusal (`{"id": null, "error": {"code": "refused"}}`, the socket turning the program away) and any
   other error stop there, with the reason.
 - **Timeout:** the call waits up to 70 s, longer than the approval prompt's own 60 s, so a prompt nobody answers
@@ -3626,8 +3639,11 @@ Its page core (slice D3: `browse/state/page.ts`, `state.ts`, `refs.ts`, `apptabs
   the reservation is released and the tab stays the session's, and after a Ctrl-C the tab goes on the list of tabs the
   daemon keeps closing (`tab_close_interrupted`). Python finishes the reservation either way, dropping the tab from the
   registry's opened list while it may still be open. After the Ctrl-C the session's tab is no longer that tab, and
-  another `tab close` on it answers `tab_closing`. `tab new` and `window new` queue a tab whose creation was answered
-  after a Ctrl-C for closing, as `set viewport` does; Python leaves it open.
+  another `tab close` on it answers `tab_closing`. Every command that opens a tab, except `tab clone` (the app
+  makes that one), queues one whose creation was answered after a Ctrl-C for closing, as `set viewport` does; Python
+  leaves it open. `tab new`, `window new`, `click --new-tab`
+  and a script's tab helpers also close the tab they made when its page doesn't load or the command is interrupted, and
+  leave the session on the tab it was on. A failed `open` keeps its tab, which is then the session's.
 - `tab new` and `window new` with global page setup (`--enable`, `--init-script`, `--capture-console`) answer
   `unsupported` until the init-script slice lands, as `open` does.
 - Three more TypeScript-only metric flags, `tab_close_interrupted`, `dialog_dismissed_after_failure` and

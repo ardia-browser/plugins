@@ -1,10 +1,10 @@
 import { quote } from "../../json.ts";
 import { type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
-import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Unreachable, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { appCall, appTabMap, ControlRefused, listedAppTab } from "../state/apptabs.ts";
+import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -12,14 +12,11 @@ import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME,
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
+import { openingTab } from "./opening.ts";
 import { leanOffNotice, pageModes } from "./setup.ts";
 
 export const APPEAR_WAIT = 3.0;
 export const DIALOG_FALLBACK_TIMEOUT = 5.0;
-
-function abandonedTab(ctx: Ctx): (targetId: string) => void {
-  return (late) => temptabs.mustClose(ctx.state, late, true);
-}
 
 export function tabLine(tab: TabRow, _session: string): string {
   const notes: string[] = [];
@@ -96,6 +93,7 @@ const UNKNOWN_AFTER_SENDING = ["timeout", "too_long", "bad_reply", "unreachable"
 
 export function cloneRefusal(error: unknown): BrowseError | null {
   if (!(error instanceof ControlRefused)) return null;
+  if (error instanceof SocketFull) return new Unreachable(error.message, null, "unreachable");
   if (error.code === "unknown_method") return new BrowseError("This Ardia can't clone a tab yet; update Ardia", null, "tab_clone_unsupported");
   if (error.code === "no_window") return new BrowseError(`${error.message} Private tabs are never cloned.`, null, "tab_gone");
   if (UNKNOWN_AFTER_SENDING.includes(error.code)) return new OutcomeUnknown("`tab clone`", error.message);
@@ -204,67 +202,26 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
     if (options["instant_motion"]) tabOptions["instant_motion"] = true;
     const tabCtx = hasMode ? new Ctx(state, tabOptions, ctx.cwd, ctx.env, ctx.stdin, "tab") : ctx;
     const activate = options["background"] !== true;
-    const prevCurrent = state.current;
-    const prevPinned = state.pinnedTarget;
-    const prevLostTab = state.lostTab;
-    let createdId: string | null = null;
-    try {
-      const requested = args[1] ? normalizeUrl(args[1]) : null;
-      const page = await newTab(
-        tabCtx,
-        args[1] ?? null,
-        label,
-        false,
-        wantsShow(ctx, options),
-        abandonedTab(ctx),
-        (id) => {
-          createdId = id;
-          state.tabOpening(id);
-        },
-        activate,
-        profile,
-      );
-      state.tabOpened(page.targetId);
-      const redirect = describeRedirect(requested, page.url);
-      const data: Record<string, unknown> = {
-        tabId: state.tabId(page.targetId),
-        targetId: page.targetId,
-        url: page.url,
-        ...(profile ? { profile } : {}),
-        ...(redirect ? { requestedUrl: redirect.requestedUrl, redirected: true } : {}),
-      };
-      let text = page.url || "about:blank";
-      if (options["lean"] && !pageModes(page).lean) {
-        const off = leanOffNotice(page);
-        data["lean"] = false;
-        data["leanOff"] = off.code;
-        text += `\n${off.text}`;
-      }
-      const result = new Result(data, text);
-      result.notice = redirect?.notice ?? null;
-      return result;
-    } catch (error) {
-      if (createdId !== null) {
-        const targetId = createdId;
-        await shield(async () => {
-          const app = state.appTabs.get(targetId);
-          const outcome = await temptabs.closeReserved(state, targetId);
-          if (outcome.closed) {
-            state.dropRecorded(app);
-            state.forgetTarget(targetId);
-          } else {
-            temptabs.mustClose(state, targetId, true);
-          }
-          if (activate) {
-            if (state.current === targetId || state.current === null) state.current = prevCurrent;
-            if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = prevPinned;
-          }
-          if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
-          state.tabOpenFailed(targetId);
-        });
-      }
-      throw error;
+    const requested = args[1] ? normalizeUrl(args[1]) : null;
+    const page = await openingTab(state, { activate }, (created) => newTab(tabCtx, args[1] ?? null, label, false, wantsShow(ctx, options), created, activate, profile));
+    const redirect = describeRedirect(requested, page.url);
+    const data: Record<string, unknown> = {
+      tabId: state.tabId(page.targetId),
+      targetId: page.targetId,
+      url: page.url,
+      ...(profile ? { profile } : {}),
+      ...(redirect ? { requestedUrl: redirect.requestedUrl, redirected: true } : {}),
+    };
+    let text = page.url || "about:blank";
+    if (options["lean"] && !pageModes(page).lean) {
+      const off = leanOffNotice(page);
+      data["lean"] = false;
+      data["leanOff"] = off.code;
+      text += `\n${off.text}`;
     }
+    const result = new Result(data, text);
+    result.notice = redirect?.notice ?? null;
+    return result;
   }
   const namesLabel = args.length === 1 && state.labels.has(action) && !CLONE_ONLY.some((key) => options[key] !== undefined);
   if (action === "clone" && !namesLabel) return cloneTab(ctx, options);
@@ -353,7 +310,7 @@ export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<
 export async function cmdWindow(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   if (args.length === 0 || args[0] !== "new") throw new Usage("Usage: ardia browse window new [url]");
-  const page = await newTab(ctx, args[1] ?? null, null, true, false, abandonedTab(ctx));
+  const page = await openingTab(ctx.state, { activate: true }, (created) => newTab(ctx, args[1] ?? null, null, true, false, created));
   return new Result({ tabId: ctx.state.tabId(page.targetId), url: page.url }, page.url || "about:blank");
 }
 

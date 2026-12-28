@@ -2,9 +2,10 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { peerPid, peerUid } from "../../libc.ts";
+import { FULL_RETRY_MS, FULL_WAIT_MS, hungUp, saysFull, SOCKET_FULL } from "../../full-socket.ts";
 import { LINUX, uid } from "../../paths.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
-import { BrowseError } from "../daemon-errors.ts";
+import { BrowseError, Unreachable } from "../daemon-errors.ts";
 import { type Caller, pairedSocket, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
 import type { Endpoint } from "../endpoint.ts";
 import { record } from "./records.ts";
@@ -19,10 +20,6 @@ const SUN_PATH_MAX = LINUX ? 107 : 104;
 const MAX_LINE = 4 * 1024 * 1024;
 const POOL_IDLE_MS = 500;
 const MAX_INFLIGHT = 4;
-const FULL_RETRY_MS = 100;
-const FULL_WAIT_MS = 2000;
-const SOCKET_FULL = "Too many programs are connected to Ardia; close one, such as another agent's browse session, and try again";
-const SAYS_FULL = /^Too many programs/u;
 const POOL_CONNS = 2;
 const QUICK_CONTROL = new Set(["windows", "methods"]);
 const POOLABLE_CONTROL = new Set([
@@ -75,7 +72,7 @@ class ControlConn {
     private readonly servedBy: number | null = null,
   ) {
     this.socket = net.connect(file);
-    this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !turnedAway(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
+    this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !hungUp(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
     this.socket.on("end", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
     this.socket.on("close", () => {
       this.failAll(new ControlRefused("unreachable", "the control socket closed"));
@@ -94,7 +91,12 @@ class ControlConn {
         this.failAll(new ControlRefused("unreachable", "the control socket is served by another user"));
         return;
       }
-      if (this.servedBy !== null && servingPid(fd) !== this.servedBy) {
+      const serving = this.servedBy === null ? null : servingPid(fd);
+      if (serving === "gone") {
+        this.failAll(new SocketFull());
+        return;
+      }
+      if (serving !== this.servedBy) {
         this.failAll(new OtherInstance(`the control socket is served by another process than pid ${this.servedBy}`));
         return;
       }
@@ -175,7 +177,7 @@ class ControlConn {
       const failed = record(reply["error"]);
       if (reply["id"] === null && reply["error"] !== undefined) {
         const why = String(failed["message"] || "Ardia turned this program away");
-        this.failAll(!this.greeted && SAYS_FULL.test(why) ? new SocketFull() : new ControlRefused("refused", why));
+        this.failAll(!this.greeted && saysFull(why) ? new SocketFull() : new ControlRefused("refused", why));
         return;
       }
       if (reply["id"] === 1 && !this.greeted) {
@@ -427,6 +429,33 @@ export async function controlGrant(
   servedBy: number | null = null,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Cancelled();
+  releaseControlGrant(file, caller, method);
+  const ask = (left: number) => controlGrantOnce(file, caller, method, params, left, signal, servedBy);
+  const deadline = performance.now() + timeout * 1000;
+  const giveUp = performance.now() + FULL_WAIT_MS;
+  try {
+    return await whenFree(timeout, signal, ask, giveUp);
+  } catch (error) {
+    if (!(error instanceof ControlRefused) || error.code !== "unreachable" || signal?.aborted) throw error;
+    try {
+      return await whenFree((deadline - performance.now()) / 1000, signal, ask, giveUp);
+    } catch (again) {
+      if (again instanceof SocketFull) throw new SocketFull(true);
+      throw again instanceof NotConnected ? error : again;
+    }
+  }
+}
+
+async function controlGrantOnce(
+  file: string,
+  caller: Caller | null,
+  method: string,
+  params: Record<string, unknown> | null,
+  timeout: number,
+  signal: AbortSignal | null,
+  servedBy: number | null,
+): Promise<unknown> {
+  if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
   if (stat === "unsafe") throw new UnsafeSocket();
@@ -523,24 +552,20 @@ export class UnsafeSocket extends ControlRefused {
 export class OtherInstance extends NotConnected {}
 
 export class SocketFull extends NotConnected {
-  constructor() {
+  constructor(readonly afterBreak = false) {
     super(SOCKET_FULL);
   }
 }
 
 export function connectFailure(error: Error): NotConnected {
-  return turnedAway(error) ? new SocketFull() : new NotConnected(error.message);
+  return hungUp(error) ? new SocketFull() : new NotConnected(error.message);
 }
 
-function turnedAway(error: Error): boolean {
-  return ["ECONNRESET", "EPIPE", "ENOTCONN"].includes((error as NodeJS.ErrnoException).code ?? "");
-}
-
-function servingPid(fd: unknown): number | null {
+function servingPid(fd: unknown): number | "gone" | null {
   try {
     return typeof fd === "number" ? peerPid(fd) : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return hungUp(error) ? "gone" : null;
   }
 }
 
@@ -573,11 +598,15 @@ export async function controlCall(
   timeout: number,
   signal: AbortSignal | null = currentSignal(),
 ): Promise<unknown> {
+  return whenFree(timeout, signal, (left) => controlCallOnce(file, caller, method, params, left, signal));
+}
+
+async function whenFree(timeout: number, signal: AbortSignal | null, attempt: (left: number) => Promise<unknown>, until = performance.now() + FULL_WAIT_MS): Promise<unknown> {
   const deadline = performance.now() + timeout * 1000;
-  const giveUp = Math.min(deadline, performance.now() + FULL_WAIT_MS);
+  const giveUp = Math.min(deadline, until);
   for (;;) {
     try {
-      return await controlCallOnce(file, caller, method, params, (deadline - performance.now()) / 1000, signal);
+      return await attempt((deadline - performance.now()) / 1000);
     } catch (error) {
       if (!(error instanceof SocketFull) || signal?.aborted || performance.now() + FULL_RETRY_MS >= giveUp) throw error;
     }
@@ -854,6 +883,7 @@ function openedAppTab(reply: unknown): string | null {
 }
 
 function profileRefusal(error: ControlRefused): BrowseError {
+  if (error instanceof SocketFull) return new Unreachable(error.message, null, "unreachable");
   if (error.code === "unreachable" || error.code === "not_connected") {
     return new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
   }
@@ -901,6 +931,7 @@ async function profileIdFor(state: AppTabState, typed: string): Promise<string> 
   try {
     listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);
   } catch (error) {
+    if (error instanceof SocketFull) throw profileRefusal(error);
     if (error instanceof ControlRefused) return typed;
     throw error;
   }
