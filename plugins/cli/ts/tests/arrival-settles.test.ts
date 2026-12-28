@@ -6,7 +6,7 @@ import { dispatch } from "../src/browse/commands/all.ts";
 import { borrowedDepth } from "../src/browse/commands/borrowed.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import type { State } from "../src/browse/state/state.ts";
-import { cdpError, FakeBrowser, stateWith } from "./m3/core-helpers.ts";
+import { cdpError, FakeBrowser, stateWith, timeout } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 
@@ -149,6 +149,45 @@ describe("a navigation in a script returns once the page it reached has settled"
     expect(entries).toHaveLength(3);
     expect(borrowedDepth(state, "TARGET")).toBe(1);
     await expect(dispatch(new Ctx(state, {}, "/", {}, null, "back"), "back", [])).rejects.toThrow("so it won't go back in it");
+  });
+
+  test("a history that can't be read after the load leaves the session no step back in a borrowed tab", async () => {
+    const { state, browser } = arrives(lateFetch);
+    const answer = browser.script;
+    let reads = 0;
+    Object.assign(browser, {
+      script: (method: string, params: Record<string, unknown>, at: string | null) => {
+        if (method !== "Page.getNavigationHistory") return answer(method, params, at);
+        reads += 1;
+        if (reads === 2) return cdpError(method, "Internal error");
+        return { currentIndex: reads === 1 ? 0 : 1, entries: [{ id: 1, url: PAGE }, { id: 2, url: NEXT }].slice(0, reads === 1 ? 1 : 2) };
+      },
+    });
+    state.opened.clear();
+    state.attached = "TARGET";
+    await state.page("TARGET");
+    await dispatch(new Ctx(state, {}, "/", {}, null, "open"), "open", ["--here", NEXT]);
+    expect(reads).toBe(2);
+    expect(borrowedDepth(state, "TARGET")).toBe(0);
+  });
+
+  test("a page too busy to be watched is left within a second, and isn't marked as unanswered", async () => {
+    const { state, browser, notes } = arrives(lateFetch);
+    const page = await state.page("TARGET");
+    const send = browser.send.bind(browser);
+    const waits: unknown[] = [];
+    browser.send = async (method, params, options = {}) => {
+      if (method !== "Network.enable") return send(method, params, options);
+      waits.push(options.timeout);
+      throw timeout(method, options.timeout ?? 30);
+    };
+    await run(state, "open");
+    expect(waits.length).toBeGreaterThan(0);
+    for (const wait of waits) expect(wait).toBeLessThanOrEqual(1);
+    expect(page.unansweredAt).toBe(0);
+    expect(browser.methods()).toContain("Page.navigate");
+    expect(browser.methods()).not.toContain("Network.disable");
+    expect(notes).toEqual([]);
   });
 
   test("back checks the history entry after the watch is set up, right before it moves", async () => {
