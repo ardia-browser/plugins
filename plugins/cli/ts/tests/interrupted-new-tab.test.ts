@@ -3,12 +3,17 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import "./libc-loaded.ts";
+import { Browser } from "../src/browse/cdp/browser.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
+import { MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
+import { newTab } from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
+import { BrowseError } from "../src/browse/daemon-errors.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
+import { RawPeer } from "./m3/rawpeer.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 
 setDefaultTimeout(60_000);
@@ -51,6 +56,49 @@ describe("a tab whose page doesn't load is closed again", () => {
     });
   }
 
+  test("a clean-up that can't take the registry lock keeps the page's error and queues the tab", async () => {
+    const { state } = session((method) => {
+      if (method === "Target.createTarget") return { targetId: "MADE" };
+      return method === "Page.navigate" ? { errorText: "net::ERR_CONNECTION_REFUSED" } : undefined;
+    });
+    state.registry.reserveClose = () => {
+      throw new BrowseError("The tab registry stayed locked by another process for 5 s; try again", null, "lock_busy");
+    };
+    await expect(dispatch(ctxOf(state, "window"), "window", ["new", NEXT])).rejects.toThrow("ERR_CONNECTION_REFUSED");
+    expect([state.current, state.pinnedTarget]).toEqual(["TARGET", "TARGET"]);
+    expect(state.mustClose.has("MADE")).toBe(true);
+    state.mustCloseTask?.stop.abort();
+  });
+
+  for (const when of ["while the tab is created", "before the new tab is the session's"] as const) {
+    test(`the session still follows its tab when Ardia replaced it ${when}`, async () => {
+      let state: State;
+      const replaced = () => {
+        state.appTabs.set("TARGET", "tab-old");
+        state.forgetTarget("TARGET");
+      };
+      const made = session((method) => {
+        if (method === "Target.createTarget") {
+          if (when === "while the tab is created") replaced();
+          return { targetId: "MADE" };
+        }
+        return method === "Page.navigate" ? { errorText: "net::ERR_CONNECTION_REFUSED" } : undefined;
+      });
+      state = made.state;
+      state.pinTab = false;
+      state.pinnedTarget = null;
+      if (when !== "while the tab is created") {
+        state.extensionPageBeside = () => true;
+        state.noteTabWindow = async () => {
+          replaced();
+          throw new BrowseError("the window is gone");
+        };
+      }
+      await expect(dispatch(ctxOf(state, "window"), "window", ["new", NEXT])).rejects.toThrow();
+      expect([state.current, state.lostTab?.target, state.lostTab?.app]).toEqual([null, "TARGET", "tab-old"]);
+    });
+  }
+
   for (const [command, argv] of [["window", ["new"]], ["a11y", [NEXT]], ["diff", ["url", NEXT, NEXT]]] as const) {
     test(`${command} queues a tab the browser makes after an interruption`, async () => {
       let answer: ((value: Record<string, unknown>) => void) | null = null;
@@ -68,6 +116,35 @@ describe("a tab whose page doesn't load is closed again", () => {
       expect(state.mustClose.has("LATE")).toBe(true);
       state.mustCloseTask?.stop.abort();
     });
+  }
+});
+
+test("a tab the browser was never asked for isn't created after an interruption", async () => {
+  const peer = await new RawPeer((message, conn) => {
+    if (message["method"] === "Target.createTarget") conn.send({ id: message["id"], result: { targetId: "LATE" } });
+  }).start();
+  const browser = new Browser({ ws: peer.url }, () => {});
+  try {
+    await browser.open();
+    const busy = Array.from({ length: MAX_IN_FLIGHT }, () => browser.send("Test.never", {}, { signal: null }).catch(() => undefined));
+    const state = stateWith(new FakeBrowser());
+    state.browser = browser;
+    const stop = new AbortController();
+    const running = withSignal(stop.signal, () => newTab(ctxOf(state, "a11y"), null));
+    await Bun.sleep(20);
+    stop.abort();
+    await expect(running).rejects.toBeInstanceOf(Cancelled);
+    const blocked = peer.messages.filter((message) => message["method"] === "Test.never");
+    expect(blocked.length).toBe(MAX_IN_FLIGHT);
+    for (const message of blocked) peer.conns[0]?.send({ id: message["id"], result: {} });
+    await Promise.all(busy);
+    await browser.send("Test.after", {}, { timeout: 0.2 }).catch(() => undefined);
+    expect(peer.methods("Test.after").length).toBe(1);
+    expect(peer.methods("Target.createTarget")).toEqual([]);
+    expect(state.mustClose.size).toBe(0);
+  } finally {
+    await browser.close();
+    await peer.stop();
   }
 });
 

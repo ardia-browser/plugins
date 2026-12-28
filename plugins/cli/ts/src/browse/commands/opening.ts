@@ -6,11 +6,13 @@ export type Opening = { activate: boolean; created?: (targetId: string) => void;
 
 export async function openingTab<T>(state: State, opening: Opening, open: (created: (targetId: string) => void) => Promise<T>): Promise<T> {
   await state.connect();
-  const { current, pinnedTarget, lostTab } = state;
+  const now = () => ({ current: state.current, pinnedTarget: state.pinnedTarget, lostTab: state.lostTab });
+  let before = now();
   let made: string | null = null;
   try {
     const value = await open((targetId) => {
       made = targetId;
+      before = now();
       opening.created?.(targetId);
       state.tabOpening(targetId);
     });
@@ -21,8 +23,8 @@ export async function openingTab<T>(state: State, opening: Opening, open: (creat
     if (targetId === null) throw error;
     await shield(async () => {
       const app = state.appTabs.get(targetId);
-      const outcome = await temptabs.closeReserved(state, targetId);
-      if (outcome.closed) {
+      const closed = await temptabs.closeReserved(state, targetId).then((outcome) => outcome.closed, () => false);
+      if (closed) {
         state.dropRecorded(app);
         state.forgetTarget(targetId);
         opening.closed?.(targetId);
@@ -30,10 +32,11 @@ export async function openingTab<T>(state: State, opening: Opening, open: (creat
         temptabs.mustClose(state, targetId, true);
       }
       if (opening.activate) {
-        if (state.current === targetId || state.current === null) state.current = current;
-        if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = pinnedTarget;
+        const lostBefore = state.lostTab !== null && state.lostTab.target === before.current;
+        if (state.current === targetId || (state.current === null && !lostBefore)) state.current = before.current;
+        if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = before.pinnedTarget;
       }
-      if (state.lostTab?.target === targetId) state.lostTab = lostTab;
+      if (state.lostTab?.target === targetId) state.lostTab = before.lostTab;
       state.tabOpenFailed(targetId);
     });
     throw error;

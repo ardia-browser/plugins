@@ -1,6 +1,6 @@
 import { redact } from "../../redact.ts";
 import { type Browser } from "../cdp/browser.ts";
-import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
+import { Cancelled, currentSignal, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { envelopeGone } from "../cdp/raw.ts";
@@ -377,7 +377,7 @@ export async function newTab(
     if (window) params["newWindow"] = true;
     let result: Record<string, unknown>;
     try {
-      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null });
+      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal() });
       try {
         result = await untilCancelled(creating);
       } catch (error) {
