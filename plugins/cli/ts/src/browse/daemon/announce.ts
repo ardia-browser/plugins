@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { peerUid } from "../../libc.ts";
+import { hungUp } from "../../full-socket.ts";
+import { peerPid, peerUid } from "../../libc.ts";
 import { LINUX, uid } from "../../paths.ts";
 import { appSocket, socketOrder } from "../../socket-folder.ts";
 
@@ -116,7 +117,25 @@ function usableSocket(file: string): boolean {
   }
 }
 
-export function announce(file: string, caller: Caller, timeout = ANNOUNCE_TIMEOUT, signal: AbortSignal | null = null): Promise<boolean> {
+export type Server = "expected" | "gone" | "another user" | "another process";
+
+export function servedBy(socket: net.Socket, pid: number | null): Server {
+  const fd = (socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
+  if (typeof fd !== "number") return "another user";
+  try {
+    if (peerUid(fd) !== uid()) return "another user";
+  } catch (error) {
+    return hungUp(error) ? "gone" : "another user";
+  }
+  if (pid === null) return "expected";
+  try {
+    return peerPid(fd) === pid ? "expected" : "another process";
+  } catch (error) {
+    return hungUp(error) ? "gone" : "another process";
+  }
+}
+
+export function announce(file: string, caller: Caller, timeout = ANNOUNCE_TIMEOUT, signal: AbortSignal | null = null, pid: number | null = null): Promise<boolean> {
   if (signal?.aborted || !usableSocket(file)) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     const socket = net.connect(file);
@@ -134,12 +153,7 @@ export function announce(file: string, caller: Caller, timeout = ANNOUNCE_TIMEOU
     socket.on("error", done);
     socket.on("close", done);
     socket.once("connect", () => {
-      const fd = (socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
-      let peer: number | null = null;
-      try {
-        peer = typeof fd === "number" ? peerUid(fd) : null;
-      } catch {}
-      if (peer !== uid()) {
+      if (servedBy(socket, pid) !== "expected") {
         done();
         return;
       }

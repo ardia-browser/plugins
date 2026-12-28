@@ -1,11 +1,11 @@
 import { quote } from "../../json.ts";
 import { type Browser } from "../cdp/browser.ts";
 import { Cancelled, currentSignal, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
-import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Unreachable, Usage } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { formatG } from "../../util/numbers.ts";
-import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, SocketFull, tabsInProfile, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
+import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, notReached, tabsInProfile, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -97,7 +97,8 @@ const UNKNOWN_AFTER_SENDING = ["timeout", "too_long", "bad_reply", "unreachable"
 
 export function cloneRefusal(error: unknown): BrowseError | null {
   if (!(error instanceof ControlRefused)) return null;
-  if (error instanceof SocketFull) return new Unreachable(error.message, null, "unreachable");
+  const unreached = notReached(error);
+  if (unreached !== null) return unreached;
   if (error.code === "unknown_method") return new BrowseError("This Ardia can't clone a tab yet; update Ardia", null, "tab_clone_unsupported");
   if (error.code === "no_window") return new BrowseError(`${error.message} Private tabs are never cloned.`, null, "tab_gone");
   if (UNKNOWN_AFTER_SENDING.includes(error.code)) return new OutcomeUnknown("`tab clone`", error.message);
