@@ -108,7 +108,13 @@ function stillLoadingNote(timeout: number): string {
 export async function firstPageOf(page: Page, left: number, timeout: number): Promise<string | null> {
   const blank = () => page.url === "" || page.url === "about:blank";
   const loaded = async (): Promise<boolean> => {
-    await page.refreshFrames(true);
+    try {
+      await page.refreshFrames(true);
+    } catch (error) {
+      if (!quiet(error) || (error as BrowseError).code !== "tab_detached") throw error;
+      await page.state.reattach(page);
+      return false;
+    }
     if (blank()) return false;
     if (isErrorPageUrl(page.url)) throw new BrowseError("The page failed to load", null, "navigation_failed");
     const loader = page.loader(page.mainFrame);

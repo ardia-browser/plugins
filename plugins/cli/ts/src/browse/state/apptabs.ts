@@ -782,6 +782,7 @@ export async function appActiveTarget(state: AppTabState, timeout = WINDOWS_TIME
 }
 
 export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2, listed?: (rows: readonly AppRow[]) => void): Promise<Map<string, string>> {
+  const deadline = monotonic() + timeout;
   const windows = await appWindows(state, timeout);
   if (windows === null) return new Map();
   const rows = appTabRows(windows);
@@ -790,7 +791,7 @@ export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 
   const metaByApp = new Map<string, AppTabMeta>();
   if (state.appTabMeta && paired.size > 0 && [...paired.values()].some((entry) => entry.container === null)) {
     try {
-      const listed = await appCall(state, "tabs.list", null, Math.min(timeout, WINDOWS_TIMEOUT));
+      const listed = await appCall(state, "tabs.list", null, Math.min(deadline - monotonic(), WINDOWS_TIMEOUT));
       if (Array.isArray(listed)) {
         for (const item of listed) {
           const row = record(item);
