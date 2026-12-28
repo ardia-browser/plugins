@@ -142,8 +142,8 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     expect(first.argv).not.toContain("--reset");
     expect(first.stdin).toContain('__ardiaTabDefaults__?.("p-default", "c-bank");');
     expect(first.stdin).not.toMatch(/\bstate\./u);
-    expect(first.stdin).toContain("await listTabs()");
-    expect(first.stdin).toContain("await openTab(null,");
+    expect(first.stdin).toContain('await listTabs({"profile":"p-default"})');
+    expect(first.stdin).toContain('await openTab(null, {"profile":"p-default"})');
 
     clock += 1000;
     await rpc(server, "tools/call", {
@@ -170,6 +170,37 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     const freshScripts = freshDaemon.requests.filter((r) => r.argv[0] === "script");
     expect(freshScripts[0]!.argv).not.toContain("--reset");
     expect(freshScripts[1]!.argv).toContain("--reset");
+  });
+
+  test("browser_repl switches to the tab it found by its target, which no label can stand in for", async () => {
+    const daemon = new StubDaemon();
+    const server = new McpServer({ daemon, version: "0.12.2", now: () => 1 });
+    await rpc(server, "tools/call", { name: "browser_repl", arguments: { code: "return 1;", profile: "Work" } });
+    const source = daemon.requests.find((request) => request.argv[0] === "script")?.stdin as string;
+    const picked: string[][] = [];
+    const listed: unknown[] = [];
+    const run = new Function("listTabs", "openTab", "browse", `return (async () => {${source}\n})()`) as (...given: unknown[]) => Promise<void>;
+    await run(
+      async (options: unknown) => {
+        listed.push(options);
+        return [{ tabId: "t2", targetId: "WORK", profile: "p-work" }];
+      },
+      () => {
+        throw new Error("opened a tab");
+      },
+      async (...argv: string[]) => void picked.push(argv),
+    );
+    expect(listed).toEqual([{ profile: "Work" }]);
+    expect(picked).toEqual([["tab", "WORK"]]);
+    const older = run(
+      async () => [{ tabId: "t1", targetId: "PERSONAL", profile: "p-personal" }],
+      () => {
+        throw new Error("opened a tab");
+      },
+      async (...argv: string[]) => void picked.push(argv),
+    );
+    await expect(older).rejects.toThrow("from an older ardia");
+    expect(picked.length).toBe(1);
   });
 
   test("without --idle-timeout the REPL keeps its variables however long it waits, and plain code is sent as written", async () => {

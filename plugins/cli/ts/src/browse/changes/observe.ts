@@ -17,6 +17,7 @@ import { controlSocket, socketProblem } from "../state/apptabs.ts";
 import { Element, type Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
 import { Refs } from "../state/refs.ts";
+import { passFront } from "../state/front.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
@@ -947,6 +948,8 @@ export async function guarded<T>(ctx: Ctx, page: Page, run: () => Promise<T>): P
   } catch (error) {
     if (error instanceof BrowseError) throw refusedRetry(ctx.command, error);
     throw error;
+  } finally {
+    passFront();
   }
 }
 

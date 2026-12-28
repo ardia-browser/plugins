@@ -158,6 +158,8 @@ function retargeted(request: DaemonRequest, command: string, tabId: string | nul
   return { ...request, argv: [...request.argv, "--target", tabId] };
 }
 
+const OLDER_DAEMON = "This browse daemon is from an older ardia, which can't choose a tab by profile. Start it again with this version, or leave out profile";
+
 export class McpServer {
   readonly daemon: Daemon;
   readonly version: string;
@@ -380,10 +382,10 @@ export class McpServer {
       preambleLines.push(`globalThis.__ardiaTabDefaults__?.(${JSON.stringify(tabProfile ?? null)}, ${JSON.stringify(tabContainer ?? null)});`);
     }
     if (effective.profile !== undefined || effective.container !== undefined) {
-      const wantP = effective.profile !== undefined ? JSON.stringify(effective.profile.toLowerCase()) : "null";
+      const named = effective.profile !== undefined ? JSON.stringify({ profile: effective.profile }) : "";
       const wantC = effective.container !== undefined ? JSON.stringify(effective.container.toLowerCase()) : "null";
       preambleLines.push(
-        `{ const _tabs = await listTabs(); const _match = _tabs.find((t) => (${wantP} === null || String(t.profile ?? "").toLowerCase() === ${wantP}) && (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } else if (${wantP} !== null) { await openTab(null, { profile: ${JSON.stringify(effective.profile ?? "")} }); } }`,
+        `{ ${named === "" ? "" : `if (listTabs.length === 0) throw new Error(${JSON.stringify(OLDER_DAEMON)}); `}const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.targetId ?? _match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } ${named === "" ? "" : `else { await openTab(null, ${named}); } `}}`,
       );
     }
     const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;

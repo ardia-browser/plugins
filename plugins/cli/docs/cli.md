@@ -663,7 +663,16 @@ without waiting). A hidden tab fails with `code: "tab_hidden"` and the exact
 fix, `[t2] is a background tab, … use: ardia browse tab t2 --show (or open <url> --show)` (`data.use` carries the
 command). `open --show`, `tab new --show`, `tab <id> --show` or `AGENT_BROWSER_SHOW_TAB=1` show the tab
 (`Target.activateTarget`, retried until the page reports visible and the tab target's `embedderData.tabActive` has
-held for 0.3 s, since the app could switch back right after). `scroll` on a hidden tab keeps the
+held for 0.3 s, since the app could switch back right after). A window shows one tab at a time, so with `--show`
+`script`, `repl`, `batch` and single commands also bring their tab to the front right before each input
+(`state/front.ts`). Ardia's own word counts there (`embedderData.tabActive`): a tab it keeps live calls itself
+visible while another one is in front. `tab focus` and `tab clone --foreground` wait for their turn too. Sessions
+take turns through `.front.lock` in the browse folder: a command holds the front until its input is delivered, a held
+key or button keeps it until it is let go, its tab closes or the run ends, and one that waited 15 s goes ahead without
+its turn. A script's `openTab`, `openTabs`, `withTab`, `withTabs` and `attachTab` show each tab too, and
+`{ show: true }` does it for one tab without `--show`. A tab with an emulated viewport is the exception: attached, or
+about to get input, it stays off-screen, because showing it would reload the page. Between inputs another session's
+tab can be in front, so a script that reads `document.visibilityState` may see `hidden`. `scroll` on a hidden tab keeps the
 humanized timing but applies each step with `scrollBy` in the isolated world; `record` and `stream` refuse a hidden
 tab (it paints no frames). The tab probe that picks the active tab on `--port`/`--ws` reads visibility straight after
 attaching, before an engine that keeps attached tabs live has made them visible.
@@ -744,7 +753,9 @@ deliver input there…`. Telemetry: `error_code` `no_session_tab` counts agents 
 picking a tab (it should fall as the skill's `batch "tab active" "snapshot -i"` start spreads), and `tab` commands with
 no error count the picks. `close` and `tab close` close only tabs this session opened, and not one another live session
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
-socket. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+socket. `tab list --profile <name or id>` keeps one profile's tabs; the name is looked up
+as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and MCP's `browser_repl` use it, because a row's
+`profile` is an id. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
@@ -4066,10 +4077,9 @@ The same CLI, with these differences:
   Linux (the Mac's `Chromium/..` parent would be `~/.config` here). The Linux host reads, watches and reports the
   folder with the same contract as the Mac (`ac_linux_user_scripts*.cc`, see [linux-port.md](linux-port.md) › "The
   `ardia` command"); one regular window applies the scripts, and another takes over when it closes.
-- `ardia browse` runs on Linux for opening, reading, snapshots and screenshots, with two gaps. `open --show` and
-  `tab <id> --show` switch Ardia to the tab, but a tab it opened in the background stays hidden to the page, so `click`
-  and typing refuse it with the hidden-tab error. `auth` stores passwords through `/usr/bin/security`, the macOS
-  Keychain tool, which Linux doesn't have.
+- `ardia browse` runs on Linux with one gap: `auth` stores passwords through `/usr/bin/security`, the macOS Keychain
+  tool, which Linux doesn't have. A background tab stays hidden to the page there, so `click` and typing need
+  `--show`, which brings the tab to the front.
 - `ardia computer` runs on x86_64 (Computer use › [On Linux](#on-linux)): no TCC step, a pinned Linux driver, and a
   route to the desktop or to a headless sway agent display (`ardia computer display`). Linux arm64 isn't supported:
   `setup` and every passthrough print `ardia computer: computer use through cua-driver needs macOS or Linux on x86_64

@@ -928,8 +928,28 @@ function pickProfile(rows: ProfileRow[], typed: string): string {
       "ambiguous",
     );
   }
+  const byId = rows.filter((row) => row.id.toLowerCase() === lower);
+  if (byId.length === 1) return (byId[0] as ProfileRow).id;
   const known = rows.length > 0 ? rows.map(profileLabel).join(", ") : "none";
   throw new BrowseError(`No Ardia profile named "${typed}" (profiles: ${known})`, { profiles: rows }, "not_found");
+}
+
+export async function tabsInProfile<T extends Record<string, unknown>>(state: AppTabState, tabs: readonly T[], typed: string): Promise<T[]> {
+  const inside = (id: string) => tabs.filter((tab) => tab["profile"] === id);
+  const exact = inside(typed);
+  if (exact.length > 0) return exact;
+  const inAnyCase = () => tabs.filter((tab) => String(tab["profile"] ?? "").toLowerCase() === typed.toLowerCase());
+  let listed: unknown;
+  try {
+    listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);
+  } catch (error) {
+    if (!(error instanceof ControlRefused)) throw error;
+    const byId = inAnyCase();
+    if (byId.length === 0 && !(error instanceof MethodUnknown)) throw profileRefusal(error);
+    return byId;
+  }
+  const rows = profileRows(listed);
+  return rows === null ? inAnyCase() : inside(pickProfile(rows, typed));
 }
 
 async function profileIdFor(state: AppTabState, typed: string): Promise<string> {
