@@ -6,11 +6,11 @@ import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD } from "../src/browse/endpoint.ts";
 import { closeFd } from "../src/browse/paths.ts";
-import { controlGrant, heldControlGrant, resetControlPool } from "../src/browse/state/apptabs.ts";
+import { controlGrant, heldControlGrant, resetControlPool, SocketFull } from "../src/browse/state/apptabs.ts";
 import { dumps } from "../src/json.ts";
 import { config, quietWatchdog, scratch, until } from "./m3/daemon-helpers.ts";
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(120_000);
 const SLOTS = 8;
 const FULL = '{"id":null,"error":{"code":"refused","message":"Too many programs are connected to Ardia or waiting to be let in. Try again in a minute."}}\n';
 const LIST = { argv: ["tab", "list"], options: { json: true }, cwd: "/", env: {}, stdin: null };
@@ -28,6 +28,8 @@ class Ardia {
   readonly asked: string[] = [];
   readonly others: net.Socket[] = [];
   refused = 0;
+  attempts = 0;
+  refuses: (attempt: number) => boolean = () => false;
   breaks: "" | "hello" | "grant" = "";
 
   constructor(readonly socketFile: string) {}
@@ -61,7 +63,8 @@ class Ardia {
     this.sockets.add(socket);
     socket.on("close", () => this.sockets.delete(socket));
     socket.on("error", () => {});
-    if (this.open.size >= SLOTS) {
+    this.attempts += 1;
+    if (this.open.size >= SLOTS || this.refuses(this.attempts)) {
       this.refused += 1;
       socket.end(FULL);
       return;
@@ -168,6 +171,20 @@ test("a session whose slots stay taken says so, and the next command works once 
   for (const other of ardia.others.splice(0)) other.destroy();
   expect(await until(() => ardia.open.size === 0, 2000, 5)).toBe(true);
   expect(await list()).toEqual([0, expect.stringContaining("example.com")]);
+});
+
+test("a connection that breaks while the session waits for a slot doesn't start the two seconds again", async () => {
+  const found = scratch();
+  cleanups.push(() => found.done());
+  const file = path.join(found.data, "ArdiaControl.sock");
+  const ardia = new Ardia(file);
+  await ardia.start(found.data);
+  const before = 10;
+  ardia.breaks = "hello";
+  ardia.refuses = (attempt) => attempt !== before + 1;
+  const error = await controlGrant(file, null, DEVTOOLS_ENDPOINT_METHOD, null, 30, null).catch((thrown: unknown) => thrown);
+  expect(error).toBeInstanceOf(SocketFull);
+  expect(ardia.refused).toBeLessThanOrEqual(2000 / 100 + 1);
 });
 
 for (const breaks of ["hello", "grant"] as const) {

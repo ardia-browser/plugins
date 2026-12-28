@@ -430,11 +430,12 @@ export async function controlGrant(
   releaseControlGrant(file, caller, method);
   const ask = (left: number) => controlGrantOnce(file, caller, method, params, left, signal, servedBy);
   const deadline = performance.now() + timeout * 1000;
+  const giveUp = performance.now() + FULL_WAIT_MS;
   try {
-    return await whenFree(timeout, signal, ask);
+    return await whenFree(timeout, signal, ask, giveUp);
   } catch (error) {
     if (!(error instanceof ControlRefused) || error.code !== "unreachable" || signal?.aborted) throw error;
-    return whenFree((deadline - performance.now()) / 1000, signal, ask);
+    return whenFree((deadline - performance.now()) / 1000, signal, ask, giveUp);
   }
 }
 
@@ -597,9 +598,9 @@ export async function controlCall(
   return whenFree(timeout, signal, (left) => controlCallOnce(file, caller, method, params, left, signal));
 }
 
-async function whenFree(timeout: number, signal: AbortSignal | null, attempt: (left: number) => Promise<unknown>): Promise<unknown> {
+async function whenFree(timeout: number, signal: AbortSignal | null, attempt: (left: number) => Promise<unknown>, until = performance.now() + FULL_WAIT_MS): Promise<unknown> {
   const deadline = performance.now() + timeout * 1000;
-  const giveUp = Math.min(deadline, performance.now() + FULL_WAIT_MS);
+  const giveUp = Math.min(deadline, until);
   for (;;) {
     try {
       return await attempt((deadline - performance.now()) / 1000);
