@@ -1,14 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { existsSync, constants as fsConstants, fstatSync, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { readPrivateJson, writePrivateJson } from "./paths.ts";
 import { constants } from "node:os";
 import { codeOf, errnoOf, join, uid } from "../paths.ts";
-import { close, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
+import { close, closeDir, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
 import { osCrash } from "../crash.ts";
 import { pythonOsError } from "../printable.ts";
-import { flock, libcLoaded, processBasicInfo, socketInfoAt, strerror } from "../libc.ts";
+import { flock, libcLoaded, openFileAt, processBasicInfo, socketInfoAt, strerror } from "../libc.ts";
 
 export const DIR_NAME = "Browse";
 const { ELOOP, ENOTDIR, ENOENT } = constants.errno;
@@ -89,6 +89,62 @@ export function lockHeld(dir: Dir, key: string): boolean {
   } finally {
     close(fd);
   }
+}
+
+function openLockFile(dir: number, name: string, flags = O_RDWR): number | undefined {
+  // NFS requires a writable descriptor for an exclusive flock.
+  const fd = openFileAt(dir, name, flags) ?? undefined;
+  if (fd === undefined) return undefined;
+  try {
+    const info = fstatSync(fd);
+    if (info.uid === uid() && info.nlink === 1 && (info.mode & 0o077) === 0) return fd;
+  } catch (error) {
+    close(fd);
+    throw error;
+  }
+  close(fd);
+  return undefined;
+}
+
+export function lockAutoRead(dir: number, key: string, exclusive: boolean, create = false): number | null | undefined {
+  // Keep this lock on a separate file that log cleanup cannot replace.
+  let fd: number | undefined;
+  try {
+    fd = openLockFile(dir, `${key}.read.lock`, create ? O_RDWR | O_CREAT : O_RDWR);
+    if (fd !== undefined && flock(fd, exclusive, false)) return fd;
+  } catch (error) {
+    close(fd);
+    return errnoOf(error) === ENOENT ? undefined : null;
+  }
+  close(fd);
+  return null;
+}
+
+export function holdAutoRead(root: string, key: string): number | undefined {
+  let dir: Dir | undefined;
+  let registryLock: number | undefined;
+  try {
+    dir = openPrivate(root, [DIR_NAME], false);
+    try {
+      registryLock = openLockFile(dir.fd, AUTO_LOCK);
+    } catch (error) {
+      if (errnoOf(error) !== ENOENT) throw error;
+    }
+    // Take the shared hold between registry operations, so a candidate probe can't briefly bar it.
+    if (registryLock !== undefined) flock(registryLock, false, true);
+    return lockAutoRead(dir.fd, key, false) ?? undefined;
+  } catch {
+    return undefined;
+  } finally {
+    close(registryLock);
+    closeDir(dir);
+  }
+}
+
+export function autoReadHeld(dir: number, key: string): boolean {
+  const fd = lockAutoRead(dir, key, true);
+  close(fd ?? undefined);
+  return fd === null;
 }
 
 export const AUTO_SESSION_CAP = 8;
@@ -279,10 +335,10 @@ export function writeRegistry(dir: number, registry: AutoRegistry): void {
 export const AUTO_LOCK = ".auto-sessions.lock";
 export const STARTING_GRACE = 120;
 
-export function withRegistry<T>(dir: Dir, change: (registry: AutoRegistry) => { registry: AutoRegistry | null; value: T }): T {
+export function withRegistry<T>(dir: Dir, change: (registry: AutoRegistry) => { registry: AutoRegistry | null; value: T }, wait = true): T {
   const fd = openPrivateFile(AUTO_LOCK, dir, O_RDWR | O_CREAT);
   try {
-    flock(fd, true, true);
+    if (!flock(fd, true, wait)) throw new BrowseError("The automatic session registry is busy", 1, "session_busy");
     const { registry, value } = change(readRegistry(dir.fd));
     if (registry !== null) writeRegistry(dir.fd, registry);
     return value;
@@ -351,6 +407,7 @@ export function useAutoSession(
   live: (id: string) => boolean,
   cap = AUTO_SESSION_CAP,
   token: (() => Token) | null = null,
+  readHeld?: (id: string) => boolean,
 ): AutoUse {
   const freshClaims: Record<string, Token> = {};
   for (const [key, held] of Object.entries(registry.claims ?? {})) if (now - reservedAt(held) < RESERVATION_TTL) freshClaims[key] = held;
@@ -386,6 +443,7 @@ export function useAutoSession(
   const claimed: Record<string, Token> = { ...reserved };
   for (const [key] of candidates) {
     if (open <= cap) break;
+    if (readHeld?.(key)) continue;
     const held = next();
     claimed[key] = held;
     evict.push({ id: key, token: held });

@@ -1,13 +1,12 @@
 import { existsSync, fstatSync, read } from "node:fs";
 import { isatty } from "node:tty";
-import { interrupted, wakeOnInterrupt } from "../control.ts";
+import { interrupted, interruptSubscription } from "../control.ts";
 import { LINUX } from "../paths.ts";
 import { builtinCrash, type PythonCrash } from "./errors.ts";
 import { Interrupted } from "./exchange.ts";
 import { pluginMode } from "./route.ts";
 
 const CHUNK = 64 * 1024;
-const POLL_MS = 100;
 
 export type Errors = "strict" | "surrogateescape";
 
@@ -50,26 +49,17 @@ function readSome(buffer: Buffer): Promise<number | NodeJS.ErrnoException> {
 }
 
 export async function raceInterrupt<T>(work: Promise<T>): Promise<T> {
-  let settled: { value: T } | undefined;
-  work.then((value) => {
-    settled = { value };
-    wakeOnInterrupt(undefined);
-  });
-  while (settled === undefined) {
-    if (interrupted()) throw new Interrupted();
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, POLL_MS);
-      wakeOnInterrupt(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-      work.then(() => {
-        clearTimeout(timer);
-        resolve();
-      });
+  const subscribe = interruptSubscription();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const stop = () => reject(new Interrupted());
+      work.then(resolve, reject);
+      if (interrupted()) stop();
+      else subscribe(stop);
     });
+  } finally {
+    subscribe(undefined);
   }
-  return settled.value;
 }
 
 export async function readStdin(limit: number): Promise<Buffer | NodeJS.ErrnoException> {

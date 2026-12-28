@@ -11,11 +11,11 @@ import { Absent, CONNECT_WAIT_MS, connect, exchange, Interrupted, type Link, Sta
 import { encodeError } from "./output.ts";
 import type { Secrets } from "../redact.ts";
 import { agentEnv, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, rootOf, sessionKey, sessionName, sessionOwner, splitUrl, urlsWithSecrets } from "./request.ts";
-import { closeDir } from "../privatefs.ts";
-import { AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
+import { close, closeDir } from "../privatefs.ts";
+import { autoReadHeld, AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, holdAutoRead, lockAutoRead, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
 import { lockHeld } from "./paths.ts";
 import { truthy as argTruthy } from "./args.ts";
-import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "./daemon/spawn.ts";
+import { awaitDaemon, DaemonDidNotStart, spawnDaemon, START_TIMEOUT_MS } from "./daemon/spawn.ts";
 import { decodeLocale, decodeStdin, pythonStdioErrors, readStdin, stdinState } from "./stdio.ts";
 import { liveSessions, readStdinNote, readStdinUrls, runLocal, scriptSource, servesHere } from "./local.ts";
 import { answerOf, checkCdpFlags, checkCdpParams, daemonErrors, expandScriptPath, localAnswer, readCdpStdin, readsNamedUrls } from "./local-answer.ts";
@@ -233,7 +233,7 @@ export function autoSessionsOn(found: Found): boolean {
 
 export type Auto = { session: string; notice: string | null };
 
-async function evictSession(root: string, victim: Reservation, timeout: Value, call: Call, signal?: AbortSignal): Promise<boolean> {
+async function evictSession(root: string, victim: Reservation, timeout: Value, call: Call, signal?: AbortSignal): Promise<boolean | "session_busy"> {
   if (signal?.aborted) return false;
   const socket = await openIfLive(root, victim.id).catch(() => null);
   if (socket === null) return false;
@@ -249,7 +249,9 @@ async function evictSession(root: string, victim: Reservation, timeout: Value, c
   try {
     const options = new Map<string, Value>([[EVICT_TOKEN, String(victim.token)]]);
     const answer = await ask(socket, object([["argv", ["close"]], ["options", options], ["cwd", process.cwd()], ["env", new Map()], ["stdin", null]]), ["close"], timeout, call);
-    return !signal?.aborted && answer.get("exit") === 0n;
+    if (signal?.aborted) return false;
+    if (answer.get("exit") === 0n) return true;
+    return answer.get("code") === "session_busy" ? "session_busy" : false;
   } catch (error) {
     if (signal?.aborted) return false;
     if (!(error instanceof BrowseError)) throw error;
@@ -313,7 +315,7 @@ function quietly(step: () => void): void {
   } catch {}
 }
 
-async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal): Promise<Auto | null> {
+async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal, readingStdin = false, busyVictims = new Set<string>()): Promise<Auto | null> {
   if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
   const id = given ?? deriveAutoSession(process.cwd());
   if (id === null) return null;
@@ -325,7 +327,14 @@ async function autoSession(root: string, namespace: string, keySource: string, t
     const live = (key: string) => lockHeld(`${key}.lock`, dir.fd);
     try {
       used = registryIn(root, (registry) => {
-        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()));
+        if (readingStdin) {
+          // The closer takes its exclusive lock under the same registry lock.
+          const read = lockAutoRead(dir.fd, daemonKey, false);
+          if (read === null) throw new BrowseError("This automatic session is being closed to make room; try again", 1, "session_busy");
+          close(read);
+        }
+        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()),
+          (key) => busyVictims.has(key) || autoReadHeld(dir.fd, key));
         return { registry: next.pending ? null : next.registry, value: { reset: next.reset, evict: next.evict, overCap: next.overCap, pending: next.pending, claim: next.claim } };
       });
     } finally {
@@ -348,25 +357,30 @@ async function autoSession(root: string, namespace: string, keySource: string, t
     if (registryIn(root, (registry) => ({ registry: settleEviction(registry, victim, closed, now()), value: true })) === true) unsettled.delete(victim);
   };
   let admitted = false;
+  let retry = false;
   try {
     let refused = false;
     for (const victim of victims) {
       if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
       const stillReserved = registryIn(root, (registry) => ({ registry: null, value: reservationHolds(registry, victim.id, victim.token, now()) }));
-      const closed = stillReserved === true && !signal?.aborted && (await evictSession(root, victim, timeout, call, signal));
-      if (!closed) refused = true;
+      const outcome = stillReserved === true && !signal?.aborted && (await evictSession(root, victim, timeout, call, signal));
+      const closed = outcome === true;
+      if (outcome === "session_busy") {
+        busyVictims.add(victim.id);
+        retry = true;
+      } else if (!closed) refused = true;
       unsettled.set(victim, closed);
       settle(victim, closed);
     }
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
-    if (refused) {
+    if (refused || busyVictims.size >= AUTO_SESSION_CAP) {
       throw new BrowseError(
         `All ${AUTO_SESSION_CAP} automatic sessions are open and the least recently used one is still busy, so no new session was started; try again, or name a session with --session`,
         1,
         "session_busy",
       );
     }
-    if (claim !== null) {
+    if (!retry && claim !== null) {
       const kept = registryIn(root, (registry) => (registry.claims?.[daemonKey] === claim ? { registry: withoutClaim(registry, daemonKey, claim), value: true } : { registry: null, value: false }));
       if (kept !== true) {
         throw new BrowseError(
@@ -376,13 +390,18 @@ async function autoSession(root: string, namespace: string, keySource: string, t
         );
       }
     }
-    admitted = true;
+    admitted = !retry;
   } finally {
     for (const [victim, closed] of [...unsettled]) quietly(() => settle(victim, closed));
     if (!admitted && claim !== null) quietly(() => registryIn(root, (registry) => ({ registry: withoutSession(registry, daemonKey, claim), value: null })));
   }
-  call.metrics.set("session_auto", true);
   const reset = used?.reset ?? false;
+  if (retry) {
+    // Replan after releasing this attempt's reservations and claim.
+    const next = await autoSession(root, namespace, keySource, timeout, call, id, signal, readingStdin, busyVictims);
+    if (!reset) return next;
+  }
+  call.metrics.set("session_auto", true);
   if (reset) call.metrics.set("session_reset", true);
   return { session: id, notice: reset ? resetNotice(id) : null };
 }
@@ -396,18 +415,45 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   for (const secret of urlsWithSecrets(endpoint.ws)) secrets.add(secret);
   const root = rootOf(endpoint);
   const keySource = endpointKey(endpoint, root);
+  let stdin: Value = null;
+  const urlArgs = rest[0] === "read" ? rest.slice(1) : undefined;
+  const daemonRead = urlArgs !== undefined && !servesHere("read", urlArgs);
   const rawCommand = rest[0] as string;
   if (rawCommand === "repl") rest = ["script", "--repl", ...rest.slice(1)];
   const command = rest[0] as string;
   if (command === "script" && rest.slice(1).some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
     options.set("compact_boundaries", true);
   }
-  const auto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1))) ? await autoSession(root, namespace, keySource, timeout, call) : null;
+  const useAuto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1)));
+  let readSession: string | null = null;
+  let readHold: number | undefined;
+  let readTimer: ReturnType<typeof setTimeout> | undefined;
+  const releaseRead = () => {
+    close(readHold);
+    readHold = undefined;
+  };
+  let auto: Auto | null = null;
+  try {
+    if (daemonRead) {
+      checkIdle(found);
+      stdin = await daemonErrors(() => readStdinUrls(urlArgs, () => {
+        if (!useAuto) return;
+        readSession = deriveAutoSession(process.cwd());
+        readHold = holdAutoRead(root, sessionKey(namespace, keySource, readSession));
+        if (readHold !== undefined) readTimer = setTimeout(releaseRead, START_TIMEOUT_MS);
+      }), Object.fromEntries(options));
+      if (stdin instanceof Map) return stdin;
+    }
+    if (useAuto) auto = await autoSession(root, namespace, keySource, timeout, call, readSession, undefined, readSession !== null);
+  } finally {
+    clearTimeout(readTimer);
+    releaseRead();
+  }
   if (auto !== null) session = auto.session;
   options.set("_session", session);
   const stdinWanted = wantsStdin(command, rest.slice(1));
   const errors = stdinWanted ? pythonStdioErrors() : "strict";
-  checkIdle(found);
+  if (!daemonRead) checkIdle(found);
   const key = sessionKey(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1");
   const args = rest.slice(1);
   const withNotice = (answer: JsonObject): JsonObject => {
@@ -419,12 +465,10 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
     const local = await localAnswer(() => runLocal(command, args, root, plainOptions, process.cwd()), plainOptions);
     if (local !== undefined) return local;
   }
-  let stdin: Value = null;
   const cdpFlags = command === "cdp" ? await daemonErrors(() => checkCdpFlags(args), plainOptions) : {};
   if (cdpFlags instanceof Map) return cdpFlags;
   if (command === "notes" && args.includes("-")) stdin = await daemonErrors(() => readStdinNote(), plainOptions);
   else if (command === "cdp" && cdpFlags["params"] === "-") stdin = await daemonErrors(() => readCdpStdin(), plainOptions);
-  else if (command === "read") stdin = await daemonErrors(() => readStdinUrls(args), plainOptions);
   if (stdin instanceof Map) return stdin;
   if (command === "cdp") {
     const refused = await daemonErrors(() => checkCdpParams(cdpFlags, stdin as string | null), plainOptions);

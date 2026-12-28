@@ -7,7 +7,7 @@ import { ancestry, fromChain } from "../../caller.ts";
 import { codeJsonAnswer, decorateFailure } from "../answer-codes.ts";
 import { allowedFlags, commandName } from "../args.ts";
 import { cleanMetrics, outputChars } from "../answer.ts";
-import { AUTO_LOCK, AUTO_REGISTRY, EVICT_TOKEN, readRegistry, reservationHolds, withRegistry, writeRegistry } from "../session.ts";
+import { AUTO_LOCK, AUTO_PREFIX, AUTO_REGISTRY, EVICT_TOKEN, lockAutoRead, readRegistry, reservationHolds, type Token, withRegistry, writeRegistry } from "../session.ts";
 import { codeOf, uid } from "../../paths.ts";
 import { Cancelled, currentSignal, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, Unreachable } from "../daemon-errors.ts";
@@ -127,6 +127,8 @@ export class Daemon {
   readonly sock: string;
   lockFd: number | null;
   private readonly lockFile: { dev: bigint; ino: bigint } | null;
+  private reservationAtPublish: Token | null | undefined;
+  private evictionLock: number | null = null;
   readonly state: State;
   readonly lock = new TabScheduler();
   pending = 0;
@@ -184,6 +186,7 @@ export class Daemon {
     this.key = config.key;
     this.sock = `${this.key}.sock`;
     try {
+      if (config.session.startsWith(`${AUTO_PREFIX}-`)) closeFd(lockAutoRead(this.dirFd, this.key, false, true));
       this.lockFd = takeLock(`${this.key}.lock`, this.dirFd);
     } catch (error) {
       closeFd(this.dirFd);
@@ -254,6 +257,27 @@ export class Daemon {
     return openPrivateDirAt(this.dirFd, name, true);
   }
 
+  private publishSocket(bindFd: number): void {
+    const publish = () => renameExclusiveAt(bindFd, "s", this.dirFd, this.sock);
+    if (!this.config.session.startsWith(`${AUTO_PREFIX}-`)) {
+      publish();
+      return;
+    }
+    try {
+      withRegistry({ fd: this.dirFd }, (registry) => {
+        // A reservation made before this socket was published belongs to the previous listener.
+        this.reservationAtPublish = registry.reserved?.[this.key];
+        publish();
+        return { registry: null, value: undefined };
+      }, false);
+    } catch (error) {
+      if (codeOf(error) === "EEXIST") throw error;
+      // Publish without registry access. The first reservation seen after recovery may predate this listener.
+      this.reservationAtPublish = null;
+      publish();
+    }
+  }
+
   private listen(): Promise<net.Server> {
     const folder = `.${this.key}.bind`;
     const bindFd = this.bindFolder();
@@ -269,7 +293,7 @@ export class Daemon {
           const bound = socketIsOurs("s", bindFd);
           if (bound === null) throw new PathError("the daemon's socket vanished before it was published");
           try {
-            renameExclusiveAt(bindFd, "s", this.dirFd, this.sock);
+            this.publishSocket(bindFd);
           } catch (error) {
             if (codeOf(error) === "EEXIST") throw new PathError(`${this.sock} appeared while the daemon started`);
             throw error;
@@ -405,13 +429,15 @@ export class Daemon {
     const fd = this.lockFd;
     if (fd === null) return;
     this.lockFd = null;
-    let still: fs.BigIntStats;
     try {
-      still = fs.fstatSync(fd, { bigint: true });
+      const still = fs.fstatSync(fd, { bigint: true });
+      if (this.lockFile !== null && still.dev === this.lockFile.dev && still.ino === this.lockFile.ino) closeFd(fd);
     } catch {
-      return;
+      // The original liveness descriptor may already be closed.
+    } finally {
+      closeFd(this.evictionLock);
+      this.evictionLock = null;
     }
-    if (this.lockFile !== null && still.dev === this.lockFile.dev && still.ino === this.lockFile.ino) closeFd(fd);
   }
 
   beginStop(): void {
@@ -1340,11 +1366,19 @@ export class Daemon {
     }
   }
 
-  evictionStillReserved(token: unknown): boolean {
+  private lockForEviction(token: unknown): number | null {
     try {
-      return withRegistry({ fd: this.dirFd }, (registry) => ({ registry: null, value: reservationHolds(registry, this.key, token) }));
+      return withRegistry({ fd: this.dirFd }, (registry) => {
+        const reserved = registry.reserved?.[this.key];
+        if (this.reservationAtPublish === null && reserved !== undefined) this.reservationAtPublish = reserved;
+        return {
+          registry: null,
+          value: reservationHolds(registry, this.key, token) && reserved !== this.reservationAtPublish
+            ? lockAutoRead(this.dirFd, this.key, true, true) ?? null : null,
+        };
+      });
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -1357,7 +1391,8 @@ export class Daemon {
       if (this.stopping) return this.refuseClosing(ctx.options, "close");
       const evicting = Object.hasOwn(ctx.options, EVICT_TOKEN);
       const outer = evicting ? currentSignal() : null;
-      if (evicting && (outer?.aborted || !this.evictionStillReserved(ctx.options[EVICT_TOKEN]))) {
+      if (evicting && !outer?.aborted) this.evictionLock = this.lockForEviction(ctx.options[EVICT_TOKEN]);
+      if (evicting && this.evictionLock === null) {
         return render(
           ctx.options,
           null,

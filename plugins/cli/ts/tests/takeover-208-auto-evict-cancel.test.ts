@@ -6,8 +6,8 @@ import "./libc-loaded.ts";
 import { splitGlobals } from "../src/browse/args.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { closeFd, takeLock } from "../src/browse/paths.ts";
-import { openPersistentSession } from "../src/browse/serve.ts";
-import { AUTO_SESSION_CAP, AUTO_TOKEN, type AutoRegistry, issueToken, openBrowseDir, readRegistry, reservedAt, type Token, useAutoSession, withoutClaim, withoutSession, withRegistry, writeRegistry } from "../src/browse/session.ts";
+import { claimAutoSession, openPersistentSession } from "../src/browse/serve.ts";
+import { AUTO_SESSION_CAP, AUTO_TOKEN, type AutoRegistry, issueToken, lockAutoRead, openBrowseDir, readRegistry, reservedAt, type Token, useAutoSession, withoutClaim, withoutSession, withRegistry, writeRegistry } from "../src/browse/session.ts";
 import { closeDir } from "../src/privatefs.ts";
 import { Secrets } from "../src/redact.ts";
 import { Call } from "../src/telemetry.ts";
@@ -29,7 +29,7 @@ async function until(check: () => boolean, ms: number, what: string): Promise<vo
   }
 }
 
-type Victim = { root: string; victim: string; keys: string[]; asked: () => number; tokens: () => string[]; hangUps: () => number; answerClose: () => void };
+type Victim = { root: string; victim: string; keys: string[]; asked: () => number; tokens: () => string[]; hangUps: () => number; answerClose: (code?: string) => void };
 
 async function fullOfAutomaticSessions(): Promise<Victim> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "ardia-t208-evict-")));
@@ -83,8 +83,8 @@ async function fullOfAutomaticSessions(): Promise<Victim> {
     asked: () => asked.join("").split('"close"').length - 1,
     tokens: () => [...asked.join("").matchAll(/"evict_token":\s*"([0-9a-f.]+)"/g)].map((match) => match[1] as string),
     hangUps: () => closes,
-    answerClose: () => {
-      (latest as net.Socket | null)?.end(`${JSON.stringify({ exit: 0, out: "", err: "" })}\n`);
+    answerClose: (code) => {
+      (latest as net.Socket | null)?.end(`${JSON.stringify({ exit: code ? 1 : 0, out: "", err: "", code })}\n`);
     },
   };
 }
@@ -97,6 +97,43 @@ function registryOf(root: string) {
     closeDir(reading);
   }
 }
+
+test("admission tries the next session when a reader takes a hold after victim selection", async () => {
+  const { root, victim, keys, asked, answerClose } = await fullOfAutomaticSessions();
+  const alternate = keys[1] as string;
+  const alternateSocket = path.join(root, "Browse", `${alternate}.sock`);
+  let alternateRequests = 0;
+  const server = net.createServer((socket) => {
+    socket.once("data", () => {
+      alternateRequests += 1;
+      socket.end('{"exit":0,"out":"","err":""}\n');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(alternateSocket, resolve));
+  fs.chmodSync(alternateSocket, 0o600);
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const stop = new AbortController();
+  cleanups.push(() => stop.abort());
+  const claiming = claimAutoSession(root, "", "port:9", 5_000n, new Call(["browse"]), "a-new", stop.signal).catch((error: unknown) => error);
+  await until(() => asked() === 1, 2_000, "the original victim's eviction request");
+  const dir = openBrowseDir(root);
+  const hold = lockAutoRead(dir.fd, victim, false, true);
+  closeDir(dir);
+  try {
+    expect(typeof hold).toBe("number");
+    answerClose("session_busy");
+    expect(await claiming).toEqual({ session: "a-new", notice: null });
+    expect({ original: asked(), alternate: alternateRequests }).toEqual({ original: 1, alternate: 1 });
+    const registry = registryOf(root);
+    expect(Object.keys(registry.sessions)).toHaveLength(AUTO_SESSION_CAP);
+    expect(Object.hasOwn(registry.sessions, victim)).toBe(true);
+    expect(Object.keys(registry.evicted)).toEqual([alternate]);
+    expect(registry.reserved).toEqual({});
+    expect(registry.claims).toEqual({});
+  } finally {
+    closeFd(hold);
+  }
+});
 
 test("a startup cancelled while it evicts the least recently used automatic session abandons the eviction and leaves that session running", async () => {
   const { root, victim, asked, hangUps } = await fullOfAutomaticSessions();
