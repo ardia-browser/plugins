@@ -324,8 +324,12 @@ function grantedEndpoint(answer: unknown): { port: bigint; token: string; genera
   return { port, token, generation };
 }
 
+function neverConnected(error: unknown): boolean {
+  return error instanceof NotConnected && !(error instanceof SocketFull && error.afterBreak);
+}
+
 function passedOver(error: unknown): boolean {
-  return error instanceof NotConnected || error instanceof UnsafeSocket;
+  return neverConnected(error) || error instanceof UnsafeSocket;
 }
 
 export async function fromControl(
@@ -363,7 +367,7 @@ export async function fromControl(
     const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
-    if (error instanceof MethodUnknown || (error instanceof NotConnected && record.token !== null)) {
+    if (error instanceof MethodUnknown || (neverConnected(error) && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }

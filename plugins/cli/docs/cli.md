@@ -2497,7 +2497,8 @@ CLI read the file again once, then refuse.
   Windows, which don't list the method), or when `connect()` itself fails (no socket, refused, or a sandbox's EACCES or
   EPERM: `not_connected`) and the file still holds a token.
 - **Never once connected:** a stream that ends before the reply (an approval revoked or expired, or control turned off
-  while waiting), a timeout or a bad reply never falls back. The socket has had its say by then.
+  while waiting), a timeout or a bad reply never falls back. The socket has had its say by then. That holds when the
+  second try after a broken connection (`controlGrant`) can't connect or finds every connection taken.
 - **No fallback:** a refusal (`{"id": null, "error": {"code": "refused"}}`, the socket turning the program away) and any
   other error stop there, with the reason.
 - **Timeout:** the call waits up to 70 s, longer than the approval prompt's own 60 s, so a prompt nobody answers

@@ -435,7 +435,12 @@ export async function controlGrant(
     return await whenFree(timeout, signal, ask, giveUp);
   } catch (error) {
     if (!(error instanceof ControlRefused) || error.code !== "unreachable" || signal?.aborted) throw error;
-    return whenFree((deadline - performance.now()) / 1000, signal, ask, giveUp);
+    try {
+      return await whenFree((deadline - performance.now()) / 1000, signal, ask, giveUp);
+    } catch (again) {
+      if (again instanceof SocketFull) throw new SocketFull(true);
+      throw again instanceof NotConnected ? error : again;
+    }
   }
 }
 
@@ -545,7 +550,7 @@ export class UnsafeSocket extends ControlRefused {
 export class OtherInstance extends NotConnected {}
 
 export class SocketFull extends NotConnected {
-  constructor() {
+  constructor(readonly afterBreak = false) {
     super(SOCKET_FULL);
   }
 }

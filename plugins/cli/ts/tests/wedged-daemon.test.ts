@@ -4,7 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
-import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD } from "../src/browse/endpoint.ts";
+import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, EndpointError, fromControl } from "../src/browse/endpoint.ts";
 import { closeFd } from "../src/browse/paths.ts";
 import { controlGrant, heldControlGrant, resetControlPool, SocketFull } from "../src/browse/state/apptabs.ts";
 import { dumps } from "../src/json.ts";
@@ -185,6 +185,26 @@ test("a connection that breaks while the session waits for a slot doesn't start 
   const error = await controlGrant(file, null, DEVTOOLS_ENDPOINT_METHOD, null, 30, null).catch((thrown: unknown) => thrown);
   expect(error).toBeInstanceOf(SocketFull);
   expect(ardia.refused).toBeLessThanOrEqual(2000 / 100 + 1);
+});
+
+test("a full socket leads to the file's token, but not once a connection broke while Ardia handled it", async () => {
+  const found = scratch();
+  cleanups.push(() => found.done());
+  const ardia = new Ardia(path.join(found.data, "ArdiaControl.sock"));
+  await ardia.start(found.data);
+  const file = controlFilePath(found.data);
+  const token = "f".repeat(43);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), token }), { mode: 0o600 });
+  ardia.refuses = () => true;
+  expect((await fromControl(file, null)).ws).toContain(`token=${token}`);
+  for (const breaks of ["hello", "grant"] as const) {
+    ardia.breaks = breaks;
+    const next = ardia.attempts + 1;
+    ardia.refuses = (attempt) => attempt !== next;
+    const error = await fromControl(file, null).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(EndpointError);
+    expect((error as Error).message).toMatch(/^Too many programs are connected to Ardia/u);
+  }
 });
 
 for (const breaks of ["hello", "grant"] as const) {
