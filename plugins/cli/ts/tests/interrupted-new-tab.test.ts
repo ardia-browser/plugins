@@ -11,6 +11,7 @@ import { newTab } from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import type { State } from "../src/browse/state/state.ts";
+import { mustClose } from "../src/browse/state/temptabs.ts";
 import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
 import { RawPeer } from "./m3/rawpeer.ts";
@@ -70,24 +71,50 @@ describe("a tab whose page doesn't load is closed again", () => {
     state.mustCloseTask?.stop.abort();
   });
 
-  for (const when of ["while the tab is created", "before the new tab is the session's"] as const) {
+  test("a selection that can't be written down keeps the page's error and still goes back", async () => {
+    const { state } = session((method) => {
+      if (method === "Target.createTarget") return { targetId: "MADE" };
+      return method === "Page.navigate" ? { errorText: "net::ERR_CONNECTION_REFUSED" } : undefined;
+    });
+    state.registry.noteUsing = (_, target) => {
+      if (target === "TARGET") throw new BrowseError("The tab registry stayed locked by another process for 5 s; try again", null, "lock_busy");
+    };
+    await expect(dispatch(ctxOf(state, "window"), "window", ["new", NEXT])).rejects.toThrow("ERR_CONNECTION_REFUSED");
+    expect([state.current, state.pinnedTarget, state.opened.has("MADE")]).toEqual(["TARGET", "TARGET", false]);
+  });
+
+  test("a queued tab is closed once the registry lock is free again", async () => {
+    const { state, browser } = session(() => undefined);
+    let tries = 0;
+    state.registry.reserveClose = () => {
+      tries += 1;
+      if (tries === 1) throw new BrowseError("The tab registry stayed locked by another process for 5 s; try again", null, "lock_busy");
+      return true;
+    };
+    mustClose(state, "MADE", true);
+    await state.mustCloseTask?.finished;
+    expect([tries, state.mustClose.size]).toEqual([2, 0]);
+    expect(browser.sent.filter((one) => one.method === "Target.closeTarget").map((one) => one.params)).toEqual([{ targetId: "MADE" }]);
+  });
+
+  for (const when of ["while the tab is created", "before the new tab is the session's", "after the new tab is the session's"] as const) {
     test(`the session still follows its tab when Ardia replaced it ${when}`, async () => {
       let state: State;
-      const replaced = () => {
-        state.appTabs.set("TARGET", "tab-old");
-        state.forgetTarget("TARGET");
-      };
+      const replaced = () => state.forgetTarget("TARGET");
       const made = session((method) => {
         if (method === "Target.createTarget") {
           if (when === "while the tab is created") replaced();
           return { targetId: "MADE" };
         }
-        return method === "Page.navigate" ? { errorText: "net::ERR_CONNECTION_REFUSED" } : undefined;
+        if (method !== "Page.navigate") return undefined;
+        if (when === "after the new tab is the session's") replaced();
+        return { errorText: "net::ERR_CONNECTION_REFUSED" };
       });
       state = made.state;
+      state.appTabs.set("TARGET", "tab-old");
       state.pinTab = false;
       state.pinnedTarget = null;
-      if (when !== "while the tab is created") {
+      if (when === "before the new tab is the session's") {
         state.extensionPageBeside = () => true;
         state.noteTabWindow = async () => {
           replaced();
