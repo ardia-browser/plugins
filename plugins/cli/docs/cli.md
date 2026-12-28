@@ -856,10 +856,9 @@ tree as is, without compaction, so the report and the refs it gives come from th
   can't read as the page saying something. Controls inside stay (an `opacity: 0` checkbox over its label is real);
   `visibility: hidden` and `display: none` are already out of the accessibility tree. Screen-reader-only text
   (1px, clipped) stays, since it is what the page means to say. Closed shadow roots are probed too: when the page
-  has a custom element without an open root, or an element that can hold a shadow root (`div`, `section`,
-  `span`, `article`, `p`, a heading, …) with no children of its own but a box, `DOM.describeNode` on each such element
-  finds the closed ones (past 1,000 of them one `DOM.getDocument` (`pierce`) of the page is cheaper, and is read
-  instead; a built-in element with children of its own isn't described, so a closed root on one is probed only then) and the probe
+  has an upgraded custom element without an open root, or an element that can hold a shadow root (`div`, `section`,
+  `span`, `article`, `p`, a heading, …) with no children of its own but a box, `DOM.getDocument` (`pierce`) finds the
+  closed ones and the probe
   and the clickable scan run inside them through `DOM.resolveNode` and `Runtime.callFunctionOn`, so their hidden
   text is dropped and their `cursor: pointer` elements get refs. When `DOM.getDocument` overflows on a deep tree it
   retries at depth 64, 24 and 8 and fills the cut branches with `DOM.describeNode` (24 levels each, 400 at most).
@@ -963,10 +962,11 @@ POST http://127.0.0.1:8792/api/events → 200
 - **The view before.** An action reads the page before and after it. It skips the first read when the page is as
   the last action on the tab left it: a `MutationObserver` in the isolated world
   (`browse/js/changes.view-watch.js.txt`) saw no DOM change and no input, focus, scroll, toggle, load or media event,
-  and the address, title, viewport, form values and style sheets are the same. The page is read again when in doubt:
-  after an `eval`, a `set` or a dialog, with a frame, with an animation or a player with controls running, or with a
-  closed shadow root, which the observer can't see into. A change it can't see (a style rule edited in place, a
-  shadow root attached to an element that already has children) is listed with the next action.
+  and the address, title, viewport, form values and style rules are the same. The page is read again when in doubt:
+  after an `eval`, a `set`, a `cdp` call or a dialog, with a frame, with an animation or a player with controls
+  running, or with a closed shadow root, which the observer can't see into (one `DOM.getDocument` (`pierce`) finds
+  any). A change none of these see (an ARIA state a custom element sets through `ElementInternals`) is listed with
+  the next action.
 - **URL and title** of the session's tab, when they changed. The URLs keep their path and query, but the values of
   keys that look like credentials (`code`, `token`, `pass`, `secret`, `key`, `sig`, `auth`, `session`, `state`,
   `nonce`, …) and a fragment holding `=` become `…`.
@@ -978,7 +978,7 @@ POST http://127.0.0.1:8792/api/events → 200
   the action navigated, at most 1.5 s; past that it says the page was still busy. Background requests neither hold it
   up nor restart the quiet window: pings and beacons, CSP reports, images, media, fonts, prefetches,
   manifests, event streams and WebSockets, the `GET` fetches and XHRs a video player makes (a `.m4s`, `.cmfv`,
-  `.cmfa`, `.m3u8` or `.mpd` address, or a numbered `.ts` segment), requests to known analytics, tag-manager, ad and video-QoS hosts
+  `.cmfa`, `.m3u8` or `.mpd` address, or a `.ts` segment such as `12.ts`, `seg-12.ts` or `720p_003.ts`), requests to known analytics, tag-manager, ad and video-QoS hosts
   (`browse/changes/background.ts`) from a page on another site (on the vendor's own site they are its app's
   traffic), favicon `GET`s, and Google Analytics' and Cloudflare's collector paths on any host
   (`/g/collect`, `/j/collect`, `/r/collect`, `/cdn-cgi/rum`); a redirect is judged again by where it goes, and a

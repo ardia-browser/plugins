@@ -1,1 +1,1 @@
-(el) => ({ type: el.type || null, value: 'value' in el ? String(el.value) : null, required: el.required === true })
+(el) => { const value = 'value' in el ? String(el.value) : null; const reads = globalThis.ardiaBrowseViewWatch?.reads; if (reads && !reads.has(el)) reads.set(el, value); return { type: el.type || null, value, required: el.required === true }; }

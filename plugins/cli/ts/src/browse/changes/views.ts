@@ -1,7 +1,7 @@
 import { BrowseError, CdpTimeout, ConnectionLost } from "../daemon-errors.ts";
-import { CHANGES_VIEW_WATCH, SNAPSHOT_CLOSED_HOST } from "../js/index.ts";
+import { CHANGES_VIEW_WATCH } from "../js/index.ts";
 import { collect, collectedTitles } from "../snapshot/collect.ts";
-import { closedRootsAmong, DESCRIBE_LIMIT, walkClosedRoots } from "../snapshot/shadow.ts";
+import { noClosedRoot } from "../snapshot/shadow.ts";
 import type { Node } from "../snapshot/tree.ts";
 import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
@@ -25,9 +25,7 @@ export function viewFrame(state: State, page: Page): string {
   return (state.frameFor(page) || page.mainFrame) as string;
 }
 
-const VIEW_WATCH = `(token, arm) => (${CHANGES_VIEW_WATCH})(token, arm, ${SNAPSHOT_CLOSED_HOST})`;
-
-export type ViewWatch = { token: string; session: string | null; mutationSends: number; secrets: number };
+export type ViewWatch = { token: string; session: string | null; mutationSends: number; rawSends: number; secrets: number };
 
 async function optional<T>(work: () => Promise<T>): Promise<T | null> {
   try {
@@ -38,24 +36,32 @@ async function optional<T>(work: () => Promise<T>): Promise<T | null> {
   }
 }
 
+async function watched(page: Page, frame: string, token: string, arm: boolean): Promise<boolean> {
+  return (await page.call(CHANGES_VIEW_WATCH, [token, arm], { frame, read: true })) === true;
+}
+
 export async function watchView(state: State, page: Page): Promise<ViewWatch | null> {
   if (page.frames.size > 1) return null;
-  const watch = { token: tokenHex(8), session: page.session, mutationSends: page.mutationSends, secrets: secretVersion(state) };
-  const armed = await optional(() => page.call(VIEW_WATCH, [watch.token, true], { frame: viewFrame(state, page), read: true }));
-  return armed === 0 ? watch : null;
+  const watch = { token: tokenHex(8), session: page.session, mutationSends: page.mutationSends, rawSends: state.rawSends, secrets: secretVersion(state) };
+  const armed = await optional(() => watched(page, viewFrame(state, page), watch.token, true));
+  return armed === true ? watch : null;
+}
+
+export async function heldWhileRead(state: State, page: Page, watch: ViewWatch | null): Promise<ViewWatch | null> {
+  if (watch === null) return null;
+  try {
+    return (await watched(page, viewFrame(state, page), watch.token, false)) ? watch : null;
+  } catch (error) {
+    if (!quiet(error)) throw error;
+    return null;
+  }
 }
 
 export async function viewUnchanged(state: State, page: Page, watch: ViewWatch): Promise<boolean> {
-  if (page.frames.size > 1 || page.session !== watch.session || page.mutationSends !== watch.mutationSends || secretVersion(state) !== watch.secrets) return false;
+  if (page.frames.size > 1 || page.session !== watch.session) return false;
+  if (page.mutationSends !== watch.mutationSends || state.rawSends !== watch.rawSends || secretVersion(state) !== watch.secrets) return false;
   const frame = viewFrame(state, page);
-  const unchanged = await optional(async () => {
-    const hosts = await page.call(VIEW_WATCH, [watch.token, false], { frame, read: true });
-    if (typeof hosts !== "number" || hosts < 0) return false;
-    if (hosts === 0) return true;
-    const find = hosts > DESCRIBE_LIMIT ? walkClosedRoots : closedRootsAmong;
-    return (await find(page, frame)).length === 0;
-  });
-  return unchanged === true;
+  return (await optional(async () => (await watched(page, frame, watch.token, false)) && (await noClosedRoot(page, frame)))) === true;
 }
 
 export async function titleOf(page: Page): Promise<string> {

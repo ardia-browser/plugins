@@ -29,7 +29,7 @@ import { background, knownCollector } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
-import { markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf, type ViewWatch, viewUnchanged, watchView } from "./views.ts";
+import { heldWhileRead, markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf, type ViewWatch, viewUnchanged, watchView } from "./views.ts";
 import { codePointCount } from "../../util/codepoints.ts";
 import { trimSpace } from "../../util/space.ts";
 
@@ -1010,10 +1010,11 @@ async function finish(
   let watched: ViewWatch | null;
   try {
     await state.reattach(page);
-    watched = await watchView(state, page);
+    const armed = await watchView(state, page);
     nodes = await collect(state, page);
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
+    watched = await heldWhileRead(state, page, armed);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     const report = diff(null, errorView(page), watch.writes());
@@ -1153,7 +1154,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const frame = viewFrame(state, page);
     const url = page.url;
     const loader = page.loader(frame);
-    const watched = await watchView(state, page);
+    const armed = await watchView(state, page);
     nodes = await collect(state, page);
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
@@ -1183,6 +1184,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     }
     markBack(state, report);
     await addText(ctx, page, nodes, report, null, unchanged);
+    const watched = await heldWhileRead(state, page, armed);
     if ((await page.settledFrames()) === null) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
     unchanged();
     report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);

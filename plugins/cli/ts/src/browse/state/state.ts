@@ -302,6 +302,7 @@ export class State extends Refs implements temptabs.TempTabState {
   }
   pendingShown: Map<string, unknown | null> | null = null;
   scriptsRunning = 0;
+  rawSends = 0;
   commandsRun = 0;
   readonly failedNavigations = new Map<string, number>();
   readonly borrowedNavDepth = new Map<string, number>();

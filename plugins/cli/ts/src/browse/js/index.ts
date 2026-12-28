@@ -46,7 +46,6 @@ import SCRIPT_CONTROLLER from "./script.controller.js.txt" with { type: "text" }
 import SCRIPT_WORKER from "./script.worker.js.txt" with { type: "text" };
 import SNAPSHOT_FIELD_VALUE from "./snapshot.field-value.js.txt" with { type: "text" };
 import SNAPSHOT_BOXLESS from "./snapshot.boxless.js.txt" with { type: "text" };
-import SNAPSHOT_CLOSED_HOST from "./snapshot.closed-host.js.txt" with { type: "text" };
 import SNAPSHOT_PROBE from "./snapshot.probe.js.txt" with { type: "text" };
 import CHANGES_VIEW_WATCH from "./changes.view-watch.js.txt" with { type: "text" };
 
@@ -100,6 +99,5 @@ export {
   SCRIPT_WORKER,
   SNAPSHOT_FIELD_VALUE,
   SNAPSHOT_BOXLESS,
-  SNAPSHOT_CLOSED_HOST,
   SNAPSHOT_PROBE,
 };

@@ -1,9 +1,9 @@
-(root, wantModal, maybeClosedHost) => {
+(root, wantModal) => {
   const HIDDEN_LIMIT = 200;
   const MODAL_LIMIT = 50;
   const scope = root || document;
   const hidden = [];
-  const closedHosts = [];
+  let closedHosts = 0;
   const textual = (el) => (el.textContent || "").trim().length > 0;
   const clippedEmpty = (el, style) => {
     if (style.display === "contents" || style.display === "inline") return false;
@@ -13,8 +13,16 @@
     const flat = (clips(style.overflowY) && rect.height < 0.5) || (clips(style.overflowX) && rect.width < 0.5);
     return flat;
   };
+  const ATTACHABLE = new Set(["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"]);
+  const maybeClosedHost = (el) => {
+    if (el.shadowRoot) return false;
+    if (el.localName.includes("-")) return el.matches(":defined");
+    if (!ATTACHABLE.has(el.localName) || el.firstChild) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 1 && rect.height >= 1;
+  };
   const rejected = (el) => {
-    if (maybeClosedHost(el)) closedHosts.push(el);
+    if (maybeClosedHost(el)) closedHosts += 1;
     const style = getComputedStyle(el);
     if (style.display === "none") return true;
     if (hidden.length < HIDDEN_LIMIT && (Number(style.opacity) === 0 || clippedEmpty(el, style)) && textual(el)) {
@@ -114,6 +122,5 @@
   }
   const elements = modal ? [modal.el, ...hidden] : hidden;
   globalThis.ardiaBrowseScopeElements = elements;
-  globalThis.ardiaBrowseClosedHosts = closedHosts;
-  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts: closedHosts.length };
+  return { modal: modal !== null, hits: modal ? modal.hits : 0, hidden: hidden.length, closedHosts };
 }
