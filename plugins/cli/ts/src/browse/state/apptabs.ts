@@ -20,6 +20,9 @@ const SUN_PATH_MAX = LINUX ? 107 : 104;
 const MAX_LINE = 4 * 1024 * 1024;
 const POOL_IDLE_MS = 500;
 const MAX_INFLIGHT = 4;
+const DEVTOOLS_NOT_UP = "The DevTools token connection isn't running.";
+const DEVTOOLS_RETRY_MS = 100;
+const DEVTOOLS_WAIT_MS = 2000;
 const POOL_CONNS = 2;
 const QUICK_CONTROL = new Set(["windows", "methods"]);
 const POOLABLE_CONTROL = new Set([
@@ -419,6 +422,21 @@ export function releaseControlGrant(file: string, caller: Caller | null, method:
   conn.destroy();
 }
 
+export async function onceDevToolsRun<T>(ask: (timeout: number) => Promise<T>, timeout: number, signal: AbortSignal | null): Promise<T> {
+  const deadline = performance.now() + timeout * 1000;
+  let giveUp: number | undefined;
+  for (;;) {
+    try {
+      return await ask((deadline - performance.now()) / 1000);
+    } catch (error) {
+      giveUp ??= Math.min(deadline - DEVTOOLS_RETRY_MS, performance.now() + DEVTOOLS_WAIT_MS);
+      if (!(error instanceof ControlRefused) || error.message !== DEVTOOLS_NOT_UP || performance.now() >= giveUp) throw error;
+      await sleep(DEVTOOLS_RETRY_MS / 1000, signal);
+      if (performance.now() >= giveUp) throw error;
+    }
+  }
+}
+
 export async function controlGrant(
   file: string,
   caller: Caller | null,
@@ -475,7 +493,7 @@ async function controlGrantOnce(
   );
   let result: unknown;
   try {
-    result = await conn.request(method, params, timeout, signal, conn.tryReserve());
+    result = await onceDevToolsRun((left) => conn.request(method, params, left, signal, conn.tryReserve()), timeout, signal);
   } catch (error) {
     conn.destroy();
     throw error;
@@ -583,6 +601,15 @@ export function controlSocket(state: AppTabState): string | null {
   const root = state.dataDir ? state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~") : null;
   if (root === null || !(source.startsWith("--port") || source.startsWith("ARDIA_PORT"))) return null;
   return path.join(root, SOCKET_FILE);
+}
+
+export function socketDenied(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (error) {
+    return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
 }
 
 export function socketProblem(file: string): "missing" | "unsafe" | null {

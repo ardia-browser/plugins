@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { type BrowserSeen, browserSeen, comparableDir, type DataTarget } from "./browser-process.ts";
-import { scopedSeen, type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
+import { type BrowserSeen, type DataTarget, realDir } from "./browser-process.ts";
+import { firstOpening, type SeenProbe, type SocketState, type StartupWatch, SYSTEM_WATCH, UNSEEN } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -11,7 +11,7 @@ import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
 import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
-import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
+import { controlFilePath, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -36,7 +36,7 @@ const EPERM = 1;
 const EACCES = 13;
 
 export type Failure =
-  | { kind: "unreachable"; message: string; sent: boolean; missing?: true; full?: true }
+  | { kind: "unreachable"; message: string; sent: boolean; missing?: true; refused?: true; full?: true }
   | { kind: "incompatible"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "method"; code: string; message: string }
@@ -96,9 +96,10 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
-export function dataTarget(dataDir: string | undefined): DataTarget {
-  const named = namedDataRoot(dataDir);
-  return { root: named ?? installedDataDir(), isDefault: named === undefined };
+export function dataTarget(root?: string): DataTarget {
+  const installed = LINUX ? [installedDataDir(), gpuiDataDir()] : [installedDataDir()];
+  if (root === undefined) return { root: installedDataDir(), isDefault: true, alsoServedBy: installed };
+  return { root, isDefault: installed.some((dir) => realDir(dir) === realDir(root)) };
 }
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
@@ -112,18 +113,18 @@ export function socketFile(dataDir: string | undefined): string {
   return socketFiles(dataDir)[0];
 }
 
-export const STILL_STARTING = "Ardia is still starting and hasn't opened its control connection yet; run the command again in a few seconds.";
-
-export function missingControl(name: string, seen: BrowserSeen = browserSeen()): string {
+export function missingControl(name: string, seen: BrowserSeen): string {
   if (!seen.running) return NOT_REACHABLE;
-  if (starting(seen)) return STILL_STARTING;
   const missing = name === SOCKET_FILE ? "no control socket was found" : `${name} is missing`;
   const settings = `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
   return seen.uptime === null ? `${settings} If Ardia started in the last few seconds, run the command again first.` : settings;
 }
 
-export function controlMissing(error: unknown): boolean {
-  return error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.missing === true;
+export function socketState(error: unknown): SocketState {
+  if (!(error instanceof ControlFailure) || error.failure.kind !== "unreachable") return "final";
+  if (error.failure.full) return "final";
+  if (error.failure.missing) return "missing";
+  return error.failure.refused ? "refused" : "unusable";
 }
 
 function socketMissing(path: string, candidates: readonly string[], seen: SeenProbe): ControlFailure {
@@ -167,12 +168,10 @@ function seconds(value: number): string {
 }
 
 export function socketTarget(path: string): DataTarget {
-  const root = path.slice(0, path.lastIndexOf("/")) || "/";
-  const installed = LINUX ? [installedDataDir(), gpuiDataDir()] : [installedDataDir()];
-  return { root, isDefault: installed.some((dir) => comparableDir(dir) === comparableDir(root)) };
+  return dataTarget(path.slice(0, path.lastIndexOf("/")) || "/");
 }
 
-export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = scopedSeen(socketTarget(path))): void {
+export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = UNSEEN): void {
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -195,25 +194,36 @@ export function checkSocket(path: string, candidates: readonly string[] = [path]
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe, stopped: AbortSignal): Promise<Socket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path, allowHalfOpen: true });
+    const settle = () => {
+      clearTimeout(timer);
+      stopped.removeEventListener("abort", abandon);
+    };
+    const abandon = () => {
+      settle();
+      socket.destroy();
+      reject(new ControlFailure({ kind: "interrupted" }));
+    };
     const timer = setTimeout(() => {
+      settle();
       socket.destroy();
       reject(unreachable(`${name} didn't accept in ${seconds(timeout)} s`));
     }, timeout * 1000);
+    stopped.addEventListener("abort", abandon, { once: true });
     socket.once("connect", () => {
-      clearTimeout(timer);
+      settle();
       socket.removeAllListeners("error");
       resolve(socket);
     });
     socket.once("error", (error) => {
-      clearTimeout(timer);
+      settle();
       const errno = errnoOf(error);
       socket.destroy();
       if (hungUp(error)) reject(fullSocket());
-      else if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
+      else if (errno === ECONNREFUSED) reject(new ControlFailure({ kind: "unreachable", message: `${NOT_REACHABLE} (nothing accepts on ${path})`, sent: false, refused: true }));
       else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
   });
@@ -245,6 +255,18 @@ export function interruptSubscription(): (wake: (() => void) | undefined) => voi
 function onInterrupt(): void {
   interruptedFlag = true;
   wakeInterruptWaiters();
+}
+
+export async function untilInterrupted<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const subscription = interruptSubscription();
+  subscription(() => controller.abort());
+  if (interrupted()) controller.abort();
+  try {
+    return await work(controller.signal);
+  } finally {
+    subscription(undefined);
+  }
 }
 
 export function wakeOnInterrupt(wake: (() => void) | undefined): void {
@@ -418,21 +440,19 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
 
 async function localSession<T>(dataDir: string | undefined, wait: HelloWait, watch: StartupWatch, work: (session: Session) => Promise<T>): Promise<T> {
   const candidates = socketFiles(dataDir);
-  const { path, socket } = await whileStarting(
-    (seen) => {
-      if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
-      return firstAccepting(
-        candidates,
-        async (path) => {
-          checkSocket(path, candidates, seen);
-          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen) };
-        },
-        (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
-      );
-    },
-    controlMissing,
-    watch,
-    dataTarget(dataDir),
+  const { path, socket } = await untilInterrupted((signal) =>
+    firstOpening(
+      candidates,
+      async (path, seen) => {
+        if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+        checkSocket(path, candidates, seen);
+        return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen, signal) };
+      },
+      socketState,
+      watch,
+      dataTarget(namedDataRoot(dataDir)),
+      signal,
+    ),
   );
   const name = baseName(path);
   const subscription = interruptSubscription();
