@@ -122,10 +122,10 @@ if [ "$os" = linux ]; then
 else
   lock_fd9() { /usr/bin/lockf -s -t 120 9; }
   sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
-  link_into() { ln -sfh "$1" "$2"; }
-  replace_link() { mv -fh "$1" "$2"; }
-  started_epoch() { LC_ALL=C date -j -f "%a %b %e %T %Y" "$1" +%s 2>/dev/null; }
-  modified_epoch() { stat -f %m "$1" 2>/dev/null; }
+  link_into() { /bin/ln -sfh "$1" "$2"; }
+  replace_link() { /bin/mv -fh "$1" "$2"; }
+  started_epoch() { LC_ALL=C /bin/date -j -f "%a %b %e %T %Y" "$1" +%s 2>/dev/null; }
+  modified_epoch() { /usr/bin/stat -f %m "$1" 2>/dev/null; }
   account_shell() { dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{ print $2 }'; }
   default_shell=/bin/zsh
 fi
