@@ -5,8 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import "./libc-loaded.ts";
 import { announcePath } from "../src/browse/daemon/announce.ts";
+import { parseConfig } from "../src/browse/daemon/config.ts";
+import { Daemon } from "../src/browse/daemon/server.ts";
 import { controlFilePath, DEVTOOLS_ENDPOINT_METHOD, fromControl } from "../src/browse/endpoint.ts";
+import { closeFd } from "../src/browse/paths.ts";
 import { controlCall, heldControlGrant, releaseControlGrants, resetControlPool } from "../src/browse/state/apptabs.ts";
+import { dumps } from "../src/json.ts";
+import { FakeBrowser } from "./m3/core-helpers.ts";
+import { config, quietWatchdog, scratch } from "./m3/daemon-helpers.ts";
 
 const TOKEN_A = "a".repeat(43);
 
@@ -200,5 +206,40 @@ describe("control.devtoolsEndpoint grants stay off the read-only pool", () => {
     expect(minted.length).toBe(1);
     expect(await until(() => minted[0]!.closed, 300)).toBe(true);
     expect(heldControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD)).toBe(false);
+  });
+});
+
+describe("an idle daemon gives its control connection back", () => {
+  test("the idle disconnect closes the grant's connection, and the next connect mints a fresh grant", async () => {
+    const { file, socketFile, fake } = await setup();
+    const found = scratch();
+    const daemon = quietWatchdog(new Daemon(parseConfig(dumps(config(found.data, "idle"), "spaced"))));
+    try {
+      daemon.state.endpoint = await fromControl(file, null);
+      daemon.state.browser = new FakeBrowser() as never;
+      daemon.last = 100;
+      const grantPeer = fake.servingMethod(DEVTOOLS_ENDPOINT_METHOD)[0]!;
+      await pause(700);
+      expect(grantPeer.closed).toBe(false);
+      expect(heldControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD)).toBe(true);
+
+      await daemon.idleTick(daemon.last + daemon.connectedIdle + 1);
+      expect(daemon.state.browser).toBeNull();
+      expect(await until(() => grantPeer.closed)).toBe(true);
+      expect(heldControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD)).toBe(false);
+
+      const again = await fromControl(file, null);
+      expect(again.ws).toContain(`token=${TOKEN_A}`);
+      const minted = fake.servingMethod(DEVTOOLS_ENDPOINT_METHOD);
+      expect(minted.length).toBe(2);
+      expect(minted[1]!.id).not.toBe(grantPeer.id);
+      await pause(700);
+      expect(minted[1]!.closed).toBe(false);
+      expect(heldControlGrant(socketFile, null, DEVTOOLS_ENDPOINT_METHOD)).toBe(true);
+    } finally {
+      closeFd(daemon.lockFd);
+      closeFd(daemon.dirFd);
+      found.done();
+    }
   });
 });
