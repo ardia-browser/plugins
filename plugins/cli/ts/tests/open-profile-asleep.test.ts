@@ -148,7 +148,45 @@ describe("browse open --profile and tab new --profile", () => {
     poll = 2;
     const tabNew = await dispatch(new Ctx(state, {}, "/", {}, null, "tab"), "tab", ["new", "--profile", "work"]);
     expect((tabNew.data as Record<string, unknown>)["profile"]).toBe("work");
-    await expect(dispatch(new Ctx(state, {}, "/", {}, null, "tab"), "tab", ["list", "--profile", "work"])).rejects.toThrow("tab --profile only applies to `tab new`");
+    await expect(dispatch(new Ctx(state, {}, "/", {}, null, "tab"), "tab", ["active", "--profile", "work"])).rejects.toThrow("tab --profile only applies to `tab new`");
+  });
+});
+
+describe("tab list --profile", () => {
+  test("keeps the tabs of a profile given by name or id, and says when there is none by that name", async () => {
+    const { dir } = await startControlServer((method) => {
+      if (method === "profiles.list") return [{ id: "p-personal", name: "Personal" }, { id: "p-work", name: "Work" }];
+      if (method === "windows") {
+        return [
+          {
+            id: "w-1",
+            tabs: [
+              { id: "tab-1", targetId: "T-1", url: "https://a.example/", title: "A", profile: "p-personal", container: "c" },
+              { id: "tab-2", targetId: "T-2", url: "https://b.example/", title: "B", profile: "p-work", container: "c" },
+            ],
+          },
+        ];
+      }
+      return [];
+    });
+    const targetInfos = [
+      { targetId: "T-1", type: "page", url: "https://a.example/", title: "A" },
+      { targetId: "T-2", type: "page", url: "https://b.example/", title: "B" },
+    ];
+    const browser = new FakeBrowser((method) => (method === "Target.getTargets" ? { targetInfos } : undefined));
+    const endpoint = { ws: "ws://fake", source: "ARDIA_PORT=9222", explicit: true, active: null, instance: "inst" };
+    const state = new State({ session: "s1", key: "k1", owner: "k1", browseFd: null, dataDir: dir, dataRoot: null, noAutoDialog: false, pinTab: false }, async () => endpoint);
+    state.browser = browser as unknown as State["browser"];
+    state.endpoint = endpoint;
+    state.instance = "inst";
+    const listed = async (...argv: string[]) => {
+      const result = await dispatch(new Ctx(state, {}, "/", {}, null, "tab"), "tab", ["list", ...argv]);
+      return ((result.data as { tabs: { targetId: string }[] }).tabs ?? []).map((tab) => tab.targetId);
+    };
+    expect(await listed()).toEqual(["T-1", "T-2"]);
+    expect(await listed("--profile", "work")).toEqual(["T-2"]);
+    expect(await listed("--profile", "p-personal")).toEqual(["T-1"]);
+    await expect(listed("--profile", "Agents")).rejects.toThrow('No Ardia profile named "Agents"');
   });
 });
 

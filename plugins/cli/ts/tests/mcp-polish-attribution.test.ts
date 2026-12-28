@@ -142,8 +142,8 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     expect(first.argv).not.toContain("--reset");
     expect(first.stdin).toContain('__ardiaTabDefaults__?.("p-default", "c-bank");');
     expect(first.stdin).not.toMatch(/\bstate\./u);
-    expect(first.stdin).toContain("await listTabs()");
-    expect(first.stdin).toContain("await openTab(null,");
+    expect(first.stdin).toContain('await listTabs({"profile":"p-default"})');
+    expect(first.stdin).toContain('await openTab(null, {"profile":"p-default"})');
 
     clock += 1000;
     await rpc(server, "tools/call", {

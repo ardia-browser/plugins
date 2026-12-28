@@ -4,7 +4,7 @@ import { Cancelled, shield } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Unreachable, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull } from "../state/apptabs.ts";
+import { appCall, appTabMap, ControlRefused, listedAppTab, profileIdFor, SocketFull } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -180,7 +180,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   const action = args[0] ?? "list";
   const profile = (options["profile"] as string | undefined) ?? null;
   if (profile === "") throw new Usage(PROFILE_NEEDS_NAME);
-  if (profile !== null && action !== "new") throw new Usage("tab --profile only applies to `tab new`");
+  if (profile !== null && action !== "new" && action !== "list") throw new Usage("tab --profile only applies to `tab new` and `tab list`");
   if (action !== "new" && (options["lean"] || options["instant_motion"])) {
     throw new Usage("--lean and --instant-motion only apply to `tab new`");
   }
@@ -191,7 +191,8 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   await state.connect();
   if (action === "list") {
     await state.refreshTargets();
-    const tabs = state.describeTabs(await appTabMap(state));
+    const wanted = profile === null ? null : (await profileIdFor(state, profile)).toLowerCase();
+    const tabs = state.describeTabs(await appTabMap(state)).filter((tab) => wanted === null || String(tab["profile"] ?? "").toLowerCase() === wanted);
     return new Result({ tabs }, tabs.map((tab) => tabLine(tab, state.session)).join("\n") || "No tabs");
   }
   if (action === "new") {

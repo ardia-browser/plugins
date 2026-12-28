@@ -926,7 +926,7 @@ function pickProfile(rows: ProfileRow[], typed: string): string {
   throw new BrowseError(`No Ardia profile named "${typed}" (profiles: ${known})`, { profiles: rows }, "not_found");
 }
 
-async function profileIdFor(state: AppTabState, typed: string): Promise<string> {
+export async function profileIdFor(state: AppTabState, typed: string): Promise<string> {
   let listed: unknown;
   try {
     listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);

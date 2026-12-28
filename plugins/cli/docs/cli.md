@@ -744,7 +744,9 @@ deliver input there…`. Telemetry: `error_code` `no_session_tab` counts agents 
 picking a tab (it should fall as the skill's `batch "tab active" "snapshot -i"` start spreads), and `tab` commands with
 no error count the picks. `close` and `tab close` close only tabs this session opened, and not one another live session
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
-socket. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+socket. `tab list --profile <name or id>` keeps one profile's tabs; the name is looked up
+as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and MCP's `browser_repl` use it, because a row's
+`profile` is an id. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same

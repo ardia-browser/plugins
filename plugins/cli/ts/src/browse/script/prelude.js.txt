@@ -1781,14 +1781,18 @@
     return handle;
   };
   const page = makePageApi(null, null, closeTab);
+  const profileOf = (opts) => {
+    const given = opts.profile ?? tabDefaults.profile;
+    return given ? String(given) : null;
+  };
   const openTab = async (url, options) => {
     const opts = plainObject(options) ? options : {};
     const resolved = url !== undefined && url !== null && url !== "" ? await absolute(url) : null;
     const argv = ["tab", "new"];
     if (resolved !== null && !resolved.startsWith("-")) argv.push(resolved);
     if (opts.label) argv.push("--label", String(opts.label));
-    const profile = opts.profile ?? tabDefaults.profile;
-    if (profile) argv.push("--profile", String(profile));
+    const profile = profileOf(opts);
+    if (profile !== null) argv.push("--profile", profile);
     if (opts.background === true) argv.push("--background");
     if (opts.lean === true) argv.push("--lean");
     if (opts.instantMotion === true) argv.push("--instant-motion");
@@ -1822,14 +1826,13 @@
   const openOrAttachTab = async (url, options) => {
     const opts = plainObject(options) ? options : {};
     const resolved = await absolute(url);
-    const all = await listTabs();
-    const rawProfile = opts.profile ?? tabDefaults.profile;
-    const wantedProfile = rawProfile ? String(rawProfile).toLowerCase() : null;
+    const profile = profileOf(opts);
+    const all = await listTabs(profile === null ? undefined : { profile });
     const rawContainer = opts.container ?? tabDefaults.container;
     const wantedContainer = rawContainer ? String(rawContainer).toLowerCase() : null;
     const match = all.find((t) => {
       if (typeof t.url !== "string" || !sameExactUrl(t.url, resolved)) return false;
-      if (wantedProfile && (typeof t.profile !== "string" || t.profile.toLowerCase() !== wantedProfile)) return false;
+      if (profile !== null && typeof t.profile !== "string") return false;
       if (wantedContainer && (typeof t.container !== "string" || t.container.toLowerCase() !== wantedContainer)) return false;
       return true;
     });
@@ -1929,7 +1932,10 @@
     if (failed) throw failed.reason;
     return out;
   };
-  const listTabs = async () => ((await browse("tab", "list")).data || {}).tabs || [];
+  const listTabs = async (options) => {
+    const profile = plainObject(options) && options.profile ? String(options.profile) : null;
+    return ((await browse("tab", "list", ...(profile === null ? [] : ["--profile", profile]))).data || {}).tabs || [];
+  };
   const useTab = async (tab) => (await browse("tab", tabIdOf(tab))).data;
   const attachTab = async (ref) => {
     const needle = String(ref == null ? "" : ref).trim();
