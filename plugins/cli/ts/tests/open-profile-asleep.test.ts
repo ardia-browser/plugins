@@ -186,6 +186,7 @@ describe("tab list --profile", () => {
     expect(await listed()).toEqual(["T-1", "T-2"]);
     expect(await listed("--profile", "work")).toEqual(["T-2"]);
     expect(await listed("--profile", "p-personal")).toEqual(["T-1"]);
+    expect(await listed("--profile", "P-WORK")).toEqual(["T-2"]);
     await expect(listed("--profile", "Agents")).rejects.toThrow('No Ardia profile named "Agents"');
   });
 });

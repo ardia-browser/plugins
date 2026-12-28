@@ -922,6 +922,8 @@ function pickProfile(rows: ProfileRow[], typed: string): string {
       "ambiguous",
     );
   }
+  const byId = rows.filter((row) => row.id.toLowerCase() === lower);
+  if (byId.length === 1) return (byId[0] as ProfileRow).id;
   const known = rows.length > 0 ? rows.map(profileLabel).join(", ") : "none";
   throw new BrowseError(`No Ardia profile named "${typed}" (profiles: ${known})`, { profiles: rows }, "not_found");
 }
