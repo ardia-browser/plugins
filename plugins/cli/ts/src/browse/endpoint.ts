@@ -364,7 +364,7 @@ export async function fromControl(
       passedOver,
     );
   } catch (thrown) {
-    const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
+    const error = neverConnected(thrown) && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
     if (error instanceof MethodUnknown || (neverConnected(error) && record.token !== null)) {
