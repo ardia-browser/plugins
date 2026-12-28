@@ -16,7 +16,7 @@ import { activeWatch, arrival, arriving, attach, settled } from "../changes/obse
 import type { View } from "../changes/report.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
-import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
+import { noteLanded, OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
 import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
@@ -720,7 +720,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     await withOpenModes(ctx, target, async () => {
       if (!freshTab) await applyOpenOptions(ctx, target);
       if (reporting) await settled(target, () => navigate(ctx, target, url as string));
-      else if (url && !freshTab) await arriving(ctx, target, () => navigate(ctx, target, url));
+      else if (url && !freshTab) await arriving(ctx, target, () => navigate(ctx, target, url), () => noteLanded(state, target));
     }, freshTab ? { lean: false, motion: false } : undefined);
   } catch (error) {
     if (url !== null && !(error instanceof ConnectionLost) && state.frames.has(target.targetId)) {

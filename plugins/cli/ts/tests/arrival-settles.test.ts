@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import "./libc-loaded.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
+import { borrowedDepth } from "../src/browse/commands/borrowed.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { cdpError, FakeBrowser, stateWith } from "./m3/core-helpers.ts";
@@ -70,6 +71,9 @@ function arrives(traffic: Traffic, lostSession = false): { state: State; browser
     if (method === "Page.navigate") return { loaderId: arrive(session, String(params["url"])) };
     if (method === "Page.reload") arrive(session, PAGE);
     if (method === "Runtime.callFunctionOn" && String(params["functionDeclaration"]).includes("history.go")) arrive(session, NEXT);
+    if (method === "Accessibility.getFullAXTree") return { nodes: [{ nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2"], backendDOMNodeId: 1 }, { nodeId: "2", parentId: "1", role: { value: "button" }, name: { value: "Go" }, childIds: [], backendDOMNodeId: 2 }] };
+    if (method === "DOM.describeNode") return { node: { nodeName: "BUTTON" } };
+    if (method === "Runtime.callFunctionOn" && String(params["functionDeclaration"]).includes("ardiaBrowse.scope")) return { result: { type: "string", value: "" } };
     if (method === "Page.getFrameTree") {
       const page = [...(state?.pages.values() ?? [])].find((one) => one.session === session);
       const url = page?.url || PAGE;
@@ -88,9 +92,7 @@ async function run(state: State, name: string, options: Record<string, unknown> 
   await state.page("TARGET");
   const command = name.split(" ")[0] as string;
   const started = performance.now();
-  await dispatch(new Ctx(state, options, "/", {}, null, command), command, NAVIGATIONS[name] as string[]).catch((error: unknown) => {
-    if (!["a11y", "diff url", AT_LOAD].includes(name)) throw error;
-  });
+  await dispatch(new Ctx(state, options, "/", {}, null, command), command, NAVIGATIONS[name] as string[]);
   return performance.now() - started;
 }
 
@@ -100,15 +102,16 @@ describe("a navigation in a script returns once the page it reached has settled"
       const { state, notes, watching } = arrives(lateFetch);
       const before = watching();
       await run(state, name);
-      expect(notes[0]).toBe("answered");
+      expect(notes).toEqual(name === "diff url" ? ["answered", "answered"] : ["answered"]);
       expect(watching()).toBe(before);
     });
   }
 
   test("--no-changes and an explicit --wait-until load keep returning at load", async () => {
-    for (const [name, options] of [["open", { no_changes: true }], [AT_LOAD, {}]] as const) {
+    for (const [name, options, urls] of [["open", { no_changes: true }, [NEXT]], [AT_LOAD, {}, [NEXT, PAGE]]] as const) {
       const { state, browser, notes } = arrives(lateFetch);
       await run(state, name, options);
+      expect(browser.sent.filter((one) => one.method === "Page.navigate").map((one) => one.params["url"])).toEqual([...urls]);
       expect(notes).toEqual([]);
       expect(browser.methods()).not.toContain("Network.enable");
     }
@@ -122,6 +125,30 @@ describe("a navigation in a script returns once the page it reached has settled"
     expect(sent.map((one) => one.method)).toEqual(["Network.enable", "Page.navigate", "Network.enable", "Page.navigate"]);
     expect(sent[2]?.session).toBe(sent[3]?.session as string);
     expect(sent[3]?.session).not.toBe(sent[1]?.session as string);
+  });
+
+  test.each(["TARGET", "OWN"])("a step someone else makes in a borrowed tab during the wait isn't taken for the session's own (session on %s)", async (current) => {
+    const { state, browser } = arrives(lateFetch);
+    const entries = [{ id: 1, url: PAGE }];
+    const answer = browser.script;
+    Object.assign(browser, {
+      script: (method: string, params: Record<string, unknown>, at: string | null) => {
+        if (method === "Page.getNavigationHistory") return { currentIndex: entries.length - 1, entries: [...entries] };
+        if (method === "Page.navigate") {
+          entries.push({ id: 2, url: NEXT });
+          setTimeout(() => entries.push({ id: 3, url: `${NEXT}#theirs` }), 100);
+        }
+        return answer(method, params, at);
+      },
+    });
+    state.opened.clear();
+    state.attached = "TARGET";
+    await state.page("TARGET");
+    state.current = current;
+    await dispatch(new Ctx(state, {}, "/", {}, null, "open"), "open", ["--here", NEXT]);
+    expect(entries).toHaveLength(3);
+    expect(borrowedDepth(state, "TARGET")).toBe(1);
+    await expect(dispatch(new Ctx(state, {}, "/", {}, null, "back"), "back", [])).rejects.toThrow("so it won't go back in it");
   });
 
   test("back checks the history entry after the watch is set up, right before it moves", async () => {

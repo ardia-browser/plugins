@@ -1132,13 +1132,14 @@ export async function settled<T>(page: Page, run: () => Promise<T>, fast = false
   }
 }
 
-export async function arriving<T>(ctx: Ctx, page: Page, run: () => Promise<T>): Promise<T> {
+export async function arriving<T>(ctx: Ctx, page: Page, run: () => Promise<T>, landed?: () => Promise<void>): Promise<T> {
   if (ctx.options["no_changes"]) return run();
   const watch = new NetworkWatch(page);
   try {
     await watch.start();
     const value = await run();
     const loaded = page.navigations;
+    await landed?.();
     await watch.settle(() => navigationBusy(page, loaded), true);
     return value;
   } finally {

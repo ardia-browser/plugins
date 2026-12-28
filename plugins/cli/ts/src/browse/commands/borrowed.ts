@@ -141,6 +141,13 @@ export function noteBorrowedStep(state: State, target: string, step: number, his
   flag(step < 0 ? "borrowed_back_allowed" : "borrowed_forward_allowed", true);
 }
 
+const LANDED = new WeakMap<Page, History>();
+
+export async function noteLanded(state: State, page: Page): Promise<void> {
+  const history = state.attached === page.targetId ? await historyOf(page) : null;
+  if (history !== null) LANDED.set(page, history);
+}
+
 async function historyOf(page: Page): Promise<History | null> {
   try {
     return historyFrom(await page.send("Page.getNavigationHistory"));
@@ -153,6 +160,7 @@ async function historyOf(page: Page): Promise<History | null> {
 export async function trackBorrowedNav<T>(state: State, target: string | null, run: () => Promise<T>): Promise<T> {
   const page = target === null ? undefined : state.pages.get(target);
   if (page === undefined || target === null) return run();
+  LANDED.delete(page);
   const navigations = page.navigations;
   const fromUrl = page.url;
   const beforeHistory = await historyOf(page);
@@ -171,7 +179,7 @@ async function settleBorrowedNav(state: State, target: string, page: Page, navig
   if (borrowedTab(state) !== target || state.pages.get(target) !== page) return;
   let history: History | null = null;
   try {
-    history = await historyOf(page);
+    history = LANDED.get(page) ?? (await historyOf(page));
   } catch {
     return;
   }
