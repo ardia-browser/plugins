@@ -1,16 +1,16 @@
 import { quote } from "../../json.ts";
 import { type Browser } from "../cdp/browser.ts";
-import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
+import { Cancelled, currentSignal, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Unreachable, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { formatG } from "../../util/numbers.ts";
-import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
+import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, SocketFull, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { monotonic } from "../state/wait.ts";
-import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
+import { describeRedirect, firstPageOf, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
@@ -136,12 +136,40 @@ export async function copyTarget(
     });
     const at = now();
     for (const [target, app] of seen) if (app === clone) return { target, waited: at - began, loading: false };
-    const loading = !preserved && row !== undefined && typeof row["targetId"] !== "string";
+    const loading = !preserved && row !== undefined && typeof row["targetId"] !== "string" && !isErrorPageUrl(row["url"]);
     if (loading) loadedBy = at;
     const until = Math.min(began + timeout, loading ? Number.POSITIVE_INFINITY : loadedBy + CLONE_WAIT);
     if (at >= until) return { target: null, waited: at - began, loading };
     await pause(Math.min(CLONE_POLL, until - at));
   }
+}
+
+async function usableCopy(ctx: Ctx, clone: string, loadsItself: boolean): Promise<[string | null, string]> {
+  const { state, timeout } = ctx;
+  const { target, waited, loading } = await copyTarget(state, clone, { preserved: !loadsItself, timeout });
+  const late = (seconds: number) => `the copy's page was still loading after ${formatG(Math.round(seconds))}s`;
+  if (target === null) return [null, loading ? late(waited) : `this session couldn't reach the copy's page within ${formatG(Math.round(waited))}s`];
+  if (!loadsItself) return [target, ""];
+  state.tabOpening(target);
+  try {
+    await firstPageOf(ctx, await state.page(target), Math.max(0.05, timeout - waited));
+    return [target, ""];
+  } catch (error) {
+    state.tabOpenFailed(target);
+    state.forgetTarget(target);
+    if (!(error instanceof BrowseError) || (error.code !== "timeout" && error.code !== "navigation_failed")) throw error;
+    return [null, error.code === "timeout" ? late(timeout) : "the copy's page failed to load"];
+  }
+}
+
+function askForCopy(state: State, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const signal = currentSignal();
+  const unsent = new AbortController();
+  const stop = () => unsent.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  const sent = () => signal?.removeEventListener("abort", stop);
+  return (appCall(state, "tabs.clone", params, WINDOWS_TIMEOUT, unsent.signal, sent) as Promise<Record<string, unknown>>).finally(sent);
 }
 
 function ownCopy(ctx: Ctx, targetId: string, clone: string): void {
@@ -173,7 +201,7 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
   const session = cloneSession(state.config.key || state.session);
   const params = cloneParams({ ...options, tab }, session);
   let reply: Record<string, unknown>;
-  const cloning = appCall(state, "tabs.clone", params, WINDOWS_TIMEOUT, null) as Promise<Record<string, unknown>>;
+  const cloning = askForCopy(state, params);
   try {
     reply = await untilCancelled(cloning);
   } catch (error) {
@@ -188,18 +216,19 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
     throw cloneRefusal(error) ?? error;
   }
   const clone = String(reply["tabId"] ?? "");
-  let wait: CopyWait = { target: null, waited: 0, loading: false };
+  const loadsItself = reply["preserved"] !== true && !["", "about:blank"].includes(String(reply["url"] ?? ""));
+  let targetId: string | null = null;
+  let problem = "Ardia named no copy";
   try {
-    if (clone !== "") wait = await copyTarget(state, clone, { preserved: reply["preserved"] === true, timeout: ctx.timeout });
+    if (clone !== "") [targetId, problem] = await usableCopy(ctx, clone, loadsItself);
   } catch (error) {
     await shield(() => dropUnpairedCopy(ctx, clone, session));
     throw error;
   }
-  const targetId = wait.target;
   if (targetId === null) {
     flag("tab_clone_unpaired", true);
-    const dropped = clone === "" ? "and Ardia named no copy" : await dropUnpairedCopy(ctx, clone, session);
-    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but this session couldn't reach the copy's page within ${formatG(Math.round(wait.waited))}s${wait.loading ? " because it was still loading" : ""}, ${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
+    const dropped = clone === "" ? "" : `, ${await shield(() => dropUnpairedCopy(ctx, clone, session))}`;
+    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but ${problem}${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
   }
   ownCopy(ctx, targetId, clone);
   flag("tab_cloned", true);

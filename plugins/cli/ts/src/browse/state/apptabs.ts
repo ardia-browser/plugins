@@ -276,6 +276,7 @@ class ControlConn {
     signal: AbortSignal | null,
     alreadyReserved = false,
     deadline = performance.now() + timeout * 1000,
+    sent?: () => void,
   ): Promise<unknown> {
     let held = alreadyReserved;
     if (!held) {
@@ -328,6 +329,7 @@ class ControlConn {
       this.bumpRef();
       const body: Record<string, unknown> = { id, method };
       if (params !== null) body["params"] = params;
+      sent?.();
       this.socket.write(`${JSON.stringify(body)}\n`);
     });
   }
@@ -597,8 +599,9 @@ export async function controlCall(
   params: Record<string, unknown> | null,
   timeout: number,
   signal: AbortSignal | null = currentSignal(),
+  sent?: () => void,
 ): Promise<unknown> {
-  return whenFree(timeout, signal, (left) => controlCallOnce(file, caller, method, params, left, signal));
+  return whenFree(timeout, signal, (left) => controlCallOnce(file, caller, method, params, left, signal, sent));
 }
 
 async function whenFree(timeout: number, signal: AbortSignal | null, attempt: (left: number) => Promise<unknown>, until = performance.now() + FULL_WAIT_MS): Promise<unknown> {
@@ -621,6 +624,7 @@ async function controlCallOnce(
   params: Record<string, unknown> | null,
   timeout: number,
   signal: AbortSignal | null,
+  sent?: () => void,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
@@ -680,7 +684,7 @@ async function controlCallOnce(
   };
   const { conn, reused, dedicated, reserved } = await openConn(stat);
   try {
-    return await conn.request(method, params, timeout, signal, reserved, deadline);
+    return await conn.request(method, params, timeout, signal, reserved, deadline, sent);
   } catch (error) {
     if (reused && conn.wasGreeted && IDEMPOTENT_CONTROL.has(method) && error instanceof ControlRefused && error.code === "unreachable" && !signal?.aborted) {
       if (deadline <= performance.now()) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
@@ -706,10 +710,11 @@ export async function appCall(
   params: Record<string, unknown> | null,
   timeout = WINDOWS_TIMEOUT,
   signal: AbortSignal | null = currentSignal(),
+  sent?: () => void,
 ): Promise<unknown> {
   const file = controlSocket(state);
   if (file === null) throw new ControlRefused("unreachable", "this connection has no control socket");
-  return controlCall(file, state.caller, method, params, timeout, signal);
+  return controlCall(file, state.caller, method, params, timeout, signal, sent);
 }
 
 export async function appWindows(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<unknown[] | null> {
@@ -828,7 +833,7 @@ export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 
   return apps;
 }
 
-function isErrorPageUrl(url: unknown): boolean {
+export function isErrorPageUrl(url: unknown): boolean {
   return typeof url === "string" && /^chrome-error:\/\//iu.test(url);
 }
 

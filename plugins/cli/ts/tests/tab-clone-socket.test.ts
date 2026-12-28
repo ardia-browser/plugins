@@ -10,7 +10,7 @@ import { CLONE_WAIT, copyTarget } from "../src/browse/commands/tabs.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { State } from "../src/browse/state/state.ts";
-import { FakeBrowser } from "./m3/core-helpers.ts";
+import { FakeBrowser, frameTree } from "./m3/core-helpers.ts";
 
 const SOURCE = "T-SOURCE";
 const COPY = "T-COPY";
@@ -37,6 +37,7 @@ async function controlServer(handler: (method: string, params: Record<string, un
         const message = JSON.parse(buffer.slice(0, at)) as { id: number; method: string; params?: Record<string, unknown> };
         buffer = buffer.slice(at + 1);
         calls.push({ method: message.method, params: message.params });
+        if (message.method === "hello") handler("hello", undefined);
         const result = message.method === "hello" ? { app: "Ardia", version: "0.2.53", protocol: 4 } : handler(message.method, message.params);
         socket.write(`${JSON.stringify({ id: message.id, result })}\n`);
       }
@@ -119,7 +120,7 @@ test("a copy this session can't reach is closed and reported as a failure, leavi
   expect(state.opened.size).toBe(0);
 }, 15_000);
 
-type Copy = { targetId: string | null } | null;
+type Copy = { targetId: string | null; url?: string } | null;
 
 async function waitFor(copyAt: (seconds: number) => Copy, options: { preserved?: boolean; timeout?: number; driveable?: boolean } = {}) {
   let clock = 0;
@@ -149,6 +150,8 @@ test("a copy that loads its page itself is waited for as long as the command may
 test("a copy with nothing left to load gets three seconds", async () => {
   expect(await waitFor((at) => ({ targetId: at < 10 ? null : COPY }), { preserved: true })).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
   expect(await waitFor(() => null)).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
+  const failed = await waitFor(() => ({ targetId: null, url: "chrome-error://chromewebdata/" }));
+  expect(failed).toEqual({ target: null, waited: CLONE_WAIT, loading: false });
   expect(await waitFor((at) => (at < 5 ? { targetId: null } : null))).toMatchObject({ target: null, waited: 4.5 + CLONE_WAIT });
   expect(await waitFor((at) => ({ targetId: at < 5 ? null : COPY }), { driveable: false })).toMatchObject({ target: null, waited: 4.5 + CLONE_WAIT });
 });
@@ -166,7 +169,7 @@ test("the answer says that the page never came, after the time a page gets", asy
     (thrown: unknown) => thrown,
   );
   expect((error as BrowseError).code).toBe("tab_clone_unpaired");
-  expect((error as BrowseError).text).toContain("within 1s because it was still loading, so the copy was closed");
+  expect((error as BrowseError).text).toContain("the copy's page was still loading after 1s, so the copy was closed");
   expect(calls.filter((call) => call.method === "tabs.closeClone").length).toBe(1);
   expect(state.current).toBe(SOURCE);
 });
@@ -189,3 +192,91 @@ for (const when of ["while the copy loads", "before Ardia answers"] as const) {
     expect(state.current).toBe(SOURCE);
   });
 }
+
+test("a clone interrupted before it is sent is never made", async () => {
+  const stop = new AbortController();
+  const { dir, calls } = await controlServer((method) => {
+    if (method === "hello") stop.abort();
+    return method === "tabs.clone" ? CLONED : {};
+  });
+  const state = stateWith(browserWith([SOURCE]), dir);
+  await expect(withSignal(stop.signal, () => run(state, ["clone"]))).rejects.toBeInstanceOf(Cancelled);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(calls.map((call) => call.method)).toEqual(["hello"]);
+});
+
+test("an interruption while an unreachable copy is closed doesn't leave it open or hide that it was closed", async () => {
+  const stop = new AbortController();
+  let closing = false;
+  const { dir, calls } = await controlServer((method) => {
+    if (method === "tabs.clone") return CLONED;
+    if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE, container: "work" }] }];
+    if (method === "tabs.closeClone") {
+      closing = true;
+      return { tab: "tab-2", closed: true };
+    }
+    if (method === "hello" && calls.filter((call) => call.method === "windows").length > 0) stop.abort();
+    return {};
+  });
+  const state = stateWith(browserWith([SOURCE]), dir);
+  const error = await withSignal(stop.signal, () =>
+    dispatch(new Ctx(state, { no_changes: true, timeout_ms: 300 }, "/", {}, null, "tab"), "tab", ["clone"]),
+  ).then(
+    () => null,
+    (thrown: unknown) => thrown,
+  );
+  expect(closing).toBe(true);
+  expect((error as BrowseError).text).toContain("so the copy was closed");
+});
+
+async function cloneLoading(url: (asked: number) => string, options: { ready?: string; text?: number } = {}) {
+  let asked = 0;
+  const { dir, calls } = await controlServer((method) => {
+    if (method === "tabs.clone") return { ...CLONED, preserved: false };
+    if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: COPY }] }];
+    if (method === "tabs.closeClone") return { tab: "tab-2", closed: true };
+    return {};
+  });
+  const browser = new FakeBrowser((method, params) => {
+    if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: "" })) };
+    if (method === "Page.getFrameTree") return frameTree("FRAME-MAIN", "LOADER-1", url((asked += 1)));
+    if (method !== "Runtime.callFunctionOn") return undefined;
+    const code = String(params["functionDeclaration"]);
+    if (code.includes("[document.readyState")) return { result: { type: "object", value: [options.ready ?? "complete", options.text ?? 0] } };
+    return code.includes("document.readyState") ? { result: { type: "string", value: options.ready ?? "complete" } } : undefined;
+  });
+  const state = stateWith(browser, dir);
+  const outcome = await dispatch(new Ctx(state, { no_changes: true, timeout_ms: 1500 }, "/", {}, null, "tab"), "tab", ["clone"]).then(
+    (result) => ({ data: result.data as Record<string, unknown>, error: "" }),
+    (thrown: unknown) => ({ data: null, error: (thrown as BrowseError).text }),
+  );
+  return { ...outcome, asked, state, closes: calls.filter((call) => call.method === "tabs.closeClone").length };
+}
+
+test("a copy Ardia already names is handed over only once its page is there", async () => {
+  const done = await cloneLoading((asked) => (asked < 5 ? "about:blank" : "https://mail.test/"));
+  expect(done.error).toBe("");
+  expect(done.data?.["targetId"]).toBe(COPY);
+  expect(done.asked).toBeGreaterThanOrEqual(5);
+  expect([done.state.current, done.state.opened.has(COPY), done.closes]).toEqual([COPY, true, 0]);
+});
+
+test("a copy that stays blank, fails or never finishes is closed, not handed over", async () => {
+  for (const [url, options, said] of [
+    ["about:blank", {}, "the copy's page was still loading after 2s, so the copy was closed"],
+    ["", {}, "the copy's page was still loading after 2s, so the copy was closed"],
+    ["https://mail.test/", { ready: "loading" }, "the copy's page was still loading after 2s, so the copy was closed"],
+    ["chrome-error://chromewebdata/", {}, "the copy's page failed to load, so the copy was closed"],
+  ] as const) {
+    const done = await cloneLoading(() => url, options);
+    expect(done.error).toContain(said);
+    expect([done.state.current, done.state.opened.size, done.state.pages.has(COPY), done.closes]).toEqual([SOURCE, 0, false, 1]);
+  }
+}, 20_000);
+
+test("a copy that shows its content but keeps loading something is handed over, as open does", async () => {
+  const done = await cloneLoading(() => "https://mail.test/", { ready: "interactive", text: 40 });
+  expect(done.error).toBe("");
+  expect(done.data?.["targetId"]).toBe(COPY);
+  expect(done.state.loadNote).toContain("hadn't finished loading");
+});
