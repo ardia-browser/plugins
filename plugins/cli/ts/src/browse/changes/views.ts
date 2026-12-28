@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { BrowseError, CdpTimeout, ConnectionLost } from "../daemon-errors.ts";
 import { CHANGES_VIEW_WATCH } from "../js/index.ts";
 import { collect, collectedTitles } from "../snapshot/collect.ts";
@@ -7,7 +8,6 @@ import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
 import { secretVersion } from "../state/secrets.ts";
 import type { State } from "../state/state.ts";
-import { tokenHex } from "../tokens.ts";
 import { containersOf, entriesOf, type Report, type View } from "./report.ts";
 
 const SHOWN = new WeakMap<State, Map<string, string>>();
@@ -42,7 +42,7 @@ async function watched(page: Page, frame: string, token: string, arm: boolean): 
 
 export async function watchView(state: State, page: Page): Promise<ViewWatch | null> {
   if (page.frames.size > 1) return null;
-  const watch = { token: tokenHex(8), session: page.session, mutationSends: page.mutationSends, rawSends: state.rawSends, secrets: secretVersion(state) };
+  const watch = { token: randomUUID(), session: page.session, mutationSends: page.mutationSends, rawSends: state.rawSends, secrets: secretVersion(state) };
   const armed = await optional(() => watched(page, viewFrame(state, page), watch.token, true));
   return armed === true ? watch : null;
 }

@@ -9,7 +9,7 @@ import * as raw from "../src/browse/cdp/raw.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { begin } from "../src/browse/metrics.ts";
-import { backendsOf, CLICKABLES } from "../src/browse/snapshot/collect.ts";
+import { backendsOf, CLICKABLES, fieldValues } from "../src/browse/snapshot/collect.ts";
 import { type Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 
@@ -134,7 +134,7 @@ describe("an action reads the page only when it has to", () => {
   });
 });
 
-function pageWorld(field: object) {
+function pageWorld(field: { value: string }) {
   const document = { title: "T", styleSheets: [], adoptedStyleSheets: [], getAnimations: () => [], addEventListener() {}, removeEventListener() {}, querySelectorAll: (selector: string) => (selector === "input,textarea,select" ? [field] : []) };
   const world = {};
   const script = (name: string) =>
@@ -146,20 +146,28 @@ function pageWorld(field: object) {
       () => ({ matches: false }),
       class { observe() {} disconnect() {} takeRecords() { return []; } },
     ) as (...args: unknown[]) => unknown;
-  return { watch: script("changes.view-watch.js.txt"), readField: script("snapshot.field-value.js.txt") };
+  const page = {
+    resolveBackend: async () => field,
+    call: async (source: string, args: unknown[]) => (new Function("globalThis", `return (${source})`)(world) as (...found: unknown[]) => unknown)(...args),
+  } as unknown as Page;
+  const node = { backend: 1, frame: "F", value: "", children: [], props: new Map<string, unknown>([["inputType", "text"]]) };
+  return {
+    watch: script("changes.view-watch.js.txt"),
+    readField: () => fieldValues(page, [node as never], true),
+  };
 }
 
 describe("a view is reused only while the page holds what was read", () => {
-  test("a field that changed for the read and changed back spoils the watch", () => {
+  test("a field that changed for the read and changed back spoils the watch", async () => {
     const field = { value: "A", validity: { valid: true } };
     const page = pageWorld(field);
     expect(page.watch("t", true)).toBe(true);
-    page.readField(field);
+    await page.readField();
     expect(page.watch("t", false)).toBe(true);
 
     expect(page.watch("u", true)).toBe(true);
     field.value = "B";
-    page.readField(field);
+    await page.readField();
     field.value = "A";
     expect(page.watch("u", false)).toBe(false);
   });

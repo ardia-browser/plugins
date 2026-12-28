@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../../src/browse/js/index.ts";
+import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../../src/browse/js/index.ts";
 import type { Message } from "../canon.ts";
 import { load, type Rewrite } from "./normalize.ts";
 import { BROWSE_LIBRARY } from "./paths.ts";
@@ -38,6 +38,15 @@ export const DIVERGENCES: Record<string, Divergence> = {
     python: "nothing: Python sent the input at once",
     ts: "Runtime.callFunctionOn with page.first-frame.js.txt before the first input to a document, and with page.draws.js.txt after input that didn't arrive; replay answers that the page has drawn and is drawing",
     why: "input sent before the first frame is lost, and the error blamed an overlay",
+  },
+  "view-watch": {
+    row: null,
+    always: true,
+    decision: "plugins#289: an action reuses the view the last one left while the page still holds what was read (docs/cli.md, the view before)",
+    commands: "every command that reads the page after an action or on arrival",
+    python: "nothing: Python read the whole page before each action",
+    ts: "Runtime.callFunctionOn with changes.view-watch.js.txt to arm a watch before that read; replay answers that the page can't be watched, so the page is read before each action as recorded",
+    why: "an unchanged page is not read twice; browse-page-reads.test.ts covers the reuse, which these recordings predate",
   },
   "temp-tab-marker": {
     row: null,
@@ -210,6 +219,7 @@ export class Rewriter implements Rewrite {
     const current = paramsOf(message);
     if (this.names.has("oopif-auto-attach") && method === "Target.setAutoAttach") return null;
     if (this.names.has("first-frame") && method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PAGE_FIRST_FRAME || params["functionDeclaration"] === PAGE_DRAWS)) return null;
+    if (this.names.has("view-watch") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === CHANGES_VIEW_WATCH) return null;
     if (this.names.has("shadow-pierce") && method === "DOM.describeNode" && params["pierce"] === true) return null;
     if (this.names.has("shadow-pierce") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return null;
     if (this.names.has("temp-tab-marker") && method === "Target.createTarget" && String(params["url"] ?? "").startsWith(TEMP_MARKER)) {

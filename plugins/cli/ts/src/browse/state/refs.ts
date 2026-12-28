@@ -49,7 +49,7 @@ export interface Epochs {
 export type SnapshotNode = { ref?: string | null; role: string; name: string; boxless?: boolean };
 
 export interface Snapshots {
-  collect(state: Refs, page: Page): Promise<unknown>;
+  collect(state: Refs, page: Page, watched?: boolean): Promise<unknown>;
   refsOf(state: Refs, page: Page, nodes: unknown): Ref[];
   walk(nodes: unknown): Iterable<SnapshotNode>;
 }

@@ -64,7 +64,10 @@ export async function backendsOf(page: Page, frame: string, name: string, limit:
 export const INNER_TEXT = "(el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim()";
 const BATCH_INNER_TEXT = "(...els) => els.map((el) => { try { return (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(); } catch { return ''; } })";
 const BATCH_LINK_URLS = "(...els) => els.map((el) => { try { return el.href || null; } catch { return null; } })";
-const BATCH_FIELD_VALUES = `(...els) => { const one = ${SNAPSHOT_FIELD_VALUE}; return els.map((el) => { try { return one(el); } catch { return null; } }); }`;
+const WATCHED_FIELD_VALUE = `(el) => { const read = (${SNAPSHOT_FIELD_VALUE.trim()})(el); globalThis.ardiaBrowseViewWatch?.reads.set(el, read.value); return read; }`;
+const batchFieldValues = (one: string) => `(...els) => { const one = ${one}; return els.map((el) => { try { return one(el); } catch { return null; } }); }`;
+const BATCH_FIELD_VALUES = batchFieldValues(SNAPSHOT_FIELD_VALUE);
+const BATCH_WATCHED_FIELD_VALUES = batchFieldValues(WATCHED_FIELD_VALUE);
 const BATCH_CHUNK = 64;
 
 function isTimeoutError(error: unknown): boolean {
@@ -162,7 +165,7 @@ export async function linkUrls(page: Page, nodes: readonly Node[], frame: string
   }
 }
 
-export type CollectOptions = { modal?: boolean; visible?: boolean; cached?: boolean };
+export type CollectOptions = { modal?: boolean; visible?: boolean; cached?: boolean | undefined; watched?: boolean | undefined };
 export type Collected = { modal: Node | null; hiddenDropped: number; closedRoots: number; oopifFrames: number };
 export const collectedInfo = new WeakMap<Node[], Collected>();
 type CollectSink = { loaders: Map<string, string | null>; identity: Identity; tally: { dropped: number } | null };
@@ -499,7 +502,9 @@ function applyFieldValue(node: Node, raw: unknown): void {
   if (found["required"]) node.props.set("required", true);
 }
 
-export async function fieldValues(page: Page, nodes: readonly Node[]): Promise<void> {
+export async function fieldValues(page: Page, nodes: readonly Node[], watched = false): Promise<void> {
+  const one = watched ? WATCHED_FIELD_VALUE : SNAPSHOT_FIELD_VALUE;
+  const batch = watched ? BATCH_WATCHED_FIELD_VALUES : BATCH_FIELD_VALUES;
   const fields = [...walk(nodes)].filter((node) => node.props.get("inputType") && node.backend !== null);
   if (fields.length === 0) return;
   const byFrame = new Map<string, Node[]>();
@@ -518,7 +523,7 @@ export async function fieldValues(page: Page, nodes: readonly Node[]): Promise<v
         const node = list[0]!;
         const element = await page.resolveBackend(node.backend as number, frame, "field");
         if (element === null) return;
-        applyFieldValue(node, await page.call(SNAPSHOT_FIELD_VALUE, [element], { frame, read: true }));
+        applyFieldValue(node, await page.call(one, [element], { frame, read: true }));
         return;
       }
       const resolved = new Array<{ node: Node; element: Element } | null>(list.length).fill(null);
@@ -532,7 +537,7 @@ export async function fieldValues(page: Page, nodes: readonly Node[]): Promise<v
       for (let start = 0; start < present.length; start += BATCH_CHUNK) {
         const chunk = present.slice(start, start + BATCH_CHUNK);
         try {
-          const found = await page.call(BATCH_FIELD_VALUES, chunk.map((item) => item.element), { frame, read: true });
+          const found = await page.call(batch, chunk.map((item) => item.element), { frame, read: true });
           if (Array.isArray(found)) {
             chunk.forEach((item, index) => applyFieldValue(item.node, found[index]));
             continue;
@@ -543,7 +548,7 @@ export async function fieldValues(page: Page, nodes: readonly Node[]): Promise<v
         }
         await settledAll(
           chunk.map(async (item) => {
-            applyFieldValue(item.node, await page.call(SNAPSHOT_FIELD_VALUE, [item.element], { frame, read: true }));
+            applyFieldValue(item.node, await page.call(one, [item.element], { frame, read: true }));
           }),
         );
       }
@@ -682,7 +687,7 @@ export async function collect(state: State, page: Page, selector: string | null 
   const identity: Identity = new Map();
   const shaping = Boolean(options.visible || options.modal);
   const sink: CollectSink = { loaders, identity, tally: shaping ? { dropped: 0 } : null };
-  const nodes = await collectInto(state, page, selector, cursor, sink, shaping ? options : options.cached ? { cached: true } : {});
+  const nodes = await collectInto(state, page, selector, cursor, sink, shaping ? options : { cached: options.cached, watched: options.watched });
   collectedIdentity.set(nodes, identity);
   return nodes;
 }
@@ -870,7 +875,7 @@ async function collectInto(state: State, page: Page, selector: string | null, cu
     checkCancelled();
   }
   sameDocuments(page, loaders);
-  await fieldValues(page, nodes);
+  await fieldValues(page, nodes, options.watched);
   await maskSensitive(nodes, axReader);
   sameDocuments(page, loaders);
   for (const node of walk(nodes)) {
@@ -1041,7 +1046,7 @@ export function refsOf(state: Refs, page: Page, nodes: readonly Node[], wholePag
 }
 
 export const snapshots: Snapshots = {
-  collect: (state, page) => collect(state as State, page),
+  collect: (state, page, watched = false) => collect(state as State, page, null, true, { watched }),
   refsOf: (state, page, nodes) => refsOf(state, page, nodes as Node[]),
   walk: (nodes) => walk(nodes as Node[]),
 };

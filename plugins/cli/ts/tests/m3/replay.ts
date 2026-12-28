@@ -1,4 +1,4 @@
-import { PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../src/browse/js/index.ts";
+import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../src/browse/js/index.ts";
 import { type Entry, parse, replaceAll, requestForm } from "./canon.ts";
 
 type Recorded = {
@@ -50,6 +50,7 @@ function frameProbe(message: Message): Record<string, unknown> | null {
   if (message.method !== "Runtime.callFunctionOn") return null;
   const source = ((message.params ?? {}) as Record<string, unknown>)["functionDeclaration"];
   if (source === PAGE_FIRST_FRAME) return { result: { type: "boolean", value: true } };
+  if (source === CHANGES_VIEW_WATCH) return { result: { type: "boolean", value: false } };
   return source === PAGE_DRAWS ? { result: { type: "string", value: "drawing" } } : null;
 }
 

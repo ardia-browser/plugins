@@ -33,10 +33,10 @@ import { heldWhileRead, markBack, markShown, noteShownRows, remember, titleOf, v
 import { codePointCount } from "../../util/codepoints.ts";
 import { trimSpace } from "../../util/space.ts";
 
-async function collect(state: State, page: Page): Promise<Node[]> {
+async function collect(state: State, page: Page, watch: ViewWatch | null): Promise<Node[]> {
   const snapshots = Refs.snapshots;
   if (snapshots === null) throw new Error("the snapshot collector isn't registered");
-  return (await snapshots.collect(state, page)) as Node[];
+  return (await snapshots.collect(state, page, watch !== null)) as Node[];
 }
 
 function adoptRefs(state: State, page: Page, nodes: Node[]): void {
@@ -1011,7 +1011,7 @@ async function finish(
   try {
     await state.reattach(page);
     const armed = await watchView(state, page);
-    nodes = await collect(state, page);
+    nodes = await collect(state, page, armed);
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
     watched = await heldWhileRead(state, page, armed);
@@ -1155,7 +1155,7 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const url = page.url;
     const loader = page.loader(frame);
     const armed = await watchView(state, page);
-    nodes = await collect(state, page);
+    nodes = await collect(state, page, armed);
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
     if ((await page.settledFrames()) === null) return null;
