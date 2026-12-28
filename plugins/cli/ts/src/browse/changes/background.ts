@@ -23,7 +23,8 @@ export const BACKGROUND_PATHS = ["/g/collect", "/j/collect", "/r/collect", "/cdn
 const PATHS = new Set(BACKGROUND_PATHS);
 const ICON = /(^|\/)(favicon[^/]*|apple-touch-icon[^/]*)$/iu;
 const STREAM_TYPES = new Set(["XHR", "Fetch"]);
-const STREAM_PATH = /\.(m4s|cmfv|cmfa|m3u8|mpd)$|(\/|[/_.-](seg|segment|sequence|filesequence|chunk|frag)[_-]?)\d+\.ts$|[_-]0\d{2,}\.ts$|\d{3,4}p[_-]\d+\.ts$/iu;
+const BLOCKING_PLAYLIST = /\.m3u8\?(?:[^#]*&)?_HLS_msn=/iu;
+const STREAM_PATH = /\.(m4s|cmfv|cmfa)$|(\/|[/_.-](seg|segment|sequence|filesequence|chunk|frag)[_-]?)\d+\.ts$|[_-]0\d{2,}\.ts$|\d{3,4}p[_-]\d+\.ts$/iu;
 
 const HOSTS = new Set(BACKGROUND_HOSTS);
 
@@ -46,7 +47,7 @@ export function backgroundPath(url: string, method = "GET", type = "Other"): boo
 }
 
 function streamedPath(url: string, method: string, type: string): boolean {
-  return STREAM_TYPES.has(type) && method === "GET" && STREAM_PATH.test(parts(url)?.[1] ?? "");
+  return STREAM_TYPES.has(type) && method === "GET" && (STREAM_PATH.test(parts(url)?.[1] ?? "") || BLOCKING_PLAYLIST.test(url));
 }
 
 function sameSite(host: string, pageUrl: string): boolean {

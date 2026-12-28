@@ -989,7 +989,8 @@ POST http://127.0.0.1:8792/api/events → 200
   the action navigated, at most 1.5 s; past that it says the page was still busy. Background requests neither hold it
   up nor restart the quiet window: pings and beacons, CSP reports, images, media, fonts, prefetches,
   manifests, event streams and WebSockets, the `GET` fetches and XHRs a video player makes (a `.m4s`, `.cmfv`,
-  `.cmfa`, `.m3u8` or `.mpd` address, or a `.ts` segment such as `12.ts`, `seg-12.ts` or `720p_003.ts`), requests to known analytics, tag-manager, ad and video-QoS hosts
+  `.cmfa` address, a `.ts` segment such as `12.ts`, `seg-12.ts` or `720p_003.ts`, or a low-latency blocking
+  playlist reload, `.m3u8` with `_HLS_msn`), requests to known analytics, tag-manager, ad and video-QoS hosts
   (`browse/changes/background.ts`) from a page on another site (on the vendor's own site they are its app's
   traffic), favicon `GET`s, and Google Analytics' and Cloudflare's collector paths on any host
   (`/g/collect`, `/j/collect`, `/r/collect`, `/cdn-cgi/rum`); a redirect is judged again by where it goes, and a

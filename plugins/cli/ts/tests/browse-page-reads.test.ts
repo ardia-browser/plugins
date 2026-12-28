@@ -317,15 +317,16 @@ describe("an element lookup asks only for the elements it needs", () => {
 });
 
 describe("a playing video doesn't hold an action up", () => {
-  test("a pending segment or playlist fetch is background traffic", async () => {
+  test("a pending segment or blocking playlist reload is background traffic", async () => {
     const page = { state: { listeners: [] as unknown[] }, networkOn: true, networkWatched: false } as unknown as Page;
     const watch = new NetworkWatch(page);
     await watch.start();
     watch.listener(page, "Network.requestWillBeSent", { requestId: "1", type: "Fetch", request: { url: "https://cdn.example/video/seg-12.m4s", method: "GET" } });
-    watch.listener(page, "Network.requestWillBeSent", { requestId: "2", type: "XHR", request: { url: "https://cdn.example/video/live.m3u8?token=a", method: "GET" } });
+    watch.listener(page, "Network.requestWillBeSent", { requestId: "2", type: "XHR", request: { url: "https://cdn.example/video/live.m3u8?token=a&_HLS_msn=41&_HLS_part=2", method: "GET" } });
     expect(watch.busy()).toBe(false);
     await watch.stop();
-    expect(background("Fetch", "https://cdn.example/video/manifest.mpd")).toBe(true);
+    expect(background("Fetch", "https://cdn.example/video/manifest.mpd")).toBe(false);
+    expect(background("XHR", "https://cdn.example/video/master.m3u8?token=a")).toBe(false);
     expect(background("XHR", "https://cdn.example/hls/fileSequence12.ts")).toBe(true);
     expect(background("XHR", "https://cdn.example/hls/720p_003.ts")).toBe(true);
     expect(background("Fetch", "https://cdn.example/video/720p_12.ts")).toBe(true);
