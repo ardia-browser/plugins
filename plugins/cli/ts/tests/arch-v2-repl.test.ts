@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import "./libc-loaded.ts";
+import { parseReadUrls } from "../src/browse/commands/read-urls.ts";
+import { pageTimeout } from "../src/browse/read/pages.ts";
 import { Runner, whenReady } from "../src/browse/script/host.ts";
 import { declaredNames, replSource } from "../src/browse/script/repl.ts";
 import { SPILL_CHARS } from "../src/browse/script/runner.ts";
@@ -546,6 +548,28 @@ describe("page and tab helpers", () => {
       ["read-urls", "https://a.test", "https://b.test", "-s", "main", "--max-chars", "500"],
     ]);
     expect(result["value"]).toEqual(["https://x.test/a", [{ tabId: "t1" }], [{ url: "https://a.test" }]]);
+  });
+
+  const readUrlsFallback = async (timeout: string) => {
+    const { requests } = await once(`await readUrls(['https://a.test'], { timeout: ${timeout} });`, (request) =>
+      (request["argv"] as string[])[0] === "read-urls" ? { ok: false, error: "The user isn't on a web page right now", code: "not_web_page" } : { ok: true, text: "", data: { pages: [] } },
+    );
+    const [first, second] = argvOf(requests) as string[][];
+    expect([first?.[0], second?.[0]]).toEqual(["read-urls", "read"]);
+    return { first: first as string[], second: second as string[] };
+  };
+
+  test("readUrls gives read the time it gave read-urls when it falls back", async () => {
+    for (const timeout of ["5", "2.5", "1.0005", "'5'", "'5s'", "'1500ms'", "0.5", "'500ms'", "5000", "'2m'"]) {
+      const { first, second } = await readUrlsFallback(timeout);
+      expect(first.slice(0, 3)).toEqual(["read-urls", "https://a.test", "--timeout"]);
+      expect(second.slice(0, 3)).toEqual(["read", "https://a.test", "--timeout"]);
+      expect({ timeout, seconds: pageTimeout({ timeout: second[3] }) }).toEqual({ timeout, seconds: parseReadUrls(first.slice(1)).timeout });
+    }
+  });
+
+  test("readUrls leaves read its own default when it falls back without a timeout", async () => {
+    for (const timeout of ["undefined", "null", "false"]) expect((await readUrlsFallback(timeout)).second).toEqual(["read", "https://a.test"]);
   });
 
   test("page.fetch runs fetch in the page with the tab's cookies and parses JSON", async () => {
