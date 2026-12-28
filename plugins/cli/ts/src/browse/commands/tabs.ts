@@ -8,7 +8,7 @@ import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull } from "..
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
-import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
+import { CONTAINER_NEEDS_NAME, describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
@@ -72,7 +72,7 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
   return new Result({ closed: tab, targetId }, `✓ Tab [${tab}] closed`);
 }
 
-export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool", "--tab": "value", "--foreground": "bool", "--fresh": "bool" } as const;
+export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--container": "value", "--lean": "bool", "--instant-motion": "bool", "--tab": "value", "--foreground": "bool", "--fresh": "bool" } as const;
 
 const CLONE_ONLY = ["tab", "foreground", "fresh"];
 const CLONE_WAIT_MS = 3000;
@@ -181,6 +181,9 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   const profile = (options["profile"] as string | undefined) ?? null;
   if (profile === "") throw new Usage(PROFILE_NEEDS_NAME);
   if (profile !== null && action !== "new") throw new Usage("tab --profile only applies to `tab new`");
+  const container = (options["container"] as string | undefined) ?? null;
+  if (container === "") throw new Usage(CONTAINER_NEEDS_NAME);
+  if (container !== null && action !== "new") throw new Usage("tab --container only applies to `tab new`");
   if (action !== "new" && (options["lean"] || options["instant_motion"])) {
     throw new Usage("--lean and --instant-motion only apply to `tab new`");
   }
@@ -203,13 +206,14 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
     const tabCtx = hasMode ? new Ctx(state, tabOptions, ctx.cwd, ctx.env, ctx.stdin, "tab") : ctx;
     const activate = options["background"] !== true;
     const requested = args[1] ? normalizeUrl(args[1]) : null;
-    const page = await openingTab(state, { activate }, (created) => newTab(tabCtx, args[1] ?? null, label, false, wantsShow(ctx, options), created, activate, profile));
+    const page = await openingTab(state, { activate }, (created) => newTab(tabCtx, args[1] ?? null, label, false, wantsShow(ctx, options), created, activate, profile, container));
     const redirect = describeRedirect(requested, page.url);
     const data: Record<string, unknown> = {
       tabId: state.tabId(page.targetId),
       targetId: page.targetId,
       url: page.url,
       ...(profile ? { profile } : {}),
+      ...(container ? { container } : {}),
       ...(redirect ? { requestedUrl: redirect.requestedUrl, redirected: true } : {}),
     };
     let text = page.url || "about:blank";

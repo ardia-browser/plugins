@@ -882,13 +882,15 @@ function openedAppTab(reply: unknown): string | null {
   return Array.isArray(tabs) && typeof tabs[0] === "string" && tabs[0] ? tabs[0] : null;
 }
 
-function profileRefusal(error: ControlRefused): BrowseError {
+type PlaceFlag = "--profile" | "--container";
+
+function placeRefusal(error: ControlRefused, flag: PlaceFlag): BrowseError {
   if (error instanceof SocketFull) return new Unreachable(error.message, null, "unreachable");
   if (error.code === "unreachable" || error.code === "not_connected") {
-    return new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
+    return new BrowseError(`${flag} needs a running Ardia with control enabled (not available over plain --port/--ws)`, null, "policy_refused");
   }
   if (error.code === "unknown_method") {
-    return new BrowseError("This Ardia doesn't support opening tabs by profile yet; update Ardia", null, "ardia_too_old");
+    return new BrowseError(`This Ardia doesn't support opening tabs by ${flag.slice(2)} yet; update Ardia`, null, "ardia_too_old");
   }
   return new BrowseError(error.message, null, error.code === "refused" ? "policy_refused" : "failed");
 }
@@ -931,7 +933,7 @@ async function profileIdFor(state: AppTabState, typed: string): Promise<string> 
   try {
     listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);
   } catch (error) {
-    if (error instanceof SocketFull) throw profileRefusal(error);
+    if (error instanceof SocketFull) throw placeRefusal(error, "--profile");
     if (error instanceof ControlRefused) return typed;
     throw error;
   }
@@ -939,10 +941,13 @@ async function profileIdFor(state: AppTabState, typed: string): Promise<string> 
   return rows === null ? typed : pickProfile(rows, typed);
 }
 
-export async function openProfileTab(state: AppTabState, profile: string): Promise<string> {
-  const profileId = await profileIdFor(state, profile);
+export async function openProfileTab(state: AppTabState, profile: string | null, container: string | null = null): Promise<string> {
+  const place = {
+    ...(profile === null ? {} : { profile: await profileIdFor(state, profile) }),
+    ...(container === null ? {} : { container }),
+  };
   let reply: unknown;
-  const opening = appCall(state, "apply", { ops: [{ op: "open", urls: ["about:blank"], profile: profileId, activate: false }] }, WINDOWS_TIMEOUT * 2, null);
+  const opening = appCall(state, "apply", { ops: [{ op: "open", urls: ["about:blank"], ...place, activate: false }] }, WINDOWS_TIMEOUT * 2, null);
   try {
     reply = await untilCancelled(opening);
   } catch (error) {
@@ -955,7 +960,7 @@ export async function openProfileTab(state: AppTabState, profile: string): Promi
         () => {},
       );
     }
-    if (error instanceof ControlRefused) throw profileRefusal(error);
+    if (error instanceof ControlRefused) throw placeRefusal(error, profile === null ? "--container" : "--profile");
     throw error;
   }
   const appTabId = openedAppTab(reply);
@@ -964,7 +969,8 @@ export async function openProfileTab(state: AppTabState, profile: string): Promi
     if (record(reply)["ok"] === false && typeof refusal["message"] === "string" && refusal["message"] !== "") {
       throw new BrowseError(refusal["message"], null, refusal["code"] === "no_window" ? "not_found" : "failed");
     }
-    throw new BrowseError(`Ardia didn't return a tab id when opening in profile ${profile}`, null, "failed");
+    const where = [profile === null ? "" : `profile ${profile}`, container === null ? "" : `container ${container}`].filter(Boolean).join(", ");
+    throw new BrowseError(`Ardia didn't return a tab id when opening in ${where}`, null, "failed");
   }
   await appCall(state, "apply", { ops: [{ op: "tab.wake", tabs: [appTabId] }] }, WINDOWS_TIMEOUT).catch(() => null);
   return appTabId;
