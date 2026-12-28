@@ -309,6 +309,23 @@ test("idle ticks defer lease enumeration and skip empty tab holds", async () => 
   }
 });
 
+test("an idle session keeps its connection while a late answer can still come", async () => {
+  const daemon = inProcess(fresh(), "late");
+  daemon.last = 100;
+  const browser = { alive: true, awaitsLate: true, link: null, close: async () => {} };
+  daemon.state.browser = browser as never;
+  try {
+    await daemon.idleTick(daemon.last + daemon.connectedIdle + 1);
+    expect(daemon.state.browser as unknown).toBe(browser);
+    browser.awaitsLate = false;
+    await daemon.idleTick(daemon.last + daemon.connectedIdle + 1);
+    expect(daemon.state.browser).toBeNull();
+  } finally {
+    closeFd(daemon.lockFd);
+    closeFd(daemon.dirFd);
+  }
+});
+
 describe("the spawn's endpoint variables", () => {
   const base = () => {
     const found = config("/tmp/x", "s");

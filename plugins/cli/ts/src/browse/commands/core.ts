@@ -423,19 +423,15 @@ export async function newTab(
     const params: Record<string, unknown> = { url: "about:blank", background: true };
     if (window) params["newWindow"] = true;
     let result: Record<string, unknown>;
+    const late = (made: Record<string, unknown>) => {
+      if (typeof made["targetId"] === "string") temptabs.mustClose(state, made["targetId"], true);
+    };
     try {
-      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal() });
+      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal(), late });
       try {
         result = await untilCancelled(creating);
       } catch (error) {
-        if (error instanceof Cancelled) {
-          creating.then(
-            (late) => {
-              if (typeof late["targetId"] === "string") temptabs.mustClose(state, late["targetId"], true);
-            },
-            () => {},
-          );
-        }
+        if (error instanceof Cancelled) creating.then(late, () => {});
         throw error;
       }
     } catch (error) {

@@ -1,20 +1,20 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import "./libc-loaded.ts";
 import { Browser } from "../src/browse/cdp/browser.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
-import { MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
+import { lateAnswers, MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { newTab } from "../src/browse/commands/core.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import type { State } from "../src/browse/state/state.ts";
-import { mustClose } from "../src/browse/state/temptabs.ts";
+import { create, mustClose } from "../src/browse/state/temptabs.ts";
 import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
-import { RawPeer } from "./m3/rawpeer.ts";
+import { type Conn, RawPeer } from "./m3/rawpeer.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 
 setDefaultTimeout(60_000);
@@ -163,6 +163,98 @@ test("a tab the browser was never asked for isn't created after an interruption"
     await browser.close();
     await peer.stop();
   }
+});
+
+describe("a tab the browser makes after its request ran out of time", () => {
+  let peer: RawPeer;
+  let browser: Browser;
+  let state: State;
+  let answer: ((reply: Record<string, unknown>) => void) | null;
+
+  beforeEach(async () => {
+    answer = null;
+    peer = await new RawPeer((message, conn: Conn) => {
+      if (message["method"] === "Target.createTarget") answer = (reply) => conn.send({ id: message["id"], ...reply });
+      else conn.send({ id: message["id"], result: message["method"] === "Target.getTargets" ? { targetInfos: [] } : { success: true } });
+    }).start();
+    browser = new Browser({ ws: peer.url }, () => {});
+    await browser.open();
+    const send = browser.send.bind(browser);
+    browser.send = (method, params, options) => send(method, params, method === "Target.createTarget" ? { ...options, timeout: 0.1 } : options);
+    state = stateWith(new FakeBrowser());
+    state.browser = browser;
+  });
+
+  afterEach(async () => {
+    lateAnswers.waitSeconds = 300;
+    state.mustCloseTask?.stop.abort();
+    await browser.close();
+    await peer.stop();
+  });
+
+  async function until(done: () => boolean): Promise<void> {
+    const deadline = performance.now() + 5000;
+    while (!done() && performance.now() < deadline) await Bun.sleep(5);
+    expect(done()).toBe(true);
+  }
+
+  const closed = () => peer.methods("Target.closeTarget").map((message) => message["params"]);
+
+  async function ranOut(): Promise<void> {
+    await expect(newTab(ctxOf(state, "window"), null)).rejects.toMatchObject({ code: "outcome_unknown" });
+    expect(browser.awaitsLate).toBe(true);
+  }
+
+  test("is closed when the command was interrupted", async () => {
+    const stop = new AbortController();
+    const running = withSignal(stop.signal, () => newTab(ctxOf(state, "window"), null));
+    const ended = expect(running).rejects.toBeInstanceOf(Cancelled);
+    await until(() => answer !== null);
+    stop.abort();
+    await ended;
+    await until(() => browser.awaitsLate);
+    answer?.({ result: { targetId: "LATE" } });
+    await until(() => closed().length > 0 && state.mustClose.size === 0);
+    expect(closed()).toEqual([{ targetId: "LATE" }]);
+    expect(browser.awaitsLate).toBe(false);
+  });
+
+  test("is closed when the command itself gave up", async () => {
+    await ranOut();
+    answer?.({ result: { targetId: "LATE" } });
+    await until(() => closed().length > 0 && state.mustClose.size === 0);
+    expect(closed()).toEqual([{ targetId: "LATE" }]);
+  });
+
+  test("is closed when it was a temporary tab", async () => {
+    await expect(create(state, [])).rejects.toMatchObject({ code: "outcome_unknown" });
+    answer?.({ result: { targetId: "LATE" } });
+    await until(() => closed().length > 0 && state.mustClose.size === 0);
+    expect(closed()).toEqual([{ targetId: "LATE" }]);
+  });
+
+  test("a late refusal closes nothing", async () => {
+    await ranOut();
+    answer?.({ error: { code: -32000, message: "no" } });
+    await until(() => !browser.awaitsLate);
+    expect(state.mustClose.size).toBe(0);
+  });
+
+  test("nothing waits for it once the connection is lost", async () => {
+    await ranOut();
+    peer.conns[0]?.socket.destroy();
+    await until(() => browser.link?.lost === true);
+    expect(browser.awaitsLate).toBe(false);
+  });
+
+  test("nothing waits for it forever", async () => {
+    lateAnswers.waitSeconds = 0.05;
+    await expect(newTab(ctxOf(state, "window"), null)).rejects.toMatchObject({ code: "outcome_unknown" });
+    await until(() => !browser.awaitsLate);
+    answer?.({ result: { targetId: "LATE" } });
+    await browser.send("Test.after");
+    expect(state.mustClose.size).toBe(0);
+  });
 });
 
 test("only the shared helper and the commands that keep their tab open one", () => {

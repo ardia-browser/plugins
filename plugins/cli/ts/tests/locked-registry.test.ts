@@ -148,6 +148,29 @@ describe("a tab registry another process keeps locked", () => {
     expect(made.mustClose.size).toBe(0);
   });
 
+  for (const when of ["free", "locked until the shutdown ends"] as const) {
+    test(`a tab another session uses isn't left for closing by a session that ends (registry ${when})`, async () => {
+      const made = state(new FakeBrowser());
+      const other = session("other");
+      for (const target of ["SHARED", "MINE"]) {
+        made.registry.noteOpened(INSTANCE, target);
+        made.mustClose.add(target);
+        made.reservedCloses?.add(target);
+      }
+      other.noteUsing(INSTANCE, "SHARED");
+      if (when !== "free") hold();
+      made.browser = null;
+      await drain(made);
+      if (when !== "free") free();
+      made.registry.forget();
+      expect(made.registry.temporaries(INSTANCE)).toEqual(["MINE"]);
+      other.noteUsing(INSTANCE, "SHARED");
+      expect(() => other.noteUsing(INSTANCE, "MINE")).toThrow("will close it");
+      other.noteUsing(INSTANCE, "SHARED");
+      expect(other.adoptOwned(INSTANCE)).toEqual(["SHARED"]);
+    });
+  }
+
   test("a lock that frees up only at the very end of the shutdown still gets them written down", async () => {
     const made = state(new FakeBrowser());
     made.browser = null;

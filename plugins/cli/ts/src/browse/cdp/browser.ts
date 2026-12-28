@@ -100,21 +100,28 @@ export type SendOptions = {
   mutation?: boolean;
   signal?: AbortSignal | null;
   untilSent?: AbortSignal | null;
+  late?: ((result: CdpResult) => void) | null;
 };
 
 const sendReserved = Symbol("sendReserved");
 
-type TakenOptions = { session: string | null; timeout: number | null; mutation: boolean; signal: AbortSignal | null; untilSent: AbortSignal | null };
+type TakenOptions = { session: string | null; timeout: number | null; mutation: boolean; signal: AbortSignal | null; untilSent: AbortSignal | null; late: ((result: CdpResult) => void) | null };
 
 function readOptions(options: SendOptions): TakenOptions {
-  const { session, timeout, mutation, signal, untilSent } = options;
+  const { session, timeout, mutation, signal, untilSent, late } = options;
   return {
     session: session ?? null,
     timeout: timeout === undefined ? 30 : timeout,
     mutation: mutation ?? false,
     signal: signal === undefined ? currentSignal() : signal,
     untilSent: untilSent ?? null,
+    late: late ?? null,
   };
+}
+
+function resultOf(response: Record<string, unknown>): CdpResult {
+  const result = response["result"];
+  return (truthy(result) ? result : {}) as CdpResult;
 }
 
 export function isMutation(method: string): boolean {
@@ -150,6 +157,10 @@ export class Browser {
 
   get alive(): boolean {
     return this.link !== null && !this.link.lost;
+  }
+
+  get awaitsLate(): boolean {
+    return this.link !== null && this.link.awaitsLate;
   }
 
   private state: "idle" | "connecting" | "open" | "closed" = "idle";
@@ -209,7 +220,7 @@ export class Browser {
   }
 
   async [sendReserved](method: string, params: CdpResult | null | undefined, options: SendOptions, ident?: number): Promise<CdpResult> {
-    const { session, timeout, mutation, signal, untilSent } = readOptions(options);
+    const { session, timeout, mutation, signal, untilSent, late } = readOptions(options);
     const link = this.link;
     if (link === null || link.lost) {
       if (ident !== undefined) link?.attaching.delete(ident);
@@ -220,7 +231,7 @@ export class Browser {
     const started = clock();
     let response: Record<string, unknown>;
     try {
-      response = await link.execute(command, timeout, ident, signal, untilSent);
+      response = await link.execute(command, timeout, ident, signal, untilSent, late === null ? null : (reply) => Object.hasOwn(reply, "error") || late(resultOf(reply)));
     } catch (error) {
       if (error instanceof CommandFailed) throw failure(method, error);
       if (error instanceof CommandTimeout) {
@@ -233,8 +244,7 @@ export class Browser {
       throw error;
     }
     cdpCall(started);
-    const result = response["result"];
-    return (truthy(result) ? result : {}) as CdpResult;
+    return resultOf(response);
   }
 
   async close(): Promise<void> {

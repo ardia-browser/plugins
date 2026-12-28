@@ -608,6 +608,7 @@ export class Registry {
     this.owe("temporaries", instance, (data) => {
       const opened = table(data, "opened");
       for (const target of targets) {
+        if (this.nextOwner(data, target, this.key) !== null) continue;
         const others = [...opened].filter(([other, owner]) => other !== target && truthy(map(owner).get("temporary")));
         if (others.length < MAX_TEMPORARIES) opened.set(target, this.temporaryRecord());
       }

@@ -117,22 +117,20 @@ export async function create(state: TempTabState, owned: string[]): Promise<stri
   const nonce = slot === null ? tokenHex(14) : nonceOf(slot);
   return settleThenCancel(async () => {
     let result: Record<string, unknown>;
-    const sending = (state.browser as Browser).send("Target.createTarget", { url: markerUrl(nonce), background: true }, { signal: null });
+    const arrived = (late: Record<string, unknown>) => {
+      counters.lateCreatesClosed += 1;
+      log.warning(`a temporary tab arrived after its command gave up; closing it (${counters.lateCreatesClosed} so far)`);
+      mustClose(state, String(late["targetId"]));
+      giveBack(state, slot);
+    };
+    const sending = (state.browser as Browser).send("Target.createTarget", { url: markerUrl(nonce), background: true }, { signal: null, late: arrived });
     try {
       result = await untilCancelled(sending);
     } catch (error) {
       if (error instanceof Cancelled) {
-        sending.then(
-          (late) => {
-            counters.lateCreatesClosed += 1;
-            log.warning(`a temporary tab arrived after its command gave up; closing it (${counters.lateCreatesClosed} so far)`);
-            mustClose(state, String(late["targetId"]));
-            giveBack(state, slot);
-          },
-          (failure: unknown) => {
-            if (!(failure instanceof OutcomeUnknown)) giveBack(state, slot);
-          },
-        );
+        sending.then(arrived, (failure: unknown) => {
+          if (!(failure instanceof OutcomeUnknown)) giveBack(state, slot);
+        });
         throw error;
       }
       if (!(error instanceof OutcomeUnknown)) giveBack(state, slot);

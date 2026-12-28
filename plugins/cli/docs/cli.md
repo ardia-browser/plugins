@@ -325,7 +325,8 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
   `--session <name>` for independent work. A `read` of named URLs (or URLs on stdin) doesn't queue: it uses its own
   background tabs, so when the session is busy it runs at once in a sibling session `<session>-side`. Coding agents
   ran a long `script` and a `read` in parallel and lost the read after 30 s.
-- **Idle disconnect.** After 30 s with no admitted or queued command, no held key or button and no capture lease
+- **Idle disconnect.** After 30 s with no admitted or queued command, no held key or button, no new tab that Ardia
+  still owes an answer for (up to 5 minutes, so a tab made that late is closed again) and no capture lease
   (console or errors, network log, HAR, route, trace, record, stream, init scripts, emulation; an action's own network
   watch, see Changes after actions, ends with the action and never counts), the daemon drops the
   CDP connection so the control pill goes away, but keeps its state. The next command reconnects: it re-reads and
