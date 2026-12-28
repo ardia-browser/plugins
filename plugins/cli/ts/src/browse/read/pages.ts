@@ -53,6 +53,7 @@ export const FRAME_MARK = '[frame "';
 const CHALLENGE =
   /just a moment|attention required|verify (that )?you are (a )?human|are you a robot|press (&|and) hold|captcha|human verification|security check|access denied|unusual traffic|request blocked|bot detection/iu;
 const CHALLENGE_MAX_TEXT = 1500;
+const FORM_MARKS = /\s?\[[x -]\]| \(selected\)/gu;
 const DIGITS = /^\p{Nd}+$/u;
 const PY_SPACE = new RegExp(`[${SPACE_CLASS}]+`, "u");
 const TRAILING_SPACE = new RegExp(`[${SPACE_CLASS}]+$`, "u");
@@ -722,9 +723,9 @@ export function readAt(): string {
   return `${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
-export function botCheck(title: string, text: string, status: unknown, counted = true): string | null {
+export function botCheck(title: string, text: string, status: unknown, counted = true, marked = false): string | null {
   const blocked = status === 401 || status === 403 || status === 429;
-  if (!(blocked || CHALLENGE.test(title || "") || (len(text || "") < CHALLENGE_MAX_TEXT && CHALLENGE.test(text || "")))) return null;
+  if (!(blocked || CHALLENGE.test(title || "") || (len(marked ? text.replace(FORM_MARKS, "") : text || "") < CHALLENGE_MAX_TEXT && CHALLENGE.test(text || "")))) return null;
   if (counted) flag("read_bot_check", true);
   const what = status === 429 ? "a rate limit (HTTP 429)" : "a bot check or access block";
   return `this looks like ${what}, not the page's content: wait 30-60 s and read it again, try the site's other pages or another source, and say in your answer which sources stayed blocked`;
@@ -825,7 +826,7 @@ export async function extractFilled(page: Page, selector: string | null, timeout
   const deadline = monotonic() + Math.min(THIN_WAIT, timeout);
   const extract = async () => record(await page.call(READPAGES_EXTRACT, [selector, nav], { frame: page.mainFrame, read: true, ...budgeted(budget) }));
   let got = await extract();
-  if ((Number(got["status"]) || 0) >= 400 || botCheck(String(got["title"] || ""), String(got["text"] || ""), got["status"], false)) return got;
+  if ((Number(got["status"]) || 0) >= 400 || botCheck(String(got["title"] || ""), String(got["text"] || ""), got["status"], false, true)) return got;
   let waited = false;
   let stale = false;
   let reread = false;
@@ -913,7 +914,7 @@ export async function readIn(page: Page, url: string, selector: string | null, t
     out["scope"] = got["scope"];
     flag("read_scope_shown", true);
   }
-  const challenge = botCheck(String(out["title"]), String(out["text"]), out["status"]);
+  const challenge = botCheck(String(out["title"]), String(out["text"]), out["status"], true, true);
   const notes = [partial, challenge].filter((note) => note);
   if (notes.length) out["note"] = notes.join("; ");
   if (selector && !got["matched"]) out["error"] = `nothing on the page matches ${selector}`;

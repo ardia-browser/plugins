@@ -1157,6 +1157,14 @@ the WebVoyager control run piped `open --read` through `head`, and the menus cam
 Allrecipes search they were a quarter of the text (24% and 26%), and 1 to 6% on the other sites, about 30 to 300
 tokens a read; `snapshot -i` still lists every menu link with its ref.
 
+`read` of a live page shows what's chosen in a form, with the marks a change report uses: `[x]`, `[ ]` or `[-]` (mixed) before a
+checkbox, radio or switch, native or ARIA, also when its label draws a hidden one; and `(selected)` after each chosen option of a
+`select`, whose other options print too, each by the label the browser shows. Controls inside a `pre` print no marks. Before, a table of checkboxes read as
+empty cells. What's typed in an `input` or `textarea` doesn't print: `form` and `get values` show it, masking the fields they recognize as secret. Text in a
+`contenteditable` editor is page text, so it does print. A frame prints as `[frame "<title>"]` … `[end of frame "<title>"]`. The least size is
+120×80, or 120×20 for an HTTP(S) page of the same origin; smaller ones, ads and captchas are left out. A frame from another site may still print nothing, or
+only a line with its address.
+
 ### Reading lists and grids
 
 `read` (and `read -s`) prints a table or an ARIA grid one row per line: `tr` and `[role=row]` are rows, and `td`, `th`
