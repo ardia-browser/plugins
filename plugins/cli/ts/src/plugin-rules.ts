@@ -1,7 +1,8 @@
 import type { Args } from "./cli-command.ts";
 import * as files from "./config-files.ts";
-import type { JsonObject, Value } from "./json.ts";
+import { dumps, type JsonObject, type Value } from "./json.ts";
 import { formatPath, validate } from "./schema-check.ts";
+import { currentDir, join } from "./paths.ts";
 import { type PluginReservations, officialFlagProblems, reservationsOf } from "./plugin-reservations.ts";
 import { v2Defaults, v2Problems } from "./plugin-v2.ts";
 import { isV3Id, v3Problems } from "./plugin-v3.ts";
@@ -10,6 +11,7 @@ import { CliError } from "./util/exceptions.ts";
 import { isDict, isList, scalarText, truthy, valuesEqual } from "./util/values.ts";
 import { loadJson } from "./util/json-decode.ts";
 import { codePoints } from "./util/codepoints.ts";
+import { quoteShellWord } from "./util/shell-words.ts";
 
 export const MANIFEST = "plugin.json";
 export const SCHEMA = "plugin.schema.json";
@@ -233,6 +235,8 @@ function numberText(value: Value): string {
 
 const LEGACY_MANIFEST = 1n;
 const MANIFEST_V3 = 3n;
+const LONGEST_COMMAND = 2000;
+const DESCRIBES_A_PLUGIN = new Set(["$schema", "manifest", "name", "title", "description", "version", "requires", "reset", "icon"]);
 
 function manifestCeiling(schema: JsonObject): bigint {
   const found: bigint[] = [];
@@ -288,3 +292,40 @@ export function manifestProblems(args: Args, manifest: JsonObject, options: Mani
   return [...new Set(problems)];
 }
 
+function onlySettings(manifest: JsonObject, version: bigint): JsonObject | undefined {
+  const steps = [["settings"], ["settings", "defaults"], ["contributes", "settings", "defaults"]][Number(version)] as string[];
+  if ([...manifest.keys()].some((key) => key !== steps[0] && !DESCRIBES_A_PLUGIN.has(key))) return undefined;
+  let at = manifest;
+  for (const step of steps) {
+    if (at !== manifest && at.size !== 1) return undefined;
+    const next = at.get(step);
+    if (!isDict(next)) return undefined;
+    at = next;
+  }
+  return at.size > 0 ? at : undefined;
+}
+
+function settingsCommand(args: Args, settings: JsonObject): string | undefined {
+  const given = args["data_dir"] as string | undefined;
+  const root = files.explicitDataRoot(given);
+  const dataDir = root === undefined ? undefined : join(currentDir(), root);
+  const approved = stringsOf(dictOr(pluginSchema(files.places(given)).get("x-ardia-rules")).get("approvedSettings"));
+  if (approved.some((key) => typeof key === "string" && settings.has(key))) return undefined;
+  const params = dumps(new Map([["values", settings]]), "spaced", true);
+  const shown = params.length > LONGEST_COMMAND ? `'{"values": {…}}'` : quoteShellWord(params);
+  return `ardia call settings.set --params ${shown}${dataDir ? ` --data-dir ${quoteShellWord(dataDir)}` : ""}`;
+}
+
+export function retiredManifest(args: Args, manifest: JsonObject): string | undefined {
+  const given = manifest.has("manifest") ? manifest.get("manifest") : 0n;
+  if (typeof given !== "bigint" || given < 0n || given >= MANIFEST_V3) return undefined;
+  const which = manifest.has("manifest") ? `is manifest ${String(given)}` : "has no manifest version";
+  const settings = onlySettings(manifest, given);
+  const command = settings && settingsCommand(args, settings);
+  const instead = command === undefined ? "Look for a manifest 3 version of it." : `It only changes settings; to set them without a plugin: ${command}`;
+  return `Ardia 0.2.51 and later only run manifest 3 plugins, and this one ${which}. ${instead}`;
+}
+
+export function versionProblem(args: Args, manifest: JsonObject): string | undefined {
+  return retiredManifest(args, manifest) ?? (manifest.get("manifest") === MANIFEST_V3 ? undefined : manifestProblems(args, manifest)[0]);
+}

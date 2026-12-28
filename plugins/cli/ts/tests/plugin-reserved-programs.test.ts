@@ -3,10 +3,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Io } from "../src/cli-command.ts";
+import type { Args, Io } from "../src/cli-command.ts";
 import { runPlugins } from "../src/plugins-cli.ts";
+import { FakeArdia } from "./fake-ardia.ts";
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-reserved-programs-"));
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "rp-"));
 const CLI_PLUGIN = path.resolve(import.meta.dir, "..", "..", "plugin.json");
 
 afterAll(() => {
@@ -46,7 +47,7 @@ function makeIo(): { io: Io; stdout: string[]; stderr: string[] } {
 }
 
 function makeSandbox(label: string): { dataDir: string; srcDir: string } {
-  const base = fs.mkdtempSync(path.join(ROOT, `${label}-`));
+  const base = fs.mkdtempSync(path.join(ROOT, `${label.slice(0, 5)}-`));
   const dataDir = path.join(base, "data");
   const srcDir = path.join(base, "src");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -65,15 +66,25 @@ function writePlugin(dir: string, manifest: Record<string, unknown>, extraFiles:
   return dir;
 }
 
+async function besideOlderArdia(dataDir: string, verb: string, args: Args, io: Io): Promise<number> {
+  const ardia = await new FakeArdia(path.join(dataDir, "ArdiaControl.sock")).start();
+  ardia.replies.set("plugins", () => []);
+  try {
+    return await runPlugins(verb, args, io);
+  } finally {
+    await ardia.stop();
+  }
+}
+
 async function runCheck(dataDir: string, target?: string): Promise<RunResult> {
   const { io, stdout, stderr } = makeIo();
-  const code = await runPlugins("check", { data_dir: dataDir, target, json: false }, io);
+  const code = await besideOlderArdia(dataDir, "check", { data_dir: dataDir, target, json: false }, io);
   return { code, stdout, stderr };
 }
 
 async function runInstall(dataDir: string, source: string): Promise<RunResult> {
   const { io, stdout, stderr } = makeIo();
-  const code = await runPlugins("install", { data_dir: dataDir, source, force: false }, io);
+  const code = await besideOlderArdia(dataDir, "install", { data_dir: dataDir, source, force: false }, io);
   return { code, stdout, stderr };
 }
 
