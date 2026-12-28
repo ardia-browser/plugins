@@ -59,7 +59,7 @@ type Chrome = { child: ChildProcess; port: number };
 
 async function launch(file: string, folder: string): Promise<Chrome> {
   const profile = path.join(folder, "chrome");
-  const child = spawn(file, ["--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-gpu", "--no-proxy-server", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], {
+  const child = spawn(file, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-gpu", "--no-proxy-server", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], {
     stdio: "ignore",
     detached: true,
     env: { PATH: process.env["PATH"], HOME: folder, TMPDIR: folder },

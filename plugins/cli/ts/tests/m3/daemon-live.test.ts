@@ -38,7 +38,7 @@ async function chrome(found: Scratch, port: number): Promise<ChildProcess> {
   const child = spawn(
     CHROME as string,
     [
-      "--headless",
+      "--headless", "--disable-renderer-backgrounding",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-background-networking",

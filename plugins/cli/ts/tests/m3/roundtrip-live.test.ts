@@ -191,7 +191,7 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
     site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    chrome = spawn(CHROME as string, ["--headless", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, `${site}/page.html`], {
+    chrome = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, `${site}/page.html`], {
       stdio: "ignore",
       detached: true,
     });

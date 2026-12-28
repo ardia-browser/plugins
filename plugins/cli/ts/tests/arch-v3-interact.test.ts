@@ -234,7 +234,7 @@ describe.skipIf(HEADLESS === undefined)("page scripts in a real Chromium", () =>
 
   beforeAll(async () => {
     fs.writeFileSync(path.join(dir, "page.html"), FIXTURE);
-    chrome = spawn(HEADLESS as string, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`, "--no-first-run", `file://${path.join(dir, "page.html")}`], { stdio: ["ignore", "ignore", "pipe"] });
+    chrome = spawn(HEADLESS as string, ["--headless", "--disable-renderer-backgrounding", "--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`, "--no-first-run", `file://${path.join(dir, "page.html")}`], { stdio: ["ignore", "ignore", "pipe"] });
     const endpoint = await new Promise<string>((resolve, reject) => {
       let seen = "";
       const timer = setTimeout(() => reject(new Error(`no DevTools endpoint: ${seen}`)), 20_000);
