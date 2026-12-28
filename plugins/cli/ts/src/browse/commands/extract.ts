@@ -203,39 +203,61 @@ const FORM_SCAN = `(scope, all) => {
     walk(nodeRoot);
     return clean(chunks.join(" "));
   };
+  const nameOf = (el) => clean(el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent);
   const chipBoxes = new Map();
   const chipBox = (box) => {
     let found = chipBoxes.get(box);
     if (found === undefined) {
       const removers = [...box.querySelectorAll("button, [role=button]")].filter((el) => {
-        const name = clean(el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent);
-        return (/^[\\u00d7\\u2715\\u2716\\u2a2fx]$/i.test(name) || (/\\b(remove|delete|deselect|unselect)\\b/i.test(name) && !/\\ball\\b/i.test(name))) && ardiaBrowse.visible(el);
+        const name = nameOf(el);
+        return (/^[\\u00d7\\u2715\\u2716\\u2a2fx]$/i.test(name) || /\\b(remove|delete|deselect|unselect)\\b/i.test(name)) && ardiaBrowse.visible(el);
       });
-      found = { removers, fields: removers.length > 0 ? [...box.querySelectorAll(selector)].filter((el) => el.getAttribute("aria-hidden") !== "true" && shown(el)) : [] };
+      const fields = [];
+      const hidden = [];
+      if (removers.length > 0) {
+        for (const el of box.querySelectorAll(selector + ", input[type=hidden]")) (el.type !== "hidden" && el.getAttribute("aria-hidden") !== "true" && shown(el) ? fields : hidden).push(el);
+      }
+      found = { removers, fields, hidden };
       chipBoxes.set(box, found);
     }
     return found;
+  };
+  const fillsLine = (item, box) => {
+    for (let node = item; node !== box; node = node.parentElement) {
+      const parent = node.parentElement;
+      const style = getComputedStyle(parent);
+      const room = parent.getBoundingClientRect().width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+      if (node.getBoundingClientRect().width < room * 0.9) return false;
+    }
+    return true;
   };
   const chipText = (remover, box, input) => {
     for (let item = remover.parentElement; item && item !== box && !item.contains(input); item = item.parentElement) {
       const text = ownText(item, remover);
       if (!text) continue;
-      const controls = [...item.querySelectorAll("button, [role=button], a[href]")].filter((el) => el !== remover && !remover.contains(el));
-      const row = item.getBoundingClientRect().width >= box.getBoundingClientRect().width * 0.9;
-      return controls.length > 0 || row ? "" : text;
+      const name = nameOf(remover);
+      if (/\\ball\\b/i.test(name) && !name.includes(text)) return null;
+      const controls = [...item.querySelectorAll("button, [role=button], a[href], input[type=button], input[type=submit], input[type=reset], input[type=image]")].filter((el) => el !== remover && !remover.contains(el));
+      return controls.length > 0 || fillsLine(item, box) ? null : text;
     }
     return "";
   };
   const chipsOf = (el) => {
-    if (el.tagName !== "INPUT" || !["text", "email", "search", "tel", "url"].includes(el.type)) return [];
+    const none = { texts: [], hidden: [] };
+    if (el.tagName !== "INPUT" || !["text", "email", "search", "tel", "url"].includes(el.type)) return none;
     let box = el.parentElement;
-    for (let level = 0; level < 3 && box && !["FORM", "FIELDSET", "MAIN", "BODY"].includes(box.tagName); level += 1, box = box.parentElement) {
-      const { removers, fields } = chipBox(box);
+    for (let level = 0; level < 3 && box && (root === document || root.contains(box)) && !["FORM", "FIELDSET", "MAIN", "BODY"].includes(box.tagName); level += 1, box = box.parentElement) {
+      const { removers, fields, hidden } = chipBox(box);
       if (removers.length === 0) continue;
-      if (fields.some((other) => other !== el && !other.contains(el))) return [];
-      return removers.map((remover) => chipText(remover, box, el)).filter(Boolean);
+      if (fields.some((other) => other !== el && !other.contains(el))) return none;
+      const texts = removers.map((remover) => chipText(remover, box, el));
+      if (texts.every((text) => text === "")) continue;
+      return {
+        texts: texts.filter(Boolean),
+        hidden: hidden.map((other) => ({ type: other.type || "", name: other.getAttribute("name") || other.id || "", label: nameOf(other), autocomplete: other.getAttribute("autocomplete") || "" })),
+      };
     }
-    return [];
+    return none;
   };
   const fieldFacts = fieldEls.map((el) => {
     const parts = [];
@@ -498,7 +520,9 @@ async function scanForm(ctx: Ctx, page: Page, frame: string, scope: string | nul
       const secret = secretFacts(row, isSecret(ctx.state, page, element.frame, startLoader, element.backendId));
       if (secret) markSecret(ctx.state, page, element.frame, startLoader, element.backendId);
       const ref = ctx.state.addRef(page, element, role, label);
-      const chips = Array.isArray(row["chips"]) ? row["chips"].map((item) => (secret || luhnCard(String(item)) ? MASKED : String(item))) : [];
+      const found = record(row["chips"]);
+      const maskChips = secret || (Array.isArray(found["hidden"]) && found["hidden"].some((item) => secretFacts(record(item))));
+      const chips = Array.isArray(found["texts"]) ? found["texts"].map((item) => (maskChips || luhnCard(String(item)) ? MASKED : String(item))) : [];
       fields.push({
         ref,
         role,

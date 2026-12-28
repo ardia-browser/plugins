@@ -1191,7 +1191,8 @@ count), and a control inside a disabled
 own value (`: (empty) chips: "a@example.com"`, the first 20; all in `--json` as `chips`) and doesn't count as
 `required and empty`; an `invalid` mark stays, since that is what the page reports. A chip is text with its own visible
 button named remove, delete, deselect, unselect or `×`, within three levels of the input, in a box with no other field.
-Rows about as wide as that box, or with other controls, are a list rather than chips. Each line's
+Rows that fill the width of that box, or with other controls, are a list rather than chips. With `-s`, only chips inside the
+selected element are looked at. When a hidden field in the same box is a secret one, the chips show as `••••`. Each line's
 ref is a real ref (`addRef`, followed across redraws like a snapshot's), so `fill @e11 …` works next. Telemetry:
 `form`, `form_fields`.
 

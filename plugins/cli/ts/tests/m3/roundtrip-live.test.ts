@@ -79,6 +79,16 @@ const CHIPS = `<!doctype html><title>Chips</title><style>li, .row { display: fle
 <div><span>gone@example.com <button type="button" style="display:none">Remove</button></span><input aria-label="Hidden remove"></div>
 </form></main>`;
 
+const CHIPS_EDGE = `<!doctype html><title>Chip edges</title><style>li { display: flex; justify-content: space-between }</style><main><form>
+<div><span>all@example.com <button type="button" aria-label="Remove all@example.com">c</button></span><input aria-label="Everyone"></div>
+<div><span>Selected <button type="button">Remove all</button></span><input aria-label="Bulk"></div>
+<div><span>Buy milk <input type="button" value="Edit"> <button type="button">Delete</button></span><input aria-label="Old buttons"></div>
+<div id="wrapped"><span>b@example.com <button type="button">Remove</button></span><div id="inner"><input aria-label="Clearable" required><button type="button">×</button></div></div>
+<div style="width:900px"><div style="width:300px"><input aria-label="Narrow list"><ul><li>Buy milk <button type="button">Delete</button></li></ul></div></div>
+<div><span>831245 <button type="button">×</button></span><input name="otp" autocomplete="one-time-code" style="display:none"><input aria-label="Next"></div>
+<div><span>774411 <button type="button">×</button></span><input type="hidden" name="one-time-code" autocomplete="one-time-code"><input aria-label="After"></div>
+</form></main>`;
+
 const MANY = `<!doctype html><title>Many</title><main><div id="many"></div><table id="wide"><tbody><tr id="row"></tr></tbody></table>
 <table id="dup"><thead><tr><th>Price</th><th>Price 2</th><th>Price</th></tr></thead><tbody><tr><td>10</td><td>20</td><td>30</td></tr><tr style="display:none"><td>hidden</td><td>row</td></tr></tbody></table>
 <a id="long" class="link" href="/${"x".repeat(2000)}">long</a></main>
@@ -184,7 +194,7 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
     fs.mkdirSync(path.join(root, "home"));
     fs.mkdirSync(path.join(root, "data"), { mode: 0o700 });
     server = http.createServer((request, response) => {
-      const pages: Record<string, string> = { "/edge.html": EDGE, "/chips.html": CHIPS, "/many.html": MANY, "/fields.html": FIELDS, "/hidden.html": HIDDEN_FIRST, "/reopen.html": REOPEN };
+      const pages: Record<string, string> = { "/edge.html": EDGE, "/chips.html": CHIPS, "/chips-edge.html": CHIPS_EDGE, "/many.html": MANY, "/fields.html": FIELDS, "/hidden.html": HIDDEN_FIRST, "/reopen.html": REOPEN };
       const extra = pages[request.url ?? ""];
       if (extra !== undefined) {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(extra);
@@ -274,6 +284,28 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
       Tags: ["Tag one"],
       "One-time code": ["••••"],
     });
+    expect((await browse(["open", `${site}/page.html`])).status).toBe(0);
+  });
+
+  test("form keeps to real chips, the scope it was given, and masks a code whose own input is hidden (plugins#366)", async () => {
+    expect((await browse(["open", `${site}/chips-edge.html`])).status).toBe(0);
+    const chips = async (...scope: string[]) => {
+      const out = (await browse(["--json", "form", ...scope])).out;
+      expect(out).not.toMatch(/831245|774411/u);
+      const fields = JSON.parse(out).data.fields as { label: string; chips?: string[] }[];
+      return Object.fromEntries(fields.map((field) => [field.label, field.chips ?? null]));
+    };
+    expect(await chips()).toEqual({
+      Everyone: ["all@example.com"],
+      Bulk: null,
+      "Old buttons": null,
+      Clearable: ["b@example.com"],
+      "Narrow list": null,
+      Next: ["••••"],
+      After: ["••••"],
+    });
+    expect(await chips("-s", "#inner")).toEqual({ Clearable: null });
+    expect(await chips("-s", "#wrapped")).toEqual({ Clearable: ["b@example.com"] });
     expect((await browse(["open", `${site}/page.html`])).status).toBe(0);
   });
 
