@@ -299,6 +299,15 @@ test("setup on KDE Plasma on Wayland drives that desktop without sway, reports t
   assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected" });
 }, SLOW_MS);
 
+test("over ssh, a Plasma session that only KDE_FULL_SESSION names is driven on its own desktop", async () => {
+  const b = box();
+  linuxTools.sway = path.join(b.root, "nowhere", "sway");
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nKDE_FULL_SESSION=true\n";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected" });
+  assert.ok(lines(b.out).some((line) => line.startsWith("KDE Plasma:")), b.out.join(""));
+}, SLOW_MS);
+
 test("a runtime dir that isn't ours and private is refused", async () => {
   const b = box();
   await agentSetup(b);

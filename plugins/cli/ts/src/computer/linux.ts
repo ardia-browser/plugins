@@ -22,8 +22,9 @@ const WLROOTS = ["sway", "labwc", "hyprland", "river", "wayfire", "niri"];
 const GNOME_HELPER_VERSIONS = [45, 49];
 const SESSION_KEYS = [
   "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
-  "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XDG_MENU_PREFIX",
-];
+  "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XDG_MENU_PREFIX", "KDE_FULL_SESSION",
+] as const;
+type Session = Partial<Record<(typeof SESSION_KEYS)[number], string>>;
 const DESKTOP_ONLY_KEYS = [
   "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "GNOME_SETUP_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET",
   "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE",
@@ -191,18 +192,18 @@ async function gnomeShellVersion(env: Env): Promise<{ major: number; text: strin
   return major === undefined ? undefined : { major, text: ran.stdout.trim() };
 }
 
-function desktops(env: Env): string[] {
+function desktops(env: Session): string[] {
   return (env.XDG_CURRENT_DESKTOP ?? "").toLowerCase().split(":").filter((name) => name !== "");
 }
 
-export function sessionType(env: Env): "wayland" | "x11" | undefined {
+export function sessionType(env: Session): "wayland" | "x11" | undefined {
   if (env.XDG_SESSION_TYPE === "x11" && env.DISPLAY) return "x11";
   if (env.WAYLAND_DISPLAY) return "wayland";
   if (env.DISPLAY) return "x11";
   return undefined;
 }
 
-export function wlrootsName(env: Env): string | undefined {
+export function wlrootsName(env: Session): string | undefined {
   const named = desktops(env).find((name) => WLROOTS.includes(name));
   if (named !== undefined) return named;
   if (env.SWAYSOCK) return "sway";
@@ -211,15 +212,15 @@ export function wlrootsName(env: Env): string | undefined {
   return undefined;
 }
 
-export function isGnome(env: Env): boolean {
+export function isGnome(env: Session): boolean {
   return desktops(env).some((name) => name === "gnome" || name.startsWith("gnome-"));
 }
 
-export function isPlasma(env: Env): boolean {
+export function isPlasma(env: Session): boolean {
   return desktops(env).includes("kde") || env.KDE_FULL_SESSION === "true";
 }
 
-export function routeFor(env: Env, gnome: { major: number; text: string } | undefined): Route {
+export function routeFor(env: Session, gnome: { major: number; text: string } | undefined): Route {
   const type = sessionType(env);
   if (type === undefined) return { route: "agent-display", kind: "agent_display", why: "no graphical session here", chosen: "detected" };
   if (type === "x11") return { route: "desktop", kind: "x11", why: `an X11 session (DISPLAY=${env.DISPLAY})`, chosen: "detected" };
