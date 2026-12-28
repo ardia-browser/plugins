@@ -313,7 +313,7 @@ describe("REPL openOrAttachTab, focusTab, checkLayout, and redirect metadata", (
       `
         const work = await openOrAttachTab('https://localhost:3000/app', { profile: 'Work' });
         const listed = await listTabs({ profile: 'Work' });
-        return { reused: work.reused, targetId: work.targetId, listed: listed.map((tab) => tab.tabId), all: (await listTabs()).length };
+        return { reused: work.reused, targetId: work.targetId, listed: listed.map((tab) => tab.tabId), all: (await listTabs()).length, takes: listTabs.length };
       `,
       (request) => {
         const argv = (request["argv"] as string[]) ?? [];
@@ -321,7 +321,7 @@ describe("REPL openOrAttachTab, focusTab, checkLayout, and redirect metadata", (
         return { ok: true, text: "ok", data: {} };
       },
     );
-    expect(result).toMatchObject({ kind: "done", value: { reused: true, targetId: "T2", listed: ["t2"], all: 2 } });
+    expect(result).toMatchObject({ kind: "done", value: { reused: true, targetId: "T2", listed: ["t2"], all: 2, takes: 1 } });
     expect(requests.some((request) => (request["argv"] as string[])?.[1] === "new")).toBe(false);
   });
 });

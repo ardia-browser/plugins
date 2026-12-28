@@ -192,6 +192,15 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     );
     expect(listed).toEqual([{ profile: "Work" }]);
     expect(picked).toEqual([["tab", "WORK"]]);
+    const older = run(
+      async () => [{ tabId: "t1", targetId: "PERSONAL", profile: "p-personal" }],
+      () => {
+        throw new Error("opened a tab");
+      },
+      async (...argv: string[]) => void picked.push(argv),
+    );
+    await expect(older).rejects.toThrow("from an older ardia");
+    expect(picked.length).toBe(1);
   });
 
   test("without --idle-timeout the REPL keeps its variables however long it waits, and plain code is sent as written", async () => {
