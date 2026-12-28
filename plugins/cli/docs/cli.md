@@ -332,6 +332,9 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
   re-checks `ArdiaControl.json` (or `/json/version`) and refuses, ending the session, if the browser instance
   (`pid:generation:browser path`, or the browser WebSocket path) changed. Admission and the idle check run on one
   event loop under the command lock, so a disconnect never races a command.
+  Before it asks for a new DevTools token it closes the control connection of the last one, so a session never waits for
+  a slot it holds itself. If every slot is taken it tries again for up to 2 s, and a connection that breaks before the
+  token arrives is opened once more (`controlGrant`).
 - **Connection loss is terminal.** When Ardia closes the connection itself (Stop, control turned off, Ardia quit),
   the session ends: queued commands fail, nothing reconnects and nothing is replayed. The CDP link (`cdp/link.ts`) opens once
   and never reconnects, with a 256 MB `max_size`; a message over it closes the connection (1009). A link found dead when a command

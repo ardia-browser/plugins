@@ -7,7 +7,7 @@ import { codeOf, errnoOf, LINUX, uid } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { connectAt, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, SocketFull, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
 import { CONTROL_FILE, controlFilePath, firstAccepting } from "../socket-folder.ts";
@@ -370,6 +370,7 @@ export async function fromControl(
     if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
       throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
+    if (error instanceof SocketFull) throw new EndpointError(error.message);
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
   }
