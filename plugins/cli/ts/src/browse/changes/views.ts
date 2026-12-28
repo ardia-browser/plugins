@@ -1,9 +1,13 @@
-import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
+import { BrowseError, CdpTimeout, ConnectionLost } from "../daemon-errors.ts";
+import { CHANGES_VIEW_WATCH, SNAPSHOT_CLOSED_HOST } from "../js/index.ts";
 import { collect, collectedTitles } from "../snapshot/collect.ts";
+import { closedRootsAmong, DESCRIBE_LIMIT, walkClosedRoots } from "../snapshot/shadow.ts";
 import type { Node } from "../snapshot/tree.ts";
 import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
+import { secretVersion } from "../state/secrets.ts";
 import type { State } from "../state/state.ts";
+import { tokenHex } from "../tokens.ts";
 import { containersOf, entriesOf, type Report, type View } from "./report.ts";
 
 const SHOWN = new WeakMap<State, Map<string, string>>();
@@ -19,6 +23,39 @@ export function shownOf(state: State): Map<string, string> {
 
 export function viewFrame(state: State, page: Page): string {
   return (state.frameFor(page) || page.mainFrame) as string;
+}
+
+const VIEW_WATCH = `(token, arm) => (${CHANGES_VIEW_WATCH})(token, arm, ${SNAPSHOT_CLOSED_HOST})`;
+
+export type ViewWatch = { token: string; session: string | null; mutationSends: number; secrets: number };
+
+async function optional<T>(work: () => Promise<T>): Promise<T | null> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof ConnectionLost || error instanceof CdpTimeout || !(error instanceof BrowseError)) throw error;
+    return null;
+  }
+}
+
+export async function watchView(state: State, page: Page): Promise<ViewWatch | null> {
+  if (page.frames.size > 1) return null;
+  const watch = { token: tokenHex(8), session: page.session, mutationSends: page.mutationSends, secrets: secretVersion(state) };
+  const armed = await optional(() => page.call(VIEW_WATCH, [watch.token, true], { frame: viewFrame(state, page), read: true }));
+  return armed === 0 ? watch : null;
+}
+
+export async function viewUnchanged(state: State, page: Page, watch: ViewWatch): Promise<boolean> {
+  if (page.frames.size > 1 || page.session !== watch.session || page.mutationSends !== watch.mutationSends || secretVersion(state) !== watch.secrets) return false;
+  const frame = viewFrame(state, page);
+  const unchanged = await optional(async () => {
+    const hosts = await page.call(VIEW_WATCH, [watch.token, false], { frame, read: true });
+    if (typeof hosts !== "number" || hosts < 0) return false;
+    if (hosts === 0) return true;
+    const find = hosts > DESCRIBE_LIMIT ? walkClosedRoots : closedRootsAmong;
+    return (await find(page, frame)).length === 0;
+  });
+  return unchanged === true;
 }
 
 export async function titleOf(page: Page): Promise<string> {

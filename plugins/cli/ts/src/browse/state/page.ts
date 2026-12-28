@@ -126,6 +126,7 @@ export class Page {
   readonly worlds = new Map<string, [string | null, number, string]>();
   readonly frameSessions = new Map<string, string>();
   mutationEpoch = 0;
+  mutationSends = 0;
 
   get inFlight(): boolean {
     return this.calls.size > 0;
@@ -501,7 +502,10 @@ export class Page {
     const dropped = new AbortController();
     this.calls.add(dropped);
     const unknown = Boolean(options.inputEvent || options.mutation || isMutation(method));
-    if (unknown) this.mutationEpoch += 1;
+    if (unknown) {
+      this.mutationEpoch += 1;
+      this.mutationSends += 1;
+    }
     const outer = currentSignal();
     const signal = outer === null ? dropped.signal : AbortSignal.any([outer, dropped.signal]);
     try {

@@ -1,0 +1,57 @@
+(token, arm, maybeClosedHost) => {
+  const events = ["input", "change", "reset", "focus", "blur", "scroll", "resize", "toggle", "beforetoggle", "close", "cancel", "hashchange", "popstate", "transitionrun", "transitionend", "animationstart", "animationend", "load", "error", "pointerover", "play", "pause", "ended", "volumechange", "fullscreenchange"];
+  const roots = [document];
+  const hosts = [];
+  for (let at = 0; at < roots.length; at += 1) {
+    for (const el of roots[at].querySelectorAll("*")) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      else if (!arm && maybeClosedHost(el)) hosts.push(el);
+    }
+  }
+  const look = () => {
+    const fields = [];
+    const sheets = [];
+    for (const root of roots) {
+      if (root.getAnimations().some((animation) => animation.playState === "running")) return null;
+      if (Array.from(root.querySelectorAll("video[controls],audio[controls]")).some((media) => !media.paused)) return null;
+      for (const el of root.querySelectorAll("input,textarea,select")) {
+        fields.push([el.value, el.checked, el.indeterminate, el.validity.valid, el.selectedOptions ? Array.from(el.selectedOptions, (option) => option.index) : null]);
+      }
+      for (const sheet of [...root.styleSheets, ...root.adoptedStyleSheets]) {
+        let rules = null;
+        try {
+          rules = sheet.cssRules.length;
+        } catch (error) {
+          if (error.name !== "SecurityError") throw error;
+        }
+        sheets.push([sheet.disabled, rules]);
+      }
+    }
+    return JSON.stringify([location.href, document.title, scrollX, scrollY, innerWidth, innerHeight, devicePixelRatio, matchMedia("(prefers-color-scheme: dark)").matches, matchMedia("print").matches, fields, sheets]);
+  };
+  const seen = look();
+  if (seen === null) return -1;
+  if (arm) {
+    if (globalThis.ardiaBrowseViewWatch) globalThis.ardiaBrowseViewWatch.stop();
+    const watch = { token, seen, roots: new Set(roots), changed: false };
+    const changed = () => {
+      watch.changed = true;
+      watch.stop();
+    };
+    const observer = new MutationObserver(changed);
+    watch.mutated = () => observer.takeRecords().length > 0;
+    watch.stop = () => {
+      observer.disconnect();
+      for (const target of [window, ...watch.roots]) for (const type of events) target.removeEventListener(type, changed, true);
+    };
+    for (const root of roots) observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (const target of [window, ...roots]) for (const type of events) target.addEventListener(type, changed, { capture: true, passive: true });
+    globalThis.ardiaBrowseViewWatch = watch;
+    return 0;
+  }
+  const watch = globalThis.ardiaBrowseViewWatch;
+  if (!watch || watch.token !== token || watch.changed || watch.mutated()) return -1;
+  if (roots.some((root) => !watch.roots.has(root)) || watch.seen !== seen) return -1;
+  globalThis.ardiaBrowseClosedHosts = hosts;
+  return hosts.length;
+}

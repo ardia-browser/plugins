@@ -9,7 +9,6 @@ import { record } from "../state/records.ts";
 import { parseRef, type Ref, Refs, type Snapshots } from "../state/refs.ts";
 import { isSecret, masked, secretVersion } from "../state/secrets.ts";
 import type { State } from "../state/state.ts";
-import { SNAPSHOT_FROM, snapshotBackends, snapshotRefused } from "./domsnapshot.ts";
 import { Prober, pruneHidden } from "./probe.ts";
 import { axReader, maskSensitive } from "./mask.ts";
 import { ancestryOf, buildTree, CHILD_FRAME, clipped, FRAME_HANDLE, FRAME_SRC, INTERACTIVE, isAxList, MAX_SCOPES, Node, REF_ROLES, walk, walkInContext } from "./tree.ts";
@@ -47,11 +46,7 @@ const BACKENDS_OF = `(name, limit) => {
   return ids;
 }`;
 
-async function freshBackends(page: Page, frame: string, limit: number, count: number): Promise<number[]> {
-  if (count >= SNAPSHOT_FROM && !snapshotRefused(page)) {
-    const ids = await snapshotBackends(page, frame, limit);
-    if (ids !== null) return ids;
-  }
+async function freshBackends(page: Page, frame: string, limit: number): Promise<number[]> {
   const remote = await page.call(FRESH_ELEMENTS, [], { frame, byValue: false, read: true });
   const elements = await page.elementsFrom(remote, frame, "element", limit);
   if (elements.length > 0) await page.call(KEEP_BACKENDS, [elements.map((element) => element.backendId), ...elements], { frame, read: true });
@@ -61,9 +56,8 @@ async function freshBackends(page: Page, frame: string, limit: number, count: nu
 export async function backendsOf(page: Page, frame: string, name: string, limit: number): Promise<number[]> {
   const found = await page.call(BACKENDS_OF, [name, limit], { frame, read: true });
   const ids = (Array.isArray(found) ? found : []).map((id) => (typeof id === "number" && id > 0 ? id : 0));
-  const missing = ids.filter((id) => id === 0).length;
-  if (missing === 0) return ids;
-  const fresh = await freshBackends(page, frame, limit, missing);
+  if (!ids.includes(0)) return ids;
+  const fresh = await freshBackends(page, frame, limit);
   let at = 0;
   return ids.map((id) => (id > 0 ? id : (fresh[at++] ?? 0)));
 }
@@ -95,7 +89,7 @@ export async function clickableMap(page: Page, frame: string): Promise<Map<numbe
     }
     const hints = Array.isArray(found["hints"]) ? found["hints"] : [];
     if (Number(found["fresh"]) > 0) {
-      const ids = await freshBackends(page, frame, 300, Number(found["fresh"]));
+      const ids = await freshBackends(page, frame, 300);
       ids.forEach((id, index) => {
         if (id > 0 && index < hints.length) out.set(id, hints[index] as string[]);
       });

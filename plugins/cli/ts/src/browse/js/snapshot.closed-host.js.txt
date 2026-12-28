@@ -1,0 +1,8 @@
+(el) => {
+  if (el.shadowRoot) return false;
+  if (el.localName.includes("-")) return true;
+  const attachable = ["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"];
+  if (el.firstChild || !attachable.includes(el.localName)) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width >= 1 && rect.height >= 1;
+}

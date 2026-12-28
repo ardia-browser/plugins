@@ -1,12 +1,16 @@
+import { withSignal } from "../cdp/cancel.ts";
 import { CdpError, Gated } from "../daemon-errors.ts";
 import { flag } from "../metrics.ts";
 import type { Page } from "../state/page.ts";
 import { record } from "../state/records.ts";
+import { tokenHex } from "../tokens.ts";
 
 export const DEPTHS = [-1, 64, 24, 8] as const;
 export const FILL_DEPTH = 24;
 export const MAX_FILLS = 400;
 export const MAX_CLOSED_ROOTS = 32;
+export const DESCRIBE_LIMIT = 1000;
+const CLOSED_HOSTS = "() => globalThis.ardiaBrowseClosedHosts || []";
 export const OVERFLOW = /too (large|deep|long)|overflow|exceed|maximum|message size|nesting|depth/iu;
 
 export type DomNode = Record<string, unknown>;
@@ -98,13 +102,46 @@ export function closedRoots(root: DomNode, mainFrame: string): ClosedRoot[] {
   return out;
 }
 
-export async function findClosedRoots(page: Page, frame: string): Promise<ClosedRoot[]> {
+export async function walkClosedRoots(page: Page, frame: string): Promise<ClosedRoot[]> {
   const session = page.sessionFor(frame);
+  const { root } = await documentTree((method, params) => page.send(method, params, { session, timeout: 30 }));
+  return closedRoots(root, frame).filter((found) => page.frames.has(found.frame));
+}
+
+export async function findClosedRoots(page: Page, frame: string): Promise<ClosedRoot[]> {
   try {
-    const { root } = await documentTree((method, params) => page.send(method, params, { session, timeout: 30 }));
-    return closedRoots(root, frame).filter((found) => page.frames.has(found.frame));
+    return await walkClosedRoots(page, frame);
   } catch (error) {
     if (error instanceof CdpError || error instanceof Gated || overflowed(error)) return [];
     throw error;
+  }
+}
+
+export async function closedRootsAmong(page: Page, frame: string): Promise<ClosedRoot[]> {
+  const session = page.sessionFor(frame);
+  const objectGroup = `ardia-closed-${tokenHex(8)}`;
+  try {
+    const list = record(await page.call(CLOSED_HOSTS, [], { frame, byValue: false, read: true, objectGroup }))["objectId"];
+    if (typeof list !== "string") return [];
+    const props = await page.send("Runtime.getProperties", { objectId: list, ownProperties: true }, { session });
+    const hosts = (Array.isArray(props["result"]) ? props["result"] : []).flatMap((prop) => {
+      const objectId = record(record(prop)["value"])["objectId"];
+      return /^[0-9]+$/u.test(String(record(prop)["name"])) && typeof objectId === "string" ? [objectId] : [];
+    });
+    const described = await Promise.allSettled(hosts.map((objectId) => page.send("DOM.describeNode", { objectId }, { session })));
+    const out: ClosedRoot[] = [];
+    for (const outcome of described) {
+      if (outcome.status === "rejected") {
+        if (outcome.reason instanceof CdpError) continue;
+        throw outcome.reason;
+      }
+      const roots = record(outcome.value["node"])["shadowRoots"];
+      for (const root of Array.isArray(roots) ? roots.map(record) : []) {
+        if (root["shadowRootType"] === "closed") out.push({ backend: Number(root["backendNodeId"]), frame });
+      }
+    }
+    return out;
+  } finally {
+    void withSignal(null, () => page.send("Runtime.releaseObjectGroup", { objectGroup }, { session, timeout: 1, markBusy: false })).catch(() => {});
   }
 }

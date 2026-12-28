@@ -88,8 +88,6 @@ export const TS_ONLY_FLAGS: readonly string[] = [
   "lean_mode",
   "read_lean_mode",
   "snapshot_child_frames",
-  "dom_snapshot_used",
-  "dom_snapshot_refused",
   "settle_ignored_background",
   "frame_point_unconfirmed",
   "find_visible_text_match",

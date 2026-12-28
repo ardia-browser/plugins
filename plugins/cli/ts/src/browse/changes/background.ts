@@ -22,6 +22,8 @@ export const BACKGROUND_HOSTS = [
 export const BACKGROUND_PATHS = ["/g/collect", "/j/collect", "/r/collect", "/cdn-cgi/rum"];
 const PATHS = new Set(BACKGROUND_PATHS);
 const ICON = /(^|\/)(favicon[^/]*|apple-touch-icon[^/]*)$/iu;
+const STREAM_TYPES = new Set(["XHR", "Fetch"]);
+const STREAM_PATH = /\.(m4s|cmfv|cmfa|m3u8|mpd)$|(^|[/_.-]|seg|segment|sequence|chunk|frag)\d+\.ts$/iu;
 
 const HOSTS = new Set(BACKGROUND_HOSTS);
 
@@ -41,6 +43,10 @@ export function backgroundPath(url: string, method = "GET", type = "Other"): boo
   if (path === undefined) return false;
   const trimmed = path.length > 1 ? path.replace(/\/+$/u, "") : path;
   return PATHS.has(trimmed.toLowerCase()) || (method === "GET" && (type === "Other" || type === "Image") && ICON.test(trimmed));
+}
+
+function streamedPath(url: string, method: string, type: string): boolean {
+  return STREAM_TYPES.has(type) && method === "GET" && STREAM_PATH.test(parts(url)?.[1] ?? "");
 }
 
 function sameSite(host: string, pageUrl: string): boolean {
@@ -65,5 +71,6 @@ export function knownCollector(url: string, method = "GET", pageUrl = ""): boole
 }
 
 export function background(type: string, url: string, method = "GET", pageUrl = ""): boolean {
-  return BACKGROUND_TYPES.has(type) || backgroundHost(url, pageUrl) || backgroundPath(url, method.toUpperCase(), type);
+  const verb = method.toUpperCase();
+  return BACKGROUND_TYPES.has(type) || backgroundHost(url, pageUrl) || backgroundPath(url, verb, type) || streamedPath(url, verb, type);
 }
