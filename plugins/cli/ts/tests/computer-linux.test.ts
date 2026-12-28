@@ -269,6 +269,7 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
 
 test("setup on KDE Plasma on Wayland drives that desktop without sway, reports the KWin status and turns nothing on", async () => {
   const b = box();
+  const sway = linuxTools.sway;
   linuxTools.sway = path.join(b.root, "nowhere", "sway");
   process.env.WAYLAND_DISPLAY = "wayland-0";
   process.env.XDG_CURRENT_DESKTOP = "KDE";
@@ -288,6 +289,13 @@ test("setup on KDE Plasma on Wayland drives that desktop without sway, reports t
   assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
   assert.equal(readRoute()?.chosen, "override");
   assert.equal(lines(b.out).at(-2), "  couldn't read the KWin status; ardia computer kwin-capture status says why");
+  linuxTools.sway = sway;
+  assert.equal(await run(b, ["setup", "--route", "agent-display"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.kind, "agent_display");
+  assert.ok(b.log("systemctl").includes("--user start ardia-agent-display.service"), b.log("systemctl").join("\n"));
+  assert.ok(!lines(b.out).some((line) => line.startsWith("KDE Plasma:")), b.out.join(""));
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected" });
 }, SLOW_MS);
 
 test("a runtime dir that isn't ours and private is refused", async () => {
