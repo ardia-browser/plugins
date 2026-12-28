@@ -2905,7 +2905,8 @@ helper's files are checked again right before `install.sh` runs.
   it there), any other Wayland desktop, or no graphical session: `agent-display`.
 
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
-session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
+session), it reads `systemctl --user show-environment`, which holds the graphical session's. That includes Plasma's
+`XDG_MENU_PREFIX`, without which `kwin-capture on` rebuilds KDE's cache and KWin doesn't find the grant. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never
 evaluates them, and drops a line it can't decode. `setup --route desktop|agent-display` overrides detection (a forced
 `desktop` on a Wayland desktop ardia doesn't know turns the Wayland backend on and is recorded as `wayland`). Only

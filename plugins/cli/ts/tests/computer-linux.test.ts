@@ -50,6 +50,7 @@ test("over ssh the session comes from systemctl --user show-environment, and the
   assert.equal(ssh.SSH_CONNECTION, "x");
   assert.deepEqual(sessionOf({ DISPLAY: ":5" }, shown), { DISPLAY: ":5" });
   assert.deepEqual(sessionOf({ HOME: "/h" }, "HOME=/h\nPATH=/bin\n"), { HOME: "/h" });
+  assert.equal(sessionOf({}, "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\nXDG_MENU_PREFIX=plasma-\n").XDG_MENU_PREFIX, "plasma-");
 }, SLOW_MS);
 
 test("systemd's $'…' escaping is decoded without being evaluated, and a value with a space survives", () => {
