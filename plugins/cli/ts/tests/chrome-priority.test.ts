@@ -31,7 +31,7 @@ test.skipIf(process.platform !== "darwin" || chrome === undefined)("macOS doesn'
   const argv = (...words: string[]) => ["browse", "--port", String(place.port), "--session", "priority", ...words];
   try {
     expect(await rig.run(PROGRAM, argv("open", `${rig.siteUrl}/plain`), place)).toMatchObject({ exit: 0, err: "" });
-    const rows = spawnSync("ps", ["-Aeo", "pri=,command="], { encoding: "utf8" }).stdout.split("\n");
+    const rows = spawnSync("ps", ["-Aeo", "pri=,command="], { encoding: "utf8", timeout: 10_000 }).stdout.split("\n");
     const tabs = rows.filter((row) => row.includes("--type=renderer") && row.includes(path.basename(place.cwd))).map((row) => Number.parseInt(row, 10));
     expect(tabs.length).toBeGreaterThan(0);
     expect(Math.min(...tabs)).toBeGreaterThan(STARVED_ON_MAC);
