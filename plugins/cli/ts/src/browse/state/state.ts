@@ -503,6 +503,8 @@ export class State extends Refs implements temptabs.TempTabState {
     for (const listener of [...this.onNavigated]) listener(targetId, url);
   }
 
+  readonly remembered = new Set<{ target: string; lost: LostTab }>();
+
   asLost(targetId: string): LostTab {
     return {
       target: targetId,
@@ -517,18 +519,15 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   backTo(targetId: string | null): void {
-    try {
-      this.current = targetId;
-    } catch (error) {
-      if (!(error instanceof BrowseError)) throw error;
-      this.currentTarget = targetId;
-    }
+    if (targetId !== this.currentTarget) this.registry.noteUsingSurely(this.instance, targetId);
+    this.currentTarget = targetId;
   }
 
   forgetTarget(targetId: string): void {
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
     const lost = this.asLost(targetId);
+    for (const one of this.remembered) if (one.target === targetId) one.lost = lost;
     this.tabWindows.delete(targetId);
     this.pages.delete(targetId);
     if (![...this.pages.values()].some((other) => other.overrides?.has("Ardia.setLeanMode"))) {

@@ -6,7 +6,7 @@ export type Opening = { activate: boolean; created?: (targetId: string) => void;
 
 export async function openingTab<T>(state: State, opening: Opening, open: (created: (targetId: string) => void) => Promise<T>): Promise<T> {
   await state.connect();
-  let goBack = () => {};
+  let goBack: WayBack = { take: () => {}, drop: () => {} };
   let made: string | null = null;
   try {
     const value = await open((targetId) => {
@@ -20,7 +20,7 @@ export async function openingTab<T>(state: State, opening: Opening, open: (creat
   } catch (error) {
     const targetId = made as string | null;
     if (targetId === null) throw error;
-    if (opening.activate) goBack();
+    if (opening.activate) goBack.take();
     state.tabOpenFailed(targetId);
     await shield(async () => {
       const app = state.appTabs.get(targetId);
@@ -34,18 +34,24 @@ export async function openingTab<T>(state: State, opening: Opening, open: (creat
       }
     });
     throw error;
+  } finally {
+    goBack.drop();
   }
 }
 
-function wayBack(state: State, made: string): () => void {
+type WayBack = { take: () => void; drop: () => void };
+
+function wayBack(state: State, made: string): WayBack {
   const { current, pinnedTarget, lostTab } = state;
-  const lost = current === null ? null : state.asLost(current);
-  return () => {
+  const old = current === null ? null : { target: current, lost: state.asLost(current) };
+  if (old !== null) state.remembered.add(old);
+  const take = () => {
     const lostMeanwhile = state.lostTab !== null && state.lostTab !== lostTab && state.lostTab.target !== made;
     if (state.current !== made && (state.current !== null || lostMeanwhile)) return;
     const gone = current !== null && !state.pinTab && !state.targetInfos.has(current);
     state.backTo(gone ? null : current);
-    state.lostTab = gone ? lost : lostTab;
+    state.lostTab = gone && old !== null ? old.lost : lostTab;
     if (state.pinTab && (state.pinnedTarget === made || state.pinnedTarget === null)) state.pinnedTarget = pinnedTarget;
   };
+  return { take, drop: () => void (old !== null && state.remembered.delete(old)) };
 }

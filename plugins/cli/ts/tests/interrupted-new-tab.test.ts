@@ -71,18 +71,6 @@ describe("a tab whose page doesn't load is closed again", () => {
     state.mustCloseTask?.stop.abort();
   });
 
-  test("a selection that can't be written down keeps the page's error and still goes back", async () => {
-    const { state } = session((method) => {
-      if (method === "Target.createTarget") return { targetId: "MADE" };
-      return method === "Page.navigate" ? { errorText: "net::ERR_CONNECTION_REFUSED" } : undefined;
-    });
-    state.registry.noteUsing = (_, target) => {
-      if (target === "TARGET") throw new BrowseError("The tab registry stayed locked by another process for 5 s; try again", null, "lock_busy");
-    };
-    await expect(dispatch(ctxOf(state, "window"), "window", ["new", NEXT])).rejects.toThrow("ERR_CONNECTION_REFUSED");
-    expect([state.current, state.pinnedTarget, state.opened.has("MADE")]).toEqual(["TARGET", "TARGET", false]);
-  });
-
   test("a queued tab is closed once the registry lock is free again", async () => {
     const { state, browser } = session(() => undefined);
     let tries = 0;
@@ -97,7 +85,7 @@ describe("a tab whose page doesn't load is closed again", () => {
     expect(browser.sent.filter((one) => one.method === "Target.closeTarget").map((one) => one.params)).toEqual([{ targetId: "MADE" }]);
   });
 
-  for (const when of ["while the tab is created", "before the new tab is the session's", "after the new tab is the session's"] as const) {
+  for (const when of ["while the tab is created", "before the new tab is the session's", "after the new tab is the session's", "right after its app tab became known"] as const) {
     test(`the session still follows its tab when Ardia replaced it ${when}`, async () => {
       let state: State;
       const replaced = () => state.forgetTarget("TARGET");
@@ -107,11 +95,12 @@ describe("a tab whose page doesn't load is closed again", () => {
           return { targetId: "MADE" };
         }
         if (method !== "Page.navigate") return undefined;
-        if (when === "after the new tab is the session's") replaced();
+        if (when === "right after its app tab became known") state.appTabs.set("TARGET", "tab-old");
+        if (when !== "while the tab is created") replaced();
         return { errorText: "net::ERR_CONNECTION_REFUSED" };
       });
       state = made.state;
-      state.appTabs.set("TARGET", "tab-old");
+      if (when !== "right after its app tab became known") state.appTabs.set("TARGET", "tab-old");
       state.pinTab = false;
       state.pinnedTarget = null;
       if (when === "before the new tab is the session's") {

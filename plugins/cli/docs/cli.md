@@ -3648,6 +3648,8 @@ Its page core (slice D3: `browse/state/page.ts`, `state.ts`, `refs.ts`, `apptabs
   leaves it open. `tab new`, `window new`, `click --new-tab`
   and a script's tab helpers also close the tab they made when its page doesn't load or the command is interrupted, and
   leave the session on the tab it was on. A failed `open` keeps its tab, which is then the session's.
+  When another process keeps the tab registry locked for over 5 s, the session's tab and the end of a close are written
+  down as soon as the lock is free, before any later write of the session (`Registry.owe`).
 - `tab new` and `window new` with global page setup (`--enable`, `--init-script`, `--capture-console`) answer
   `unsupported` until the init-script slice lands, as `open` does.
 - Three more TypeScript-only metric flags, `tab_close_interrupted`, `dialog_dismissed_after_failure` and

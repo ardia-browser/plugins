@@ -3,7 +3,7 @@ import { Cancelled, currentSignal, sleep, untilCancelled, withSignal } from "../
 import { log } from "../daemon/log.ts";
 import { BrowseError, Gated, OutcomeUnknown } from "../daemon-errors.ts";
 import { tokenHex } from "../tokens.ts";
-import { type Instance, nonceOf, type Registry } from "./registry.ts";
+import { type Instance, lockBusy, nonceOf, type Registry } from "./registry.ts";
 import type { Listener } from "./state.ts";
 
 export const CLOSE_TIMEOUT = 3.0;
@@ -240,8 +240,8 @@ export async function closeUntracked(state: TempTabState, targetId: string): Pro
   }
 }
 
-function lockBusy(error: unknown): false {
-  if (error instanceof BrowseError && error.code === "lock_busy") return false;
+function openWhileLocked(error: unknown): false {
+  if (lockBusy(error)) return false;
   throw error;
 }
 
@@ -250,7 +250,7 @@ async function retryCloses(state: TempTabState): Promise<void> {
   let delay = RETRY_FIRST;
   while (pending.size > 0) {
     for (const targetId of [...pending]) {
-      if (await closeQueued(state, targetId).catch(lockBusy)) {
+      if (await closeQueued(state, targetId).catch(openWhileLocked)) {
         pending.delete(targetId);
         state.reservedCloses?.delete(targetId);
         state.forgetTarget(targetId);
@@ -285,14 +285,15 @@ export async function drain(state: TempTabState): Promise<void> {
       if (state.connected) await closeMarked(state, state.registry.nonces(state.instance), false);
     });
   } catch (error) {
-    if (!(error instanceof Cancelled)) throw error;
+    if (!(error instanceof Cancelled) && !lockBusy(error)) throw error;
   } finally {
     clearTimeout(timer);
   }
   for (const targetId of [...pending]) {
     try {
       state.registry.noteTemporary(state.instance, targetId);
-    } catch {
+    } catch (error) {
+      if (lockBusy(error)) break;
       continue;
     }
     pending.delete(targetId);
