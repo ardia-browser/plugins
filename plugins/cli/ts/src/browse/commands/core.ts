@@ -12,7 +12,7 @@ import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state
 import { type State, targetScope } from "../state/state.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
-import { arrival, arriving, attach, settled } from "../changes/observe.ts";
+import { activeWatch, arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
@@ -232,10 +232,18 @@ export async function startNavigation(page: Page, url: string, timeout: number, 
   }
 }
 
+async function keepWatching(page: Page): Promise<void> {
+  try {
+    await activeWatch.get(page)?.resume();
+  } catch (error) {
+    if (sessionGone(error) || error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
+  }
+}
+
 async function sendNavigate(ctx: Ctx, page: Page, url: string): Promise<Record<string, unknown>> {
   let result: Record<string, unknown>;
   try {
-    result = await startNavigation(page, url, ctx.timeout);
+    result = await startNavigation(page, url, ctx.timeout, () => keepWatching(page));
   } catch (error) {
     if (error instanceof NavigationRefused) {
       throw new BrowseError(`Ardia's policy only lets the ardia command open web pages (http, https, data, about:blank); ${url} isn't one`, null, "policy_refused");

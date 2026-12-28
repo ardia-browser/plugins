@@ -279,6 +279,13 @@ export class NetworkWatch {
     }
   }
 
+  async resume(): Promise<void> {
+    if (!this.watching || this.page.networkOn || this.page.networkWatched) return;
+    await this.page.send("Network.enable", { maxTotalBufferSize: WATCH_BUFFER, maxResourceBufferSize: WATCH_BUFFER });
+    this.page.networkWatched = true;
+    this.enabledHere = false;
+  }
+
   busy(): boolean {
     const now = monotonic();
     let swept = false;

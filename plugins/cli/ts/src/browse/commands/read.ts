@@ -316,9 +316,9 @@ export async function cmdDiff(ctx: Ctx, argv: string[]): Promise<Result> {
     const shots: Uint8Array[] = [];
     const texts: string[] = [];
     for (const url of positional.slice(0, 2)) {
-      const until = (options["wait_until"] as string | undefined) || "load";
-      const open = () => navigate(ctx, page, normalizeUrl(url), until);
-      await (until === "load" ? arriving(ctx, page, open) : open());
+      const until = options["wait_until"] as string | undefined;
+      const open = () => navigate(ctx, page, normalizeUrl(url), until || "load");
+      await (until ? open() : arriving(ctx, page, open));
       const [text] = await take(ctx.state, page, {
         compact: Boolean(options["compact"]),
         depth: options["depth"] ? intArg(options["depth"] as string) : null,

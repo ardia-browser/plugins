@@ -5,7 +5,7 @@ import "./libc-loaded.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import type { State } from "../src/browse/state/state.ts";
-import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
+import { cdpError, FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 
@@ -37,11 +37,14 @@ const NAVIGATIONS: Record<string, string[]> = {
   reload: [],
   a11y: [NEXT],
   "diff url": ["url", NEXT, PAGE],
+  "diff url --wait-until load": ["url", NEXT, PAGE, "--wait-until", "load"],
 };
+const AT_LOAD = "diff url --wait-until load";
 
-function arrives(traffic: Traffic): { state: State; notes: string[]; watching: () => number } {
+function arrives(traffic: Traffic, lostSession = false): { state: State; browser: FakeBrowser; notes: string[]; watching: () => number } {
   const notes: string[] = [];
   let loads = 0;
+  let lose = lostSession;
   let state: State;
   const arrive = (session: string | null, url: string) => {
     const page = [...state.pages.values()].find((one) => one.session === session);
@@ -60,6 +63,10 @@ function arrives(traffic: Traffic): { state: State; notes: string[]; watching: (
   const browser = new FakeBrowser((method, params, session) => {
     if (method === "Target.createTarget") return { targetId: "MADE" };
     if (method === "Page.getNavigationHistory") return { currentIndex: 1, entries: [{ url: PAGE }, { url: PAGE }, { url: PAGE }] };
+    if (method === "Page.navigate" && lose) {
+      lose = false;
+      return cdpError(method, "Session with given id not found.");
+    }
     if (method === "Page.navigate") return { loaderId: arrive(session, String(params["url"])) };
     if (method === "Page.reload") arrive(session, PAGE);
     if (method === "Runtime.callFunctionOn" && String(params["functionDeclaration"]).includes("history.go")) arrive(session, NEXT);
@@ -74,7 +81,7 @@ function arrives(traffic: Traffic): { state: State; notes: string[]; watching: (
   state.current = "TARGET";
   state.opened.add("TARGET");
   state.topCommand = "script";
-  return { state, notes, watching: () => state.listeners.length };
+  return { state, browser, notes, watching: () => state.listeners.length };
 }
 
 async function run(state: State, name: string, options: Record<string, unknown> = {}): Promise<number> {
@@ -82,13 +89,13 @@ async function run(state: State, name: string, options: Record<string, unknown> 
   const command = name.split(" ")[0] as string;
   const started = performance.now();
   await dispatch(new Ctx(state, options, "/", {}, null, command), command, NAVIGATIONS[name] as string[]).catch((error: unknown) => {
-    if (!["a11y", "diff url"].includes(name)) throw error;
+    if (!["a11y", "diff url", AT_LOAD].includes(name)) throw error;
   });
   return performance.now() - started;
 }
 
 describe("a navigation in a script returns once the page it reached has settled", () => {
-  for (const name of Object.keys(NAVIGATIONS)) {
+  for (const name of Object.keys(NAVIGATIONS).filter((one) => one !== AT_LOAD)) {
     test(`${name} waits for a request the page started before it loaded`, async () => {
       const { state, notes, watching } = arrives(lateFetch);
       const before = watching();
@@ -98,10 +105,32 @@ describe("a navigation in a script returns once the page it reached has settled"
     });
   }
 
-  test("--no-changes keeps returning at load", async () => {
-    const { state, notes } = arrives(lateFetch);
-    await run(state, "open", { no_changes: true });
-    expect(notes).toEqual([]);
+  test("--no-changes and an explicit --wait-until load keep returning at load", async () => {
+    for (const [name, options] of [["open", { no_changes: true }], [AT_LOAD, {}]] as const) {
+      const { state, browser, notes } = arrives(lateFetch);
+      await run(state, name, options);
+      expect(notes).toEqual([]);
+      expect(browser.methods()).not.toContain("Network.enable");
+    }
+  });
+
+  test("a navigation sent again on a new session is watched there from its start", async () => {
+    const { state, browser, notes } = arrives(lateFetch, true);
+    await run(state, "open");
+    expect(notes).toEqual(["answered"]);
+    const sent = browser.sent.filter((one) => ["Network.enable", "Page.navigate"].includes(one.method));
+    expect(sent.map((one) => one.method)).toEqual(["Network.enable", "Page.navigate", "Network.enable", "Page.navigate"]);
+    expect(sent[2]?.session).toBe(sent[3]?.session as string);
+    expect(sent[3]?.session).not.toBe(sent[1]?.session as string);
+  });
+
+  test("back checks the history entry after the watch is set up, right before it moves", async () => {
+    const { state, browser } = arrives(lateFetch);
+    await run(state, "back");
+    const methods = browser.methods();
+    const checked = methods.indexOf("Page.getNavigationHistory");
+    expect(methods.lastIndexOf("Network.enable")).toBeLessThan(checked);
+    expect(methods[checked + 1]).toMatch(/^(Runtime|Page)\./u);
   });
 });
 

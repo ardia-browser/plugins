@@ -46,8 +46,7 @@ const EMPTY_DOCUMENT = { root: { nodeId: 1, backendNodeId: 1, nodeType: 9, nodeN
 
 type Message = NonNullable<ReturnType<typeof parse>>;
 
-function addedSince(message: Message): Record<string, unknown> | null {
-  if (watchesNetwork(message)) return {};
+function frameProbe(message: Message): Record<string, unknown> | null {
   if (message.method !== "Runtime.callFunctionOn") return null;
   const source = ((message.params ?? {}) as Record<string, unknown>)["functionDeclaration"];
   if (source === PAGE_FIRST_FRAME) return { result: { type: "boolean", value: true } };
@@ -125,6 +124,7 @@ export class ReplayConn {
   private readonly position = new Map<string, number>();
   private cursor = 0;
   private lastEmit: number;
+  private readonly watched = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stall: ReturnType<typeof setTimeout> | null = null;
   private hoistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -252,10 +252,12 @@ export class ReplayConn {
       this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: LOADED, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));
       return;
     }
-    const drawn = found ? null : addedSince(message);
-    if (drawn !== null) {
+    const watches = watchesNetwork(message) && !this.watched.has(session);
+    if (watchesNetwork(message)) this.watched.add(session);
+    const added = found ? null : watches ? {} : frameProbe(message);
+    if (added !== null) {
       this.hooks.note("synthesized", form);
-      this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: drawn, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));
+      this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: added, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));
       return;
     }
     if (!found) {
