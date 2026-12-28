@@ -1074,6 +1074,10 @@ export class State extends Refs implements temptabs.TempTabState {
       if (this.pages.get(page.targetId) !== page || !this.targetInfos.has(page.targetId)) throw detachedError(page.url);
       try {
         await page.attach(this.browser as Browser);
+        if (this.pages.get(page.targetId) !== page) {
+          page.dropSession();
+          throw detachedError(page.url);
+        }
         return attempt > 1;
       } catch (error) {
         const ended = error instanceof CdpError && envelopeGone(error);

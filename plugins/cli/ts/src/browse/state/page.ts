@@ -367,6 +367,7 @@ export class Page {
       } catch (error) {
         if (error instanceof Cancelled || error instanceof OutcomeUnknown || error instanceof CdpTimeout) {
           this.dropSession();
+          flag("setup_session_dropped", true);
           throw error;
         }
         if (!ignorable(error)) throw error;
@@ -445,7 +446,6 @@ export class Page {
     this.needsEnable = true;
     this.needsRestore = true;
     this.restoring = null;
-    flag("setup_session_dropped", true);
     if (session !== null && browser !== null) {
       browser.send("Target.detachFromTarget", { sessionId: session }, { timeout: DETACH_WAIT, signal: null }).catch(() => {});
     }

@@ -765,7 +765,7 @@ is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refu
 address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. A copy that has to load its page (`--fresh`,
 or a source still loading its first page) gets as long as `open` gives a page, 25 s unless `AGENT_BROWSER_DEFAULT_TIMEOUT`
 says otherwise, while Ardia lists it without one; any other gets 3 s. That limit includes the time Ardia takes to answer,
-and an unanswered look-up doesn't end the wait for a copy last seen loading. If Ardia ends the session's connection to the
+plus at most 1 s for a last look at a page that shows something but keeps loading, and an unanswered look-up doesn't end the wait for a copy last seen loading. If Ardia ends the session's connection to the
 copy meanwhile, the session attaches again. The answer names the address the copy ended on, with `redirected` and
 `requestedUrl` as `open` does. When its page doesn't come, or the clone is
 interrupted, Ardia is asked to close the copy; the answer, or the next command's after an interruption, says if it stays. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is

@@ -13,7 +13,7 @@ import { type State, targetScope } from "../state/state.ts";
 import { Front, keepShown, whileInFront } from "../state/front.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
-import { activeWatch, arrival, arriving, attach, settled, TimedOut, within } from "../changes/observe.ts";
+import { activeWatch, arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
@@ -106,18 +106,13 @@ function stillLoadingNote(timeout: number): string {
 }
 
 export async function firstPageOf(page: Page, left: number, timeout: number): Promise<string | null> {
-  const deadline = monotonic() + left;
   const blank = () => page.url === "" || page.url === "about:blank";
   const loaded = async (): Promise<boolean> => {
     try {
       await page.refreshFrames(true);
     } catch (error) {
       if (!quiet(error) || (error as BrowseError).code !== "tab_detached") throw error;
-      const rest = deadline - monotonic();
-      if (rest <= 0) return false;
-      await within(page.state.reattach(page), rest).catch((late: unknown) => {
-        if (!(late instanceof TimedOut)) throw late;
-      });
+      await page.state.reattach(page);
       return false;
     }
     if (blank()) return false;

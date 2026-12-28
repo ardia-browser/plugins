@@ -13,6 +13,7 @@ import { monotonic } from "../state/wait.ts";
 import { describeRedirect, firstPageOf, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
 import { whileInFront } from "../state/front.ts";
+import { TimedOut, within } from "../changes/observe.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
 import { openingTab } from "./opening.ts";
@@ -80,6 +81,7 @@ export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background":
 const CLONE_ONLY = ["tab", "foreground", "fresh"];
 export const CLONE_WAIT = 3.0;
 export const CLONE_POLL = 0.1;
+const CLONE_GRACE = 1.0;
 const CLOSED = "so the copy was closed";
 
 export function cloneParams(options: Record<string, unknown>, session: string): Record<string, unknown> {
@@ -133,9 +135,13 @@ export async function copyTarget(
   let loadedBy = began;
   let loading = false;
   for (;;) {
-    await state.refreshTargets();
-    const left = Math.max(0, last - now());
-    const seen = await appTabMap(state, Math.min(WINDOWS_TIMEOUT * 2, left), (rows) => {
+    const left = () => Math.max(0, last - now());
+    if (left() > 0) {
+      await state.refreshTargets(left()).catch((error: unknown) => {
+        if (!quiet(error)) throw error;
+      });
+    }
+    const seen = await appTabMap(state, Math.min(WINDOWS_TIMEOUT * 2, left()), (rows) => {
       const row = rows.find((one) => one.id === clone);
       loading = !preserved && row !== undefined && typeof row["targetId"] !== "string" && !isErrorPageUrl(row["url"]);
     }).catch((error: unknown) => {
@@ -174,10 +180,11 @@ async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Pr
   const late = (seconds: number) => `the copy's page was still loading after ${formatG(Math.round(seconds))}s`;
   if (target === null) return { target, problem: loading ? late(waited) : `this session couldn't reach the copy's page within ${formatG(Math.round(waited))}s` };
   if (!loadsItself) return { target, note: null, landed: null };
+  const inTime = <T>(work: Promise<T>) => within(work, Math.max(0, began + timeout + CLONE_GRACE - monotonic()));
   state.tabOpening(target);
   try {
-    const page = await state.page(target);
-    const note = await firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout);
+    const page = await inTime(state.page(target));
+    const note = await inTime(firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout));
     const url = page.url;
     const redirect = describeRedirect(requested, url);
     const title = redirect === null ? "" : await titleOf(state, target, timeout - (monotonic() - began));
@@ -185,6 +192,7 @@ async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Pr
   } catch (error) {
     state.tabOpenFailed(target);
     state.forgetTarget(target);
+    if (error instanceof TimedOut) return { target: null, problem: late(timeout) };
     if (!(error instanceof BrowseError) || (error.code !== "timeout" && error.code !== "navigation_failed")) throw error;
     return { target: null, problem: error.code === "timeout" ? late(timeout) : "the copy's page failed to load" };
   }
