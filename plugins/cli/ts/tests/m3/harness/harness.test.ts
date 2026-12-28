@@ -290,6 +290,14 @@ describe("divergences", () => {
     expect(compared(shaped(python, {}, names), shaped(ts, {}, names), LIVE)).toEqual([]);
   });
 
+  test("only the whole-document read the daemon used to send drops out of a comparison", () => {
+    const read = (params: Record<string, unknown>): Item[] => [["mark", 1], ["out", message({ id: 1, method: "DOM.getDocument", sessionId: "S", params })]];
+    const names = namesFor({});
+    const nothing: Item[] = [["mark", 1]];
+    expect(compared(shaped(read({ depth: -1, pierce: true }), {}, names), shaped(nothing, {}, names), LIVE)).toEqual([]);
+    expect(compared(shaped(read({ depth: 1, pierce: true }), {}, names), shaped(nothing, {}, names), LIVE).length).toBeGreaterThan(0);
+  });
+
   test("only world handles lose their object id", () => {
     const call = { functionDeclaration: "function () { return this.go(); }", arguments: [], returnByValue: true, awaitPromise: true };
     const python: Item[] = [["mark", 2], ["out", message({ id: 1, method: "Runtime.callFunctionOn", sessionId: "S", params: { ...call, objectId: "CONTROLLER-1" } })]];

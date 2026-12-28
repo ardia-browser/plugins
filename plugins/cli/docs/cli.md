@@ -855,7 +855,9 @@ tree as is, without compaction, so the report and the refs it gives come from th
   (`overflow: hidden` or `clip`, as a collapsed accordion), is dropped, so an invisible toast or a closed panel
   can't read as the page saying something. Controls inside stay (an `opacity: 0` checkbox over its label is real);
   `visibility: hidden` and `display: none` are already out of the accessibility tree. Screen-reader-only text
-  (1px, clipped) stays, since it is what the page means to say. Closed shadow roots are probed too. A script
+  (1px, clipped) stays, since it is what the page means to say. Closed shadow roots are probed too, when the probe saw
+  a likely host: a custom element, or an empty `div`-like element with a box. A page whose only closed roots sit on
+  elements with content of their own isn't searched by a snapshot. When there is one, a script
   (`browse/js/snapshot.closed-hosts.js.txt`) lists the elements that may hold one: custom elements without an open
   root, and elements that can hold a shadow root (`div`, `section`, `span`, `article`, `p`, a heading, …) with a box
   that draw none of their own text or children, or have a child that names a slot. `DOM.describeNode` asks about each
@@ -965,8 +967,8 @@ POST http://127.0.0.1:8792/api/events → 200
   (`browse/js/changes.view-watch.js.txt`) saw no DOM change and no input, focus, scroll, toggle, load or media event,
   and the address, title, viewport, form values and style rules are the same. The page is read again when in doubt:
   after an `eval`, a `set`, a `cdp` call or a dialog, with a frame, with an animation or a player with controls
-  running, or with a closed shadow root, which the observer can't see into (found the same way a snapshot finds
-  them; one on a `div`-like element that shows its own content through the default slot is missed, and a change
+  running, or with a closed shadow root, which the observer can't see into (found by the same script a snapshot
+  uses, run without the probe's check for a likely host; one on a `div`-like element that shows its own content through the default slot is missed, and a change
   inside it alone is listed with the next action). A change none of these see (an ARIA state a custom element sets through `ElementInternals`) is listed with
   the next action.
 - **URL and title** of the session's tab, when they changed. The URLs keep their path and query, but the values of

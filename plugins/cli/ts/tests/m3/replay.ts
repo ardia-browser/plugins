@@ -1,5 +1,5 @@
 import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../src/browse/js/index.ts";
-import { type Entry, parse, replaceAll, requestForm } from "./canon.ts";
+import { type Entry, parse, replaceAll, requestForm, retiredDocumentRead } from "./canon.ts";
 
 type Recorded = {
   index: number;
@@ -59,10 +59,6 @@ function synthesize(message: Message): Record<string, unknown> | null {
   const params = (message.params ?? {}) as Record<string, unknown>;
   if (message.method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return NO_DOCUMENT;
   return null;
-}
-
-function retired(message: Message): boolean {
-  return message.method === "DOM.getDocument" && ((message.params ?? {}) as Record<string, unknown>)["pierce"] === true;
 }
 
 function answerBody(item: Outgoing | null): string | null {
@@ -157,7 +153,7 @@ export class ReplayConn {
       if (entry.k === "out" && entry.m !== undefined) {
         const message = parse(replaceAll(entry.m, from, to));
         if (!message || message.id === undefined || !message.method) return;
-        if (retired(message)) {
+        if (retiredDocumentRead(message)) {
           unsent.add(message.id);
           return;
         }

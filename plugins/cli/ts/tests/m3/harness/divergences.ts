@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../../src/browse/js/index.ts";
-import type { Message } from "../canon.ts";
+import { type Message, retiredDocumentRead } from "../canon.ts";
 import { load, type Rewrite } from "./normalize.ts";
 import { BROWSE_LIBRARY } from "./paths.ts";
 
@@ -229,7 +229,7 @@ export class Rewriter implements Rewrite {
     if (this.names.has("oopif-auto-attach") && method === "Target.setAutoAttach") return null;
     if (this.names.has("first-frame") && method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PAGE_FIRST_FRAME || params["functionDeclaration"] === PAGE_DRAWS)) return null;
     if (this.names.has("view-watch") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === CHANGES_VIEW_WATCH) return null;
-    if (this.names.has("closed-hosts") && ((method === "DOM.getDocument" && params["pierce"] === true) || (method === "Runtime.callFunctionOn" && params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS))) return null;
+    if (this.names.has("closed-hosts") && (retiredDocumentRead(message) || (method === "Runtime.callFunctionOn" && params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS))) return null;
     if (this.names.has("shadow-pierce") && method === "DOM.describeNode" && params["pierce"] === true) return null;
     if (this.names.has("shadow-pierce") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return null;
     if (this.names.has("temp-tab-marker") && method === "Target.createTarget" && String(params["url"] ?? "").startsWith(TEMP_MARKER)) {

@@ -79,6 +79,11 @@ export function redactedText(text: string): string {
   return redacted === message ? text : JSON.stringify(redacted);
 }
 
+export function retiredDocumentRead(message: Message): boolean {
+  const params = (message.params ?? {}) as Record<string, unknown>;
+  return message.method === "DOM.getDocument" && params["depth"] === -1 && params["pierce"] === true;
+}
+
 export function requestForm(message: Message): string {
   const { id: _id, ...rest } = redactSecrets(message);
   return canonical(rest);
