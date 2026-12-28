@@ -208,10 +208,11 @@ describe("a tab the browser makes after its request ran out of time", () => {
   test("is closed when the command was interrupted", async () => {
     const stop = new AbortController();
     const running = withSignal(stop.signal, () => newTab(ctxOf(state, "window"), null));
-    const ended = expect(running).rejects.toBeInstanceOf(Cancelled);
+    const ended = running.catch((error: unknown) => error);
     await until(() => answer !== null);
     stop.abort();
-    await ended;
+    expect(await ended).toBeInstanceOf(Cancelled);
+    expect(browser.awaitsLate).toBe(false);
     await until(() => browser.awaitsLate);
     answer?.({ result: { targetId: "LATE" } });
     await until(() => closed().length > 0 && state.mustClose.size === 0);
