@@ -115,6 +115,11 @@ async function setup(io: CommandIo, argv: readonly string[]): Promise<number> {
   const parsed = parseArgs("ardia computer setup", argv, linuxSpecs());
   if (!parsed.ok) return parseFailed(io, parsed);
   if (!supported()) return fail(io, "unsupported_platform", [UNSUPPORTED]);
+  const noLauncher = await guarded(io, async () => {
+    ardiaCommand();
+    return undefined;
+  });
+  if (noLauncher !== undefined) return noLauncher;
   if (linux()) {
     const wanted = parsed.values.get("route");
     return linuxSetup(io, typeof wanted === "string" ? wanted : undefined);
