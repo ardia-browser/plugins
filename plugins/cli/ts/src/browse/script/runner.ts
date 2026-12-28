@@ -18,7 +18,7 @@ export function overBytes(text: string, limit: number): boolean {
 export const RESULT_LIMIT = 64 * 1024 * 1024;
 export const STATE_LIMIT = 16 * 1024 * 1024;
 
-export type StartMessage = { type: "start"; source: string; state: string; readBatch: number; stateLimit: number; repl?: boolean; spill?: number };
+export type StartMessage = { type: "start"; source: string; state: string; readBatch: number; stateLimit: number; repl?: boolean; spill?: number; show?: boolean };
 export const SPILL_CHARS = 8192;
 export const SPILL_PREVIEW_CHARS = 2000;
 export type ReplyMessage = { type: "reply"; id: number; answer: string };
@@ -230,7 +230,7 @@ export function startRunner(link: RunnerLink): void {
       return;
     }
     const spill = typeof message.spill === "number" && Number.isFinite(message.spill) && message.spill > 0 ? message.spill : 0;
-    deliver("run", fn, JSON.stringify({ state: message.state, spill, preview: SPILL_PREVIEW_CHARS }));
+    deliver("run", fn, JSON.stringify({ state: message.state, spill, preview: SPILL_PREVIEW_CHARS, show: message.show === true }));
   });
 }
 

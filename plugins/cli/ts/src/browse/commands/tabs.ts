@@ -8,8 +8,8 @@ import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull } from "..
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
-import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab, wantsShow } from "./core.ts";
-import { Ctx } from "./ctx.ts";
+import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
+import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
 import { openingTab } from "./opening.ts";

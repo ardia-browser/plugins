@@ -11,7 +11,7 @@ import { cappedCutAt, OUTPUT_CAP, pyValue, type ReadDelta, Result } from "../dae
 import { AS_TEXT, content, savedBodyLine, TAKES_OUT } from "../outfile.ts";
 import { add, failedStep, flag } from "../metrics.ts";
 import { wellFormed, writeAllFd } from "../paths.ts";
-import { Ctx } from "./ctx.ts";
+import { Ctx, wantsShow } from "./ctx.ts";
 import { asksHelp, hooks, register } from "./index.ts";
 import { canonical, own } from "../engine/command.ts";
 import { type NavOrigins, navSuccessor, noteOrigins, staleMatches } from "../engine/heal.ts";
@@ -34,7 +34,6 @@ import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta, textArgs } from "./read-page.ts";
 import { parseReadUrls } from "./read-urls.ts";
-import { wantsShow } from "./core.ts";
 import { cmdTab, TAB_FLAGS } from "./tabs.ts";
 import { splitlines, trimSpace } from "../../util/space.ts";
 import { groupThousands } from "../../util/numbers.ts";

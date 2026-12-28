@@ -94,3 +94,7 @@ export class Ctx {
 }
 
 export type Handler = (ctx: Ctx, argv: string[]) => Promise<Result>;
+
+export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
+  return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
+}

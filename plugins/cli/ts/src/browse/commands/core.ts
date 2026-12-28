@@ -10,11 +10,12 @@ import { flag } from "../metrics.ts";
 import { detachedError, type Page, quiet } from "../state/page.ts";
 import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state/apptabs.ts";
 import { type State, targetScope } from "../state/state.ts";
+import { Front, whileShowing } from "../state/front.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
 import { activeWatch, arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
-import { Ctx } from "./ctx.ts";
+import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
 import { noteLanded, OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
@@ -311,8 +312,12 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
   }
 }
 
-export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
-  return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
+export async function showInPlace(ctx: Ctx, page: Page): Promise<void> {
+  if (!(await engineOffscreen(ctx.state, page.targetId))) await showTab(ctx, page, false);
+}
+
+export function frontFor(ctx: Ctx): Front {
+  return new Front(wantsShow(ctx, {}), ctx.state.config.browseFd, (page) => showInPlace(ctx, page));
 }
 
 async function createProfileTarget(state: State, profile: string): Promise<{ targetId: string; appTabId: string }> {
@@ -547,6 +552,11 @@ export async function showTab(ctx: Ctx, given: Page, handOff = true): Promise<Pa
     if (!handOff) throw new Usage(OPEN_HERE_OFFSCREEN);
     page = await leaveOffscreen(ctx, page);
   }
+  return whileShowing(ctx.state.config.browseFd, page, () => bringForward(ctx, page));
+}
+
+async function bringForward(ctx: Ctx, page: Page): Promise<Page> {
+  page.shownAt = 0;
   const now = () => performance.now() / 1000;
   const deadline = now() + 5;
   let nudge = 0;

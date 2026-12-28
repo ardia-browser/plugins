@@ -54,6 +54,7 @@
   let stateCheckedAt = 0;
   let spillAt = 0;
   let previewChars = 2000;
+  let showTabs = false;
   let outCount = 0;
   let replCapture = null;
   let runLogs = [];
@@ -1792,6 +1793,7 @@
     if (opts.background === true) argv.push("--background");
     if (opts.lean === true) argv.push("--lean");
     if (opts.instantMotion === true) argv.push("--instant-motion");
+    if (opts.show === true) argv.push("--show");
     if (resolved !== null && resolved.startsWith("-")) argv.push("--", resolved);
     const req = { argv, parallelTab: true };
     if (opts.activate === true) req.activate = true;
@@ -1834,7 +1836,7 @@
       return true;
     });
     if (match) {
-      const handle = makePageHandle(match, Boolean(match.openedBySession ?? match.owned));
+      const handle = await attached(match, opts);
       const tr = pageTrackers.get(handle);
       if (tr) tr.reused = true;
       return handle;
@@ -1931,12 +1933,17 @@
   };
   const listTabs = async () => ((await browse("tab", "list")).data || {}).tabs || [];
   const useTab = async (tab) => (await browse("tab", tabIdOf(tab))).data;
-  const attachTab = async (ref) => {
+  const attached = async (facts, options) => {
+    const handle = makePageHandle(facts, Boolean(facts.openedBySession ?? facts.owned));
+    if (showTabs || (plainObject(options) && options.show === true)) await request("show", { target: facts.targetId });
+    return handle;
+  };
+  const attachTab = async (ref, options) => {
     const needle = String(ref == null ? "" : ref).trim();
     if (!needle) throw new TypeError("attachTab(ref) requires a non-empty tabId, targetId, label, URL, or title");
     const all = await listTabs();
     const exact = all.find((t) => t.targetId === needle || t.tabId === needle || t.id === needle || t.label === needle);
-    if (exact) return makePageHandle(exact, Boolean(exact.openedBySession ?? exact.owned));
+    if (exact) return attached(exact, options);
     const needleLower = needle.toLowerCase();
     const matches = all.filter((t) => String(t.url || "").toLowerCase().includes(needleLower) || String(t.title || "").toLowerCase().includes(needleLower));
     if (matches.length === 0) throw new Error(`No tab matched ${JSON.stringify(needle)}`);
@@ -1944,8 +1951,7 @@
       const choices = matches.slice(0, 5).map((t) => `[${t.tabId || t.targetId}] ${t.title || t.url}`).join(", ");
       throw new Error(`Multiple tabs matched ${JSON.stringify(needle)}: ${choices}; pass a tabId or targetId`);
     }
-    const found = matches[0];
-    return makePageHandle(found, Boolean(found.openedBySession ?? found.owned));
+    return attached(matches[0], options);
   };
   const attachActiveTab = async () => {
     const answer = await browse("tab", "active");
@@ -2551,6 +2557,7 @@
     }
     spillAt = REPL && typeof given.spill === "number" ? given.spill : 0;
     previewChars = typeof given.preview === "number" && given.preview > 0 ? given.preview : 2000;
+    showTabs = given.show === true;
     runLogs = [];
     runLogChars = 0;
     replCapture = null;

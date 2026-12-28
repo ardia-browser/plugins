@@ -6,6 +6,7 @@ import { LIBRARY, PAGE_FOCUS_INSIDE } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { whereAppHas } from "./apptabs.ts";
 import { firstFrame } from "./frames-drawn.ts";
+import { comeForward } from "./front.ts";
 import * as oopif from "./oopif.ts";
 import { CONSOLE_LIMIT, consoleEntry, ERROR_LIMIT, errorEntry, type Json, NetworkLog, record, Ring } from "./records.ts";
 import type { State } from "./state.ts";
@@ -797,12 +798,13 @@ export class Page {
   }
 
   async requireVisible(): Promise<void> {
-    if (await this.takesInput()) return;
+    if ((await comeForward(this)) || (await this.takesInput())) return;
     const tab = this.state.tabId(this.targetId);
     throw new BrowseError(this.showHint(), { tabId: tab, use: `ardia browse tab ${tab} --show` }, "tab_hidden");
   }
 
   async focusElement(element: Element): Promise<void> {
+    await comeForward(this);
     await firstFrame(this);
     try {
       await this.send("DOM.focus", { backendNodeId: element.backendId }, { session: this.sessionFor(element.frame) });
