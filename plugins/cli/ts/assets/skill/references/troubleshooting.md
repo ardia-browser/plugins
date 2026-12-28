@@ -71,8 +71,10 @@ the method, say to update Ardia and what to do until then (ask the user to attac
 `screenshot` instead of `record`, `storage local|session` or `eval` instead of cookies and `state`). Ask the user to
 update Ardia rather than retrying.
 
-`download`, `wait --download`, `set permission` and `clipboard read|write` are different: Ardia's current engine
-blocks them on the browser target on purpose, since they would change downloads or permissions for every profile.
+`download` and `wait --download` save a download from the current tab. One that a new tab or popup starts isn't seen.
+
+`set permission` and `clipboard read|write` are different, and so are `download` and `wait --download` on an Ardia that
+can't redirect one tab's downloads: Ardia's current engine blocks them on the browser target on purpose, since they would change downloads or permissions for every profile.
 They fail with exit 1, `code: "policy_refused"` and `data.reason` `on the browser target`, and the message says it is
 blocked on purpose and gives `Instead:` what to do. Updating Ardia doesn't lift it, so don't ask the user to update and
 don't retry: ask the user to save the file or allow the permission themselves (`download`'s message also says how to

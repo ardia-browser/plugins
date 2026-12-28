@@ -24,6 +24,7 @@ import { flag } from "../metrics.ts";
 import { parseRef } from "../state/refs.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
+import { saveTabDownload } from "../state/tab-downloads.ts";
 import { canUseNativeInput, MAX_CLICK_BATCH_DELAY_MS, MAX_CLICK_BATCH_POINTS, nativeText } from "../state/tabtools.ts";
 import { newTab } from "./core.ts";
 import { openingTab } from "./opening.ts";
@@ -961,15 +962,18 @@ async function fetchAgain(ctx: Ctx, url: string): Promise<Buffer> {
   return Buffer.from(String(got["data"]), "base64");
 }
 
-export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | null, destination: string | null, timeout: number): Promise<string> {
+export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | null, destination: string | null, timeout: number, page: Page | null = null): Promise<string> {
   await ctx.state.connect();
   const folder = destination ? path.dirname(destination) : fs.mkdtempSync(path.join(os.tmpdir(), "ardia-browse-download-"));
   let release: (cleanup?: number | null) => Promise<void>;
   try {
     release = await ctx.state.holdDownloads(folder);
   } catch (error) {
-    if (error instanceof Gated) throw error.during(trigger ? "download" : "wait --download");
-    throw error;
+    if (!(error instanceof Gated)) throw error;
+    const saved = await saveTabDownload(ctx.state, page ?? (await ctx.state.page()), trigger, destination, folder, timeout);
+    if (saved === null) throw error.during(trigger ? "download" : "wait --download");
+    ctx.state.reportedDownload(saved.guid);
+    return saved.target;
   }
   const seen: { guid?: unknown; name?: string; url?: string } = {};
   let finish: (state: string) => void = () => {};
@@ -1017,7 +1021,7 @@ async function cmdDownload(ctx: Ctx, argv: string[]): Promise<Result> {
   const [, args] = parse(argv);
   need(args, 2, "download <selector> <path>");
   const [page, element] = await resolve(ctx, args[0] as string);
-  await waitDownload(ctx, () => click(page, element, ctx.humanize), ctx.path(args[1] as string), ctx.timeout);
+  await waitDownload(ctx, () => click(page, element, ctx.humanize), ctx.path(args[1] as string), ctx.timeout, page);
   return new Result({ path: args[1] }, `✓ Downloaded to ${args[1]}`);
 }
 

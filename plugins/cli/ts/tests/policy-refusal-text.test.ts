@@ -134,19 +134,17 @@ test("the help says these commands need Ardia 0.2.49 or later, which an update f
   }
 });
 
-test("the help says download, wait --download and set permission are blocked on purpose by the current Ardia, and that an update doesn't lift it", () => {
+test("the help says set permission is blocked on purpose, and download only where one tab cannot be redirected", () => {
   const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/gu, " ");
   const overview = flat(commandHelp("--all"));
-  expect(overview).toContain("download, wait --download and set permission (and clipboard read|write) are the exception");
+  expect(overview).toContain("set permission (and clipboard read|write) are the exception, and so are download and wait --download on an Ardia that can't redirect one tab's downloads");
   expect(overview).toContain("blocks them on the browser target on purpose");
   expect(overview).toContain("updating Ardia doesn't lift it");
   expect(overview).not.toMatch(/media\|permission/u);
   expect(overview).not.toContain("upload, download,");
   const download = flat(commandHelp("download"));
-  expect(download).toContain("blocks on purpose");
-  expect(download).toContain("the reason `on the browser target`");
-  expect(download).toContain("updating doesn't lift it");
-  expect(download).toContain("for wait --download, ask the user to download it");
+  expect(download).toContain("only one tab's downloads are redirected");
+  expect(download).toContain("An Ardia that can't redirect one tab fails with policy_refused");
   expect(download).not.toContain("Both need Ardia 0.2.49");
   const set = flat(commandHelp("set"));
   expect(set).toContain("(Browser.setPermission). Ardia's current engine blocks that on the browser target on purpose");

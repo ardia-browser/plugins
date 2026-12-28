@@ -1683,8 +1683,9 @@ nothing about updating, since the code can't tell an update would help. Nothing 
 changes. `set viewport` isn't one of them: the policy allows `Emulation.setDeviceMetricsOverride` with a width,
 height, scale and mobile on a tab the session opened and took off-screen.
 
-`download`, `wait --download`, `set permission` and `clipboard read|write` are the exception, and an update doesn't help
-them. They send `Browser.setDownloadBehavior` or `Browser.setPermission` on the browser target, and since
+`set permission` and `clipboard read|write` are the exception, and an update doesn't help them. `download` and
+`wait --download` are too when Ardia can't redirect one tab's downloads (`tabs.setInterceptors`, below). They send
+`Browser.setDownloadBehavior` or `Browser.setPermission` on the browser target, and since
 ardia-browser/ardia #5922 (first in v0.2.50-nightly.3) the engine's token policy refuses those there on purpose
 (`ac_cli_token_policy.cc`; `spec/control-socket.md`, "Private stays private on the token connection too"): they would
 change downloads or permissions for every profile, private ones included. They fail with exit 1,
@@ -1696,6 +1697,15 @@ user to download the file; for `set permission`, ask the user to allow it when t
 `with browserContextId` and `on a token connection` read the same way (`ON_PURPOSE_REASONS`). An Ardia from 0.2.49 until #5922 allows these commands, and one older than 0.2.49 refuses
 them with no reason and the update message above.
 
+When the engine refuses `Browser.setDownloadBehavior`, `download` and `wait --download` save through the tab instead
+(`ts/src/browse/state/tab-downloads.ts`): `tabs.setInterceptors` redirects that one tab's downloads to a new
+`ardia-browse-download-*` folder beside the destination, `tabs.getInterceptors` says when the file is there, it's moved to the
+path, and the tab gets back the download policy it had. No other tab or profile changes. A download that a new tab or
+popup starts isn't seen, and a second wait on the same tab fails with `download_busy`.
+Like the browser-wide route, it takes the first new download in the tab, whatever started it. If the policy can't be put
+back, the file is still saved, a notice says where the tab's next downloads go, the folder keeps the old policy in
+`.ardia-previous-policy.json`, and the next `download` or `wait --download` in the tab restores it. The same goes for a wait whose process died.
+
 | Command | Needs |
 | --- | --- |
 | `cookies get\|set\|clear`, `cookies set --curl` | `Network.getCookies`, `Network.setCookie`, `Network.clearBrowserCookies` |
@@ -1704,7 +1714,7 @@ them with no reason and the update message above.
 | `set offline`, `set headers` | `Network.emulateNetworkConditions`, `Network.setExtraHTTPHeaders` |
 | `set credentials`, `network route` | `Fetch.enable` (and `Fetch.fulfillRequest`, `failRequest`, `continueRequest`) |
 | `upload` | `DOM.setFileInputFiles` (the paths are resolved against the current directory and must be files) |
-| `download <sel> <path>`, `wait --download [path]` | `Browser.setDownloadBehavior` with `allowAndName` into the destination's folder and `eventsEnabled`, then `default` again (`wait --download` waits for the next download that starts after it; `download` clicks and saves). Blocked on purpose by the current engine, see above |
+| `download <sel> <path>`, `wait --download [path]` | `Browser.setDownloadBehavior` with `allowAndName` into the destination's folder and `eventsEnabled`, then `default` again (`wait --download` waits for the next download that starts after it; `download` clicks and saves). Where the engine refuses it, `tabs.setInterceptors` for the one tab, see above |
 | `highlight` | `Overlay.enable`, `Overlay.highlightNode` |
 | `clipboard copy\|paste` | `Input.dispatchKeyEvent` with the `copy`/`paste` editing commands |
 | `clipboard read\|write` | `Browser.setPermission`. Blocked on purpose by the current engine, see above |
