@@ -383,7 +383,7 @@ export class McpServer {
       const named = effective.profile !== undefined ? JSON.stringify({ profile: effective.profile }) : "";
       const wantC = effective.container !== undefined ? JSON.stringify(effective.container.toLowerCase()) : "null";
       preambleLines.push(
-        `{ const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } ${named === "" ? "" : `else { await openTab(null, ${named}); } `}}`,
+        `{ const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.targetId ?? _match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } ${named === "" ? "" : `else { await openTab(null, ${named}); } `}}`,
       );
     }
     const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
