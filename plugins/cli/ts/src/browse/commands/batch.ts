@@ -29,7 +29,7 @@ import { attach, beginBatch, endBatch, flushBatch, hasPendingReaction, reactionW
 import type { Report } from "../changes/report.ts";
 import { parseRef, type Ref } from "../state/refs.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
-import { openDialog } from "../changes/dialogs.ts";
+import { DialogBlocked, openDialog } from "../changes/dialogs.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta, textArgs } from "./read-page.ts";
@@ -1218,7 +1218,7 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     if (options["bail"] && (outcome.code === "dialog_blocked" || openDialog(ctx.state) !== null)) {
       flag("batch_bailed_on_dialog", true);
-      const why = [...ctx.state.pages.values()].some((page) => page.dialog !== null) ? DIALOG_BAIL : DIALOG_ANSWERED_BAIL;
+      const why = error instanceof DialogBlocked && error.answered && openDialog(ctx.state) === null ? DIALOG_ANSWERED_BAIL : DIALOG_BAIL;
       for (const rest of runs.slice(index + 1)) outcomes.push({ command: isSensitiveCommand(rest, ctx.state) ? maskSensitiveCommand(rest) : rest, success: false, result: null, error: why, code: "not_run", text: null });
       break;
     }

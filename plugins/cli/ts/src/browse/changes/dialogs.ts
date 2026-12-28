@@ -33,30 +33,29 @@ export function dialogAdvice(dialog: Json): string {
   return `answer it with ${answer} or \`ardia browse dialog dismiss\`, then go on`;
 }
 
+function blockedText(type: string, message: string, dialog: Json, action: string, landed: boolean, answered: boolean): string {
+  const shown = message ? ` saying "${message}"` : "";
+  if (answered) {
+    return landed
+      ? `${action} opened a JavaScript ${type} dialog${shown}, and something else already answered it. The rest of ${action} was stopped, so check the page before running it again`
+      : `A JavaScript ${type} dialog${shown} opened on this tab before ${action} was sent, and something else already answered it. Check the page, then run ${action} again`;
+  }
+  const lead = landed
+    ? `${action} opened a JavaScript ${type} dialog${shown}, and the page is frozen until it's answered`
+    : `A JavaScript ${type} dialog${shown} is open on this tab, and the page is frozen until it's answered, so ${action} wasn't sent`;
+  return `${lead}. Nothing answers it automatically: ${dialogAdvice(dialog)}`;
+}
+
 export class DialogBlocked extends BrowseError {
-  constructor(dialog: Json, action: string, landed: boolean, answered = false) {
+  constructor(
+    dialog: Json,
+    action: string,
+    landed: boolean,
+    readonly answered = false,
+  ) {
     const type = String(dialog["type"] ?? "dialog");
     const message = text(dialog["message"]);
-    const shown = message ? ` saying "${message}"` : "";
-    const data = { dialog: { type, message, defaultPrompt: dialog["defaultPrompt"] ?? null }, landed };
-    if (answered) {
-      super(
-        landed
-          ? `${action} opened a JavaScript ${type} dialog${shown}, and something else already answered it. The rest of ${action} was stopped, so check the page before running it again`
-          : `A JavaScript ${type} dialog${shown} opened on this tab before ${action} was sent, and something else already answered it. Check the page, then run ${action} again`,
-        data,
-        "dialog_blocked",
-      );
-      return;
-    }
-    const lead = landed
-      ? `${action} opened a JavaScript ${type} dialog${shown}, and the page is frozen until it's answered`
-      : `A JavaScript ${type} dialog${shown} is open on this tab, and the page is frozen until it's answered, so ${action} wasn't sent`;
-    super(
-      `${lead}. Nothing answers it automatically: ${dialogAdvice(dialog)}`,
-      data,
-      "dialog_blocked",
-    );
+    super(blockedText(type, message, dialog, action, landed, answered), { dialog: { type, message, defaultPrompt: dialog["defaultPrompt"] ?? null }, landed }, "dialog_blocked");
   }
 }
 

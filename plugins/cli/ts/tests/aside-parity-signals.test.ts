@@ -398,6 +398,19 @@ describe("State records async steering signals", () => {
     expect(state.drainSignals().lines).toEqual([]);
   });
 
+  test("a dialog that closed isn't called still open because another one replaced it", async () => {
+    const state = freshState(false);
+    const page = fakePage(state);
+    state.pages.set("T1", page as never);
+    page.dialogEvents = 1;
+    state.onPageEvent(page as never, "Page.javascriptDialogOpening", { type: "confirm", message: "First?" });
+    page.dialogEvents = 3;
+    page.dialog = { type: "prompt", message: "Second?" };
+    state.onPageEvent(page as never, "Page.javascriptDialogOpening", { type: "prompt", message: "Second?" });
+    await expect(refuseIfDialog(page as never, "`click`")).rejects.toThrow("Second?");
+    expect(state.drainSignals()).toEqual({ lines: ['dialog opened in tab t1: confirm "First?"'], openDialog: false });
+  });
+
   test("inside a script a receipt the agent never sees doesn't swallow the notice", () => {
     const state = freshState();
     state.topCommand = "script";
