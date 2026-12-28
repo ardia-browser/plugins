@@ -67,6 +67,18 @@ document.getElementById("swap").addEventListener("click", () => {
 document.getElementById("flipper").addEventListener("click", () => { document.getElementById("flip").type = "text"; });
 </script>`;
 
+const CHIPS = `<!doctype html><title>Chips</title><style>li, .row { display: flex; justify-content: space-between }</style><main><form>
+<div><div role="grid"><span role="row"><span role="gridcell">a@example.com <button type="button" aria-label="Click to remove email"><i>cancel</i></button></span></span><span role="row"><span role="gridcell">b@example.com <button type="button" aria-label="Click to remove email"><i>cancel</i></button></span></span><input aria-label="Emails" required></div></div>
+<div><div style="display:flex"><div><div>Red</div><div role="button" aria-label="Remove Red"><svg width="9" height="9"></svg></div></div><div><input role="combobox" aria-label="Colours"></div></div><button type="button" aria-label="Clear all">c</button></div>
+<div><span>Tag one <button type="button">×</button></span><input aria-label="Tags" value="dra"></div>
+<div><span>831245 <button type="button">×</button></span><input aria-label="One-time code" autocomplete="one-time-code"></div>
+<div><input aria-label="New todo" required><ul><li>Buy milk <button type="button">Delete</button></li></ul></div>
+<div><input aria-label="Reply"><p style="display:inline-block">Nice post <button type="button">Edit</button> <button type="button">Delete</button></p></div>
+<div><span>Loose <button type="button">Remove</button></span><input aria-label="First"><input aria-label="Second"></div>
+<div><input aria-label="Coupon"><button type="button">Remove</button></div>
+<div><span>gone@example.com <button type="button" style="display:none">Remove</button></span><input aria-label="Hidden remove"></div>
+</form></main>`;
+
 const MANY = `<!doctype html><title>Many</title><main><div id="many"></div><table id="wide"><tbody><tr id="row"></tr></tbody></table>
 <table id="dup"><thead><tr><th>Price</th><th>Price 2</th><th>Price</th></tr></thead><tbody><tr><td>10</td><td>20</td><td>30</td></tr><tr style="display:none"><td>hidden</td><td>row</td></tr></tbody></table>
 <a id="long" class="link" href="/${"x".repeat(2000)}">long</a></main>
@@ -172,7 +184,7 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
     fs.mkdirSync(path.join(root, "home"));
     fs.mkdirSync(path.join(root, "data"), { mode: 0o700 });
     server = http.createServer((request, response) => {
-      const pages: Record<string, string> = { "/edge.html": EDGE, "/many.html": MANY, "/fields.html": FIELDS, "/hidden.html": HIDDEN_FIRST, "/reopen.html": REOPEN };
+      const pages: Record<string, string> = { "/edge.html": EDGE, "/chips.html": CHIPS, "/many.html": MANY, "/fields.html": FIELDS, "/hidden.html": HIDDEN_FIRST, "/reopen.html": REOPEN };
       const extra = pages[request.url ?? ""];
       if (extra !== undefined) {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(extra);
@@ -244,6 +256,25 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
     const filled = await browse(["batch", 'fill "Full name" "Ana Ruiz"', 'check "Accept terms"', 'find label "Accept terms" is checked']);
     expect(filled.status, filled.out + filled.err).toBe(0);
     expect(filled.out.trim().split("\n").at(-1)).toBe("true");
+  });
+
+  test("form lists the chips a field holds, and takes no other removable row for one (plugins#366)", async () => {
+    expect((await browse(["open", `${site}/chips.html`])).status).toBe(0);
+    const form = await browse(["form"]);
+    expect(form.status, form.err).toBe(0);
+    expect(form.out).toContain("form: 10 fields, 2 required, 1 required and empty, 2 invalid");
+    expect(form.out).toMatch(/textbox "Emails" \[required, invalid: .*\]: \(empty\) chips: "a@example.com", "b@example.com"\n/u);
+    expect(form.out).toMatch(/"Tags" \[ref=e[0-9]+\]: dra chips: "Tag one"\n/u);
+    expect(form.out).not.toContain("831245");
+    const json = await browse(["--json", "form"]);
+    const fields = JSON.parse(json.out).data.fields as { label: string; chips?: string[] }[];
+    expect(Object.fromEntries(fields.filter((field) => field.chips).map((field) => [field.label, field.chips]))).toEqual({
+      Emails: ["a@example.com", "b@example.com"],
+      Colours: ["Red"],
+      Tags: ["Tag one"],
+      "One-time code": ["••••"],
+    });
+    expect((await browse(["open", `${site}/page.html`])).status).toBe(0);
   });
 
   test("query reads cards and tables as rows", async () => {

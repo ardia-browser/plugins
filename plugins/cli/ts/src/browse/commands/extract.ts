@@ -21,6 +21,7 @@ export const SHOWN_VALUE = 120;
 export const QUERY_LIMIT = 50;
 export const QUERY_MAX = 500;
 export const CELL_TEXT = 300;
+export const CHIPS_SHOWN = 20;
 
 const FIELD_SELECTOR = [
   "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image])",
@@ -202,6 +203,40 @@ const FORM_SCAN = `(scope, all) => {
     walk(nodeRoot);
     return clean(chunks.join(" "));
   };
+  const chipBoxes = new Map();
+  const chipBox = (box) => {
+    let found = chipBoxes.get(box);
+    if (found === undefined) {
+      const removers = [...box.querySelectorAll("button, [role=button]")].filter((el) => {
+        const name = clean(el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent);
+        return (/^[\\u00d7\\u2715\\u2716\\u2a2fx]$/i.test(name) || (/\\b(remove|delete|deselect|unselect)\\b/i.test(name) && !/\\ball\\b/i.test(name))) && ardiaBrowse.visible(el);
+      });
+      found = { removers, fields: removers.length > 0 ? [...box.querySelectorAll(selector)].filter((el) => el.getAttribute("aria-hidden") !== "true" && shown(el)) : [] };
+      chipBoxes.set(box, found);
+    }
+    return found;
+  };
+  const chipText = (remover, box, input) => {
+    for (let item = remover.parentElement; item && item !== box && !item.contains(input); item = item.parentElement) {
+      const text = ownText(item, remover);
+      if (!text) continue;
+      const controls = [...item.querySelectorAll("button, [role=button], a[href]")].filter((el) => el !== remover && !remover.contains(el));
+      const row = item.getBoundingClientRect().width >= box.getBoundingClientRect().width * 0.9;
+      return controls.length > 0 || row ? "" : text;
+    }
+    return "";
+  };
+  const chipsOf = (el) => {
+    if (el.tagName !== "INPUT" || !["text", "email", "search", "tel", "url"].includes(el.type)) return [];
+    let box = el.parentElement;
+    for (let level = 0; level < 3 && box && !["FORM", "FIELDSET", "MAIN", "BODY"].includes(box.tagName); level += 1, box = box.parentElement) {
+      const { removers, fields } = chipBox(box);
+      if (removers.length === 0) continue;
+      if (fields.some((other) => other !== el && !other.contains(el))) return [];
+      return removers.map((remover) => chipText(remover, box, el)).filter(Boolean);
+    }
+    return [];
+  };
   const fieldFacts = fieldEls.map((el) => {
     const parts = [];
     if (el.getAttribute("aria-label")) parts.push(el.getAttribute("aria-label"));
@@ -245,6 +280,7 @@ const FORM_SCAN = `(scope, all) => {
       autocomplete: el.getAttribute("autocomplete") || "",
       options,
       optionLabels,
+      chips: chipsOf(el),
     };
   });
   const submitEls = [];
@@ -290,6 +326,7 @@ export type Field = {
   invalid: string;
   options: number | null;
   optionLabels?: string[] | null;
+  chips?: string[];
 };
 
 export type SubmitControl = { ref: string; label: string; disabled: boolean };
@@ -343,6 +380,10 @@ export function fieldLine(field: Field): string {
     value = field.value === "" ? ": (empty)" : `: ${shownValue(field.value)}`;
     if (field.optionLabels && field.optionLabels.length > 0) value += ` [options: ${field.optionLabels.map((item) => quoted(shownValue(item))).join(", ")}]`;
     else if (field.options !== null) value += ` (of ${field.options})`;
+    if (field.chips) {
+      const more = field.chips.length - CHIPS_SHOWN;
+      value += ` chips: ${field.chips.slice(0, CHIPS_SHOWN).map((item) => quoted(shownValue(item))).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+    }
   }
   return `- ${field.role}${label} [${marks.join(", ")}]${value}`;
 }
@@ -358,7 +399,7 @@ export function stopNote(stop: Stop): string {
 export function formSummary(fields: readonly Field[], stop: Stop = null): string {
   const required = fields.filter((field) => field.required).length;
   const invalid = fields.filter((field) => field.invalid).length;
-  const empty = fields.filter((field) => field.required && field.checked === null && field.value === "").length;
+  const empty = fields.filter((field) => field.required && field.checked === null && field.value === "" && !field.chips).length;
   const parts = [`${fields.length} field${fields.length === 1 ? "" : "s"}`];
   if (required) parts.push(`${required} required`);
   if (empty) parts.push(`${empty} required and empty`);
@@ -457,6 +498,7 @@ async function scanForm(ctx: Ctx, page: Page, frame: string, scope: string | nul
       const secret = secretFacts(row, isSecret(ctx.state, page, element.frame, startLoader, element.backendId));
       if (secret) markSecret(ctx.state, page, element.frame, startLoader, element.backendId);
       const ref = ctx.state.addRef(page, element, role, label);
+      const chips = Array.isArray(row["chips"]) ? row["chips"].map((item) => (secret || luhnCard(String(item)) ? MASKED : String(item))) : [];
       fields.push({
         ref,
         role,
@@ -471,6 +513,7 @@ async function scanForm(ctx: Ctx, page: Page, frame: string, scope: string | nul
         invalid: shownInvalid(row, secret),
         options: typeof row["options"] === "number" ? row["options"] : null,
         optionLabels: !secret && Array.isArray(row["optionLabels"]) ? row["optionLabels"].map((item) => (luhnCard(String(item)) ? MASKED : String(item))) : null,
+        ...(chips.length > 0 ? { chips } : {}),
       });
     }
     const submits: SubmitControl[] = [];

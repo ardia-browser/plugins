@@ -315,6 +315,10 @@ test("form lines show role, label, state, validation and ref, and mask secrets",
   expect(formSummary([field({}), field({ required: false, invalid: "", value: "x" })])).toBe("form: 2 fields, 1 required, 1 required and empty, 1 invalid");
   expect(formSummary([field({ required: false, invalid: "", value: "x" })], "fields")).toBe("form: 1 field; more past the first 200: narrow with -s <selector>");
   expect(formSummary([field({ required: false, invalid: "", value: "x" })], "candidates")).toBe("form: 1 field; stopped after 5,000 candidates: narrow with -s <selector>");
+  const chipped = field({ chips: ["a@example.com", "b@example.com"] });
+  expect(fieldLine(chipped)).toBe('- textbox "Email" [type=email, required, invalid: Please fill out this field., ref=e1]: (empty) chips: "a@example.com", "b@example.com"');
+  expect(fieldLine(field({ value: "c@", chips: Array.from({ length: 22 }, (_, index) => `t${index}`) }))).toEndWith(', "t19" and 2 more');
+  expect(formSummary([chipped, field({})])).toBe("form: 2 fields, 2 required, 1 required and empty, 2 invalid");
   expect(maskedValue({ type: "password", value: "hunter2", label: "Password" })).toBe("••••");
   expect(maskedValue({ type: "text", value: "4111 1111 1111 1111", label: "Number" })).toBe("••••");
   expect(maskedValue({ type: "text", value: "123456", label: "One-time code" })).toBe("••••");

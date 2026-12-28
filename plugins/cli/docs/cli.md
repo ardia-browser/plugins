@@ -1187,7 +1187,11 @@ line says so (`; more past the first 200: narrow with -s <selector>`, `--json`: 
 that hit the 5,000-candidate limit, even when it kept no field (`stopped after 5,000 candidates`). A widget role wrapped around a
 native field (`<div role="combobox"><input>`) lists the input, which holds the value (a button-type input inside doesn't
 count), and a control inside a disabled
-`fieldset` counts as disabled (`:disabled`). Each line's
+`fieldset` counts as disabled (`:disabled`). A text input that keeps its values as removable chips lists them after its
+own value (`: (empty) chips: "a@example.com"`, the first 20; all in `--json` as `chips`) and doesn't count as
+`required and empty`; an `invalid` mark stays, since that is what the page reports. A chip is text with its own visible
+button named remove, delete, deselect, unselect or `×`, within three levels of the input, in a box with no other field.
+Rows about as wide as that box, or with other controls, are a list rather than chips. Each line's
 ref is a real ref (`addRef`, followed across redraws like a snapshot's), so `fill @e11 …` works next. Telemetry:
 `form`, `form_fields`.
 
