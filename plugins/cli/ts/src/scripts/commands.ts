@@ -4,7 +4,7 @@ import { dumps, type JsonObject, type Value } from "../json.ts";
 import { errnoOf } from "../paths.ts";
 import type { ScriptsArgs } from "./args.ts";
 import { build, type Build } from "./build.ts";
-import { dataRoot, EndpointError, explicitDataRoot, requireControl } from "../control-file.ts";
+import { appDataRoot, EndpointError, explicitDataRoot, requireControl } from "../control-file.ts";
 import { describe, profileLines } from "./describe.ts";
 import { BrokenPipe, Interrupted, type Say } from "./output.ts";
 import { recordId } from "./records.ts";
@@ -92,7 +92,7 @@ function failure(error: unknown): string | undefined {
 }
 
 export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
-  const root = dataRoot(args.dataDir);
+  const root = appDataRoot(args.dataDir);
   const named = explicitDataRoot(args.dataDir) !== null;
   let built: Build | undefined;
   if (args.sub === "install") {
@@ -183,7 +183,7 @@ function printProfiles(out: Say, status: JsonObject | null, removed: boolean): n
 }
 
 export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
-  const root = dataRoot(args.dataDir);
+  const root = appDataRoot(args.dataDir);
   let trusted = explicitDataRoot(args.dataDir) !== null;
   if (!trusted) {
     try {
@@ -205,7 +205,7 @@ export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
     }
     if (note && !args.json) out.say(`repaired: ${note}`);
   }
-  const store = new Store(dataRoot(args.dataDir));
+  const store = new Store(root);
   let scripts: JsonObject[];
   let generation: bigint;
   let status: JsonObject | null;

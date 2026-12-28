@@ -50,7 +50,7 @@ export function legacyConfigDir(): string {
   return join(engine !== undefined && isAbsolute(engine) ? join(purePath(engine), "ardia") : gpuiConfigDir(), "config");
 }
 
-function present(path: string): boolean {
+export function present(path: string): boolean {
   try {
     lstatSync(path);
     return true;

@@ -2,7 +2,8 @@ import type { ArgValue } from "../argparse.ts";
 import { parseArgs } from "../argparse-env.ts";
 import { Cancelled } from "../browse/cdp/cancel.ts";
 import { EndpointError, resolve } from "../browse/endpoint.ts";
-import { dataRoot, interrupted } from "../control.ts";
+import { appDataRoot } from "../control-file.ts";
+import { interrupted } from "../control.ts";
 import { interruptsIgnored } from "../libc.ts";
 import { dumps } from "../json.ts";
 import { inert, toStderr } from "../printable.ts";
@@ -78,7 +79,7 @@ export async function runTestCommand(args: ScriptsArgs, out: Say): Promise<numbe
   const wait = Number(values.get("wait"));
   let built;
   try {
-    built = await build(file, true, [dataRoot(dataDir ?? undefined)], interrupted);
+    built = await build(file, true, [appDataRoot(dataDir ?? undefined)], interrupted);
   } catch (error) {
     if (!(error instanceof ScriptError)) throw error;
     return reportBuildError(out, json, file, error.message);
