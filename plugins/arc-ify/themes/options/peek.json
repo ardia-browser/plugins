@@ -1,0 +1,35 @@
+{
+  "light": {
+    "peekScrim": "#0000004D",
+    "peekScrimBorder": "#0000001A",
+    "smallWindowField": "#0E0F100F",
+    "smallWindowFieldHover": "#0E0F101A"
+  },
+  "dark": {
+    "peekScrim": "#0000004D",
+    "peekScrimBorder": "#FFFFFF33",
+    "smallWindowField": "#FAFBFF1A",
+    "smallWindowFieldHover": "#FAFBFF26"
+  },
+  "metrics": {
+    "peek": {
+      "inset": 0.1,
+      "insetX": 146,
+      "insetY": 12,
+      "radius": 8,
+      "shadowOpacity": 0.3,
+      "shadowBlur": 4,
+      "shadowY": 1,
+      "openResponse": 0.245,
+      "openDamping": 0.865,
+      "closeResponse": 0.225,
+      "closeDamping": 0.895
+    },
+    "smallWindow": {
+      "width": 1185,
+      "height": 832,
+      "minWidth": 300,
+      "minHeight": 360
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "layout": {
+    "migrationBanner": {
+      "until": "2026-12-22",
+      "title": "You have {days} days left to migrate Arf data.",
+      "titleOneDay": "You have 1 day left to migrate Arf data.",
+      "detail": "To keep your data, import your setup to Ardia, or export your data in Settings.",
+      "unit": "Days",
+      "unitOneDay": "Day",
+      "button": "Move to Ardia",
+      "colors": {
+        "fill": "#DB494A",
+        "badgeTop": "#853B3D",
+        "badgeBottom": "#55292D",
+        "badgeSeam": "#4A2224",
+        "text": "#FFFFFF",
+        "unit": "#FFB4B6",
+        "detail": "#FFB8B6",
+        "link": "#FFE9E8",
+        "button": "#FFFFFF",
+        "buttonText": "#141414"
+      }
+    }
+  }
+}
