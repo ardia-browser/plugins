@@ -1438,12 +1438,12 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   async findTab(ref: string): Promise<string> {
+    if (this.targetInfos.has(ref)) return ref;
     const labelled = this.labels.get(ref);
     if (labelled !== undefined) return labelled;
     for (const [targetId, tab] of this.tabIds) if (tab === ref && this.targetInfos.has(targetId)) return targetId;
     const shared = this.registry.targetOf(this.instance, ref);
     if (shared !== null && this.targetInfos.has(shared)) return shared;
-    if (this.targetInfos.has(ref)) return ref;
     const prefixed = targetByPrefix(this.targetInfos.keys(), ref);
     if (prefixed !== null) return prefixed;
     if (/^[0-9]+$/u.test(ref)) throw new Usage(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`, null, "tab_not_found");

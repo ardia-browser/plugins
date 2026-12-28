@@ -154,8 +154,13 @@ describe("browse open --profile and tab new --profile", () => {
 
 describe("tab list --profile", () => {
   test("keeps the tabs of a profile given by name or id, and says when there is none by that name", async () => {
+    let refusal: { code: string; message: string } | null = null;
+    let lookedUp = 0;
     const { dir } = await startControlServer((method) => {
-      if (method === "profiles.list") return [{ id: "p-personal", name: "Personal" }, { id: "p-work", name: "Work" }];
+      if (method === "profiles.list") {
+        lookedUp += 1;
+        return refusal === null ? [{ id: "p-personal", name: "Personal" }, { id: "p-work", name: "Work" }] : { error: refusal };
+      }
       if (method === "windows") {
         return [
           {
@@ -184,10 +189,23 @@ describe("tab list --profile", () => {
       return ((result.data as { tabs: { targetId: string }[] }).tabs ?? []).map((tab) => tab.targetId);
     };
     expect(await listed()).toEqual(["T-1", "T-2"]);
+    state.labels.set("T-2", "T-1");
+    expect(await state.findTab("T-2")).toBe("T-2");
+    state.labels.clear();
+    state.labels.set("t2", "T-1");
+    expect(await state.findTab("t2")).toBe("T-1");
+    state.labels.clear();
     expect(await listed("--profile", "work")).toEqual(["T-2"]);
     expect(await listed("--profile", "p-personal")).toEqual(["T-1"]);
     expect(await listed("--profile", "P-WORK")).toEqual(["T-2"]);
     await expect(listed("--profile", "Agents")).rejects.toThrow('No Ardia profile named "Agents"');
+    refusal = { code: "failed", message: "Ardia is busy." };
+    await expect(listed("--profile", "Work")).rejects.toThrow("Ardia is busy.");
+    lookedUp = 0;
+    expect(await listed("--profile", "p-work")).toEqual(["T-2"]);
+    expect(lookedUp).toBe(0);
+    refusal = { code: "unknown_method", message: "unknown method profiles.list" };
+    expect(await listed("--profile", "Work")).toEqual([]);
   });
 });
 
