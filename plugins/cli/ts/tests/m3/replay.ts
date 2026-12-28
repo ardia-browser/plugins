@@ -1,5 +1,5 @@
 import { PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../src/browse/js/index.ts";
-import { type Entry, parse, replaceAll, requestForm } from "./canon.ts";
+import { type Entry, parse, replaceAll, requestForm, watchesNetwork } from "./canon.ts";
 
 type Recorded = {
   index: number;
@@ -46,7 +46,8 @@ const EMPTY_DOCUMENT = { root: { nodeId: 1, backendNodeId: 1, nodeType: 9, nodeN
 
 type Message = NonNullable<ReturnType<typeof parse>>;
 
-function frameProbe(message: Message): Record<string, unknown> | null {
+function addedSince(message: Message): Record<string, unknown> | null {
+  if (watchesNetwork(message)) return {};
   if (message.method !== "Runtime.callFunctionOn") return null;
   const source = ((message.params ?? {}) as Record<string, unknown>)["functionDeclaration"];
   if (source === PAGE_FIRST_FRAME) return { result: { type: "boolean", value: true } };
@@ -251,7 +252,7 @@ export class ReplayConn {
       this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: LOADED, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));
       return;
     }
-    const drawn = found ? null : frameProbe(message);
+    const drawn = found ? null : addedSince(message);
     if (drawn !== null) {
       this.hooks.note("synthesized", form);
       this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: drawn, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));

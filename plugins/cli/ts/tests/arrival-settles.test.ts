@@ -1,0 +1,225 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import "./libc-loaded.ts";
+import { dispatch } from "../src/browse/commands/all.ts";
+import { Ctx } from "../src/browse/commands/ctx.ts";
+import type { State } from "../src/browse/state/state.ts";
+import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
+import { PROGRAM } from "./m3/daemon-helpers.ts";
+import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
+
+setDefaultTimeout(60_000);
+
+const PAGE = "http://127.0.0.1/page.html";
+const NEXT = "http://127.0.0.1/next.html";
+const SETTLE_LIMIT_MS = 1_500;
+const SLACK_MS = 1_500;
+
+type Traffic = (send: (method: string, params: Record<string, unknown>) => void, note: (what: string) => void) => void;
+
+const request = (id: string, type: string, name: string) => ({ requestId: id, type, frameId: "FRAME-MAIN", request: { url: `http://127.0.0.1/${name}`, method: "GET" } });
+
+const lateFetch: Traffic = (send, note) => {
+  send("Network.requestWillBeSent", request("late", "Fetch", "data"));
+  setTimeout(() => {
+    note("answered");
+    send("Network.loadingFinished", { requestId: "late" });
+  }, 250);
+};
+
+const NAVIGATIONS: Record<string, string[]> = {
+  open: [NEXT],
+  "tab new": ["new", NEXT],
+  "window new": ["new", NEXT],
+  back: [],
+  forward: [],
+  reload: [],
+  a11y: [NEXT],
+  "diff url": ["url", NEXT, PAGE],
+};
+
+function arrives(traffic: Traffic): { state: State; notes: string[]; watching: () => number } {
+  const notes: string[] = [];
+  let loads = 0;
+  let state: State;
+  const arrive = (session: string | null, url: string) => {
+    const page = [...state.pages.values()].find((one) => one.session === session);
+    if (page === undefined) throw new Error(`no page on ${session}`);
+    loads += 1;
+    const loader = `LOADER-${loads + 1}`;
+    const frame = page.mainFrame as string;
+    const send = (method: string, params: Record<string, unknown>) => state.onEvent(method, params, session);
+    setImmediate(() => {
+      send("Page.frameNavigated", { frame: { id: frame, loaderId: loader, url } });
+      traffic(send, (what) => notes.push(what));
+      for (const name of ["DOMContentLoaded", "load"]) send("Page.lifecycleEvent", { frameId: frame, loaderId: loader, name });
+    });
+    return loader;
+  };
+  const browser = new FakeBrowser((method, params, session) => {
+    if (method === "Target.createTarget") return { targetId: "MADE" };
+    if (method === "Page.getNavigationHistory") return { currentIndex: 1, entries: [{ url: PAGE }, { url: PAGE }, { url: PAGE }] };
+    if (method === "Page.navigate") return { loaderId: arrive(session, String(params["url"])) };
+    if (method === "Page.reload") arrive(session, PAGE);
+    if (method === "Runtime.callFunctionOn" && String(params["functionDeclaration"]).includes("history.go")) arrive(session, NEXT);
+    if (method === "Page.getFrameTree") {
+      const page = [...(state?.pages.values() ?? [])].find((one) => one.session === session);
+      const url = page?.url || PAGE;
+      return { frameTree: { frame: { id: "FRAME-MAIN", loaderId: `LOADER-${loads + 1}`, url, name: "" }, childFrames: [] } };
+    }
+    return undefined;
+  });
+  state = stateWith(browser);
+  state.current = "TARGET";
+  state.opened.add("TARGET");
+  state.topCommand = "script";
+  return { state, notes, watching: () => state.listeners.length };
+}
+
+async function run(state: State, name: string, options: Record<string, unknown> = {}): Promise<number> {
+  await state.page("TARGET");
+  const command = name.split(" ")[0] as string;
+  const started = performance.now();
+  await dispatch(new Ctx(state, options, "/", {}, null, command), command, NAVIGATIONS[name] as string[]).catch((error: unknown) => {
+    if (!["a11y", "diff url"].includes(name)) throw error;
+  });
+  return performance.now() - started;
+}
+
+describe("a navigation in a script returns once the page it reached has settled", () => {
+  for (const name of Object.keys(NAVIGATIONS)) {
+    test(`${name} waits for a request the page started before it loaded`, async () => {
+      const { state, notes, watching } = arrives(lateFetch);
+      const before = watching();
+      await run(state, name);
+      expect(notes[0]).toBe("answered");
+      expect(watching()).toBe(before);
+    });
+  }
+
+  test("--no-changes keeps returning at load", async () => {
+    const { state, notes } = arrives(lateFetch);
+    await run(state, "open", { no_changes: true });
+    expect(notes).toEqual([]);
+  });
+});
+
+describe("traffic that never ends doesn't hold a navigation", () => {
+  test("streams, images and beacons are passed by", async () => {
+    const { state } = arrives((send) => {
+      send("Network.requestWillBeSent", request("sse", "EventSource", "stream"));
+      send("Network.requestWillBeSent", request("ws", "WebSocket", "socket"));
+      send("Network.requestWillBeSent", request("img", "Image", "a.png"));
+      send("Network.requestWillBeSent", request("ping", "Ping", "beacon"));
+    });
+    expect(await run(state, "open")).toBeLessThan(SETTLE_LIMIT_MS);
+  });
+
+  test("a long-poll that is never answered stops holding it at the limit", async () => {
+    const { state } = arrives((send) => send("Network.requestWillBeSent", request("poll", "Fetch", "poll")));
+    const took = await run(state, "open");
+    expect(took).toBeGreaterThan(SETTLE_LIMIT_MS * 0.8);
+    expect(took).toBeLessThan(SETTLE_LIMIT_MS + SLACK_MS);
+  });
+
+  test("a page that polls all the time stops holding it at the limit", async () => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const { state } = arrives((send) => {
+      let polls = 0;
+      timer = setInterval(() => {
+        const id = `poll-${(polls += 1)}`;
+        send("Network.requestWillBeSent", request(id, "Fetch", "poll"));
+        send("Network.loadingFinished", { requestId: id });
+      }, 20);
+    });
+    try {
+      expect(await run(state, "open")).toBeLessThan(SETTLE_LIMIT_MS + SLACK_MS);
+    } finally {
+      clearInterval(timer);
+    }
+  });
+});
+
+const SETTLES_ITSELF: Record<string, string> = {
+  "commands/core.ts": 'await navigate(ctx, target, "about:blank");',
+  "auth/vault.ts": "if (!origins.has(originOfFrame(page, page.mainFrame) ?? \"\")) await navigate(ctx, page, meta[\"url\"]);",
+  "commands/read.ts": "await navigate(ctx, page, normalizeUrl(args[0] as string));",
+  "capture/network.ts": "await navigate(ctx, page, page.url);",
+  "capture/record.ts": "await navigate(ctx, page, normalizeUrl(args[2] as string));",
+};
+
+test("every command that opens an address says how its page settles", () => {
+  const root = path.join(import.meta.dirname, "..", "src", "browse");
+  const bare: [string, string][] = [];
+  for (const file of fs.readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"))) {
+    for (const line of fs.readFileSync(path.join(root, file), "utf8").split("\n")) {
+      if (/\bnavigate\(ctx, /u.test(line) && !/=> navigate\(ctx, /u.test(line)) bare.push([file, line.trim()]);
+    }
+  }
+  expect(Object.fromEntries(bare)).toEqual(SETTLES_ITSELF);
+  expect(bare).toHaveLength(Object.keys(SETTLES_ITSELF).length);
+});
+
+const chrome = browserPath();
+const ADD = `document.body.insertAdjacentHTML('beforeend', '<h2 class=late>late</h2>')`;
+
+describe.skipIf(chrome === undefined)("against a real browser", () => {
+  let rig: Rig;
+  let place: Place;
+  let site: ReturnType<typeof Bun.serve>;
+
+  beforeAll(async () => {
+    rig = await Rig.open(chrome as string);
+    place = await rig.place("arrival", "plain");
+    site = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      idleTimeout: 60,
+      async fetch(asked) {
+        const at = new URL(asked.url);
+        const delay = Number(at.searchParams.get("d"));
+        if (at.pathname === "/data") {
+          await Bun.sleep(delay);
+          return new Response("ok");
+        }
+        if (at.pathname === "/stream") return new Response(new ReadableStream({ start: (out) => out.enqueue(": open\n\n") }), { headers: { "content-type": "text/event-stream" } });
+        const go = `const go = () => fetch('/data?d=${delay}').then(() => ${ADD});`;
+        const start = at.searchParams.get("on") === "click" ? "b.onclick = go" : at.pathname === "/live" ? "new EventSource('/stream'); go()" : "go()";
+        return new Response(`<!doctype html><button id=b>b</button><script>${go} ${start}</script>`, { headers: { "content-type": "text/html" } });
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await rig?.run(PROGRAM, ["browse", "--port", String(place.port), "--session", "arrival", "close"], place).catch(() => undefined);
+    await place?.done();
+    site?.stop(true);
+    rig?.close();
+  });
+
+  test("late content is there after withTab, withTabs, goto, reload, back, forward and click, also beside a stream", async () => {
+    const source = `
+      const count = p => p.evaluate(() => document.querySelectorAll('.late').length);
+      const at = 'http://127.0.0.1:${site.port}';
+      const url = at + '/?d=250';
+      return {
+        withTab: await withTab(url, count),
+        withTabs: await withTabs([url, url + '&n=2'], ps => Promise.all(ps.map(count))),
+        goto: await withTab('about:blank', async p => { await p.goto(url); return count(p); }),
+        reload: await withTab(url, async p => { await p.reload(); return count(p); }),
+        history: await withTab(url, async p => {
+          await p.goto(url + '&n=3');
+          await p.back();
+          const back = await count(p);
+          await p.forward();
+          return [back, await count(p)];
+        }),
+        click: await withTab(url + '&on=click', async p => { await p.click('#b'); return count(p); }),
+        stream: await withTab(at + '/live?d=250', count),
+      };`;
+    const answer = await rig.run(PROGRAM, ["browse", "--port", String(place.port), "--session", "arrival", "script", "--close", "--json"], place, source);
+    expect({ exit: answer.exit, err: answer.err }).toEqual({ exit: 0, err: "" });
+    expect(JSON.parse(answer.out).data.value).toEqual({ withTab: 1, withTabs: [1, 1], goto: 1, reload: 1, history: [1, 1], click: 1, stream: 1 });
+  });
+});

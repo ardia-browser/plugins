@@ -1,3 +1,4 @@
+import { arriving } from "../changes/observe.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { type Page } from "../state/page.ts";
@@ -66,7 +67,6 @@ export async function cmdHistory(ctx: Ctx, _argv: string[]): Promise<Result> {
   const beforeLoader = page.loader(page.mainFrame);
   const beforeUrl = page.url;
   try {
-    await page.call(`() => { history.go(${step}); return true; }`, [], { frame: page.mainFrame });
     const moved = async (): Promise<boolean> => {
       if (page.navigations !== before) {
         try {
@@ -78,7 +78,10 @@ export async function cmdHistory(ctx: Ctx, _argv: string[]): Promise<Result> {
       }
       return page.url !== beforeUrl;
     };
-    await waitPageEvents(page, NAV_EVENTS, moved, ctx.timeout, 0.05, "the history navigation", (m, p) => isMainNavEvent(page, m, p));
+    await arriving(ctx, page, async () => {
+      await page.call(`() => { history.go(${step}); return true; }`, [], { frame: page.mainFrame });
+      await waitPageEvents(page, NAV_EVENTS, moved, ctx.timeout, 0.05, "the history navigation", (m, p) => isMainNavEvent(page, m, p));
+    });
   } catch (error) {
     if (borrowed !== null && trailBefore !== null && (page.navigations !== before || page.url !== beforeUrl)) {
       noteBorrowedStep(ctx.state, borrowed, step, trailBefore);
@@ -118,8 +121,10 @@ export async function cmdReload(ctx: Ctx, _argv: string[]): Promise<Result> {
   const before = page.navigations;
   const beforeLoader = page.loader(page.mainFrame);
   try {
-    await page.send("Page.reload", {});
-    await waitPageEvents(page, NAV_EVENTS, () => settled(page, before), ctx.timeout, 0.05, "the reload", (m, p) => isMainNavEvent(page, m, p));
+    await arriving(ctx, page, async () => {
+      await page.send("Page.reload", {});
+      await waitPageEvents(page, NAV_EVENTS, () => settled(page, before), ctx.timeout, 0.05, "the reload", (m, p) => isMainNavEvent(page, m, p));
+    });
   } catch (error) {
     await clearMissingFrameAfterError(ctx.state, page, before, beforeLoader, error);
     throw error;

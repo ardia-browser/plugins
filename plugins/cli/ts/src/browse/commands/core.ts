@@ -12,7 +12,7 @@ import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state
 import { type State, targetScope } from "../state/state.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
-import { arrival, attach, settled } from "../changes/observe.ts";
+import { arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
 import { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
@@ -418,7 +418,7 @@ export async function newTab(
   const opening = page;
   await withOpenModes(ctx, opening, async () => {
     await applyOpenOptions(ctx, opening);
-    if (url) await navigate(ctx, opening, normalizeUrl(url));
+    if (url) await arriving(ctx, opening, () => navigate(ctx, opening, normalizeUrl(url)));
   });
   if (show) page = await showTab(ctx, page);
   return page;
@@ -469,7 +469,7 @@ export async function leaveOffscreen(ctx: Ctx, page: Page): Promise<Page> {
     if (hadInstantMotion && !fresh.overrides.has("Animation.setPlaybackRate")) {
       await setInstantMotion(state, fresh, true);
     }
-    if (url) await navigate(ctx, fresh, normalizeUrl(url));
+    if (url) await arriving(ctx, fresh, () => navigate(ctx, fresh, normalizeUrl(url)));
   } catch (error) {
     try {
       await shield(() => putBack(state, old, label, pinned, made));
@@ -712,7 +712,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     await withOpenModes(ctx, target, async () => {
       if (!freshTab) await applyOpenOptions(ctx, target);
       if (reporting) await settled(target, () => navigate(ctx, target, url as string));
-      else if (url && !freshTab) await navigate(ctx, target, url);
+      else if (url && !freshTab) await arriving(ctx, target, () => navigate(ctx, target, url));
     }, freshTab ? { lean: false, motion: false } : undefined);
   } catch (error) {
     if (url !== null && !(error instanceof ConnectionLost) && state.frames.has(target.targetId)) {

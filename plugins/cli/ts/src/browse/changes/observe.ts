@@ -1125,6 +1125,20 @@ export async function settled<T>(page: Page, run: () => Promise<T>, fast = false
   }
 }
 
+export async function arriving<T>(ctx: Ctx, page: Page, run: () => Promise<T>): Promise<T> {
+  if (ctx.options["no_changes"]) return run();
+  const watch = new NetworkWatch(page);
+  try {
+    await watch.start();
+    const value = await run();
+    const loaded = page.navigations;
+    await watch.settle(() => navigationBusy(page, loaded), true);
+    return value;
+  } finally {
+    await watch.stop();
+  }
+}
+
 export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView: View | null = null): Promise<Report | null> {
   const state = ctx.state;
   let nodes: Node[];
