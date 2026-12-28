@@ -84,6 +84,13 @@ export function retiredDocumentRead(message: Message): boolean {
   return message.method === "DOM.getDocument" && params["depth"] === -1 && params["pierce"] === true;
 }
 
+export function slotSearchAnswer(message: Message): Record<string, unknown> | null {
+  const params = (message.params ?? {}) as Record<string, unknown>;
+  if (message.method === "DOM.enable" && params["includeWhitespace"] === "none") return {};
+  if (message.method === "DOM.performSearch" && params["query"] === "<slot>") return { searchId: "", resultCount: 0 };
+  return message.method === "DOM.discardSearchResults" ? {} : null;
+}
+
 export function requestForm(message: Message): string {
   const { id: _id, ...rest } = redactSecrets(message);
   return canonical(rest);

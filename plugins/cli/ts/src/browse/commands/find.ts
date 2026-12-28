@@ -432,7 +432,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
     if (viaText !== null) acted.notice = [viaText, acted.notice].filter(Boolean).join("\n");
     return acted;
   }
-  const text = await page.call(TEXT_OF, [element], { frame: element.frame });
+  const text = await page.call(TEXT_OF, [element], { frame: element.frame, read: true });
   return new Result({ ref: `@${ref}`, text }, String(text ?? ""), true);
 }
 

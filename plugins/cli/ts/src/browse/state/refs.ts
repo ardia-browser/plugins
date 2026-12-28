@@ -329,7 +329,7 @@ export abstract class Refs {
     const element = await page.resolveBackend(ref.backend, ref.frame, `@${refId}`);
     let gone: string;
     if (element === null) gone = "the element is no longer in the page";
-    else if (!(await page.call("(el) => el.isConnected", [element], { frame: ref.frame }))) gone = "the element was removed from the page";
+    else if (!(await page.call("(el) => el.isConnected", [element], { frame: ref.frame, read: true }))) gone = "the element was removed from the page";
     else return [page, element];
     const found = await this.redrawnAll(page, ref);
     const successor = found.unique;
@@ -421,7 +421,7 @@ export abstract class Refs {
   private async stillConnected(page: Page, frame: string, backend: number): Promise<boolean> {
     try {
       const element = await page.resolveBackend(backend, frame, `container ${backend}`);
-      return element !== null && Boolean(await page.call("(el) => el.isConnected", [element], { frame }));
+      return element !== null && Boolean(await page.call("(el) => el.isConnected", [element], { frame, read: true }));
     } catch (error) {
       if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
       return false;

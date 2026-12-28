@@ -64,7 +64,7 @@ export async function backendsOf(page: Page, frame: string, name: string, limit:
 export const INNER_TEXT = "(el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim()";
 const BATCH_INNER_TEXT = "(...els) => els.map((el) => { try { return (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(); } catch { return ''; } })";
 const BATCH_LINK_URLS = "(...els) => els.map((el) => { try { return el.href || null; } catch { return null; } })";
-const WATCHED_FIELD_VALUE = `(el) => { const read = (${SNAPSHOT_FIELD_VALUE.trim()})(el); globalThis.ardiaBrowseViewWatch?.reads.set(el, read.value); return read; }`;
+const WATCHED_FIELD_VALUE = `(el) => { const read = (${SNAPSHOT_FIELD_VALUE.trim()})(el); globalThis.ardiaBrowseViewWatch?.reads.set(el, JSON.stringify([el.value, el.checked, el.indeterminate])); const checkable = el.type === 'checkbox' || el.type === 'radio'; return { ...read, checked: checkable ? (el.indeterminate ? 'mixed' : String(el.checked)) : null }; }`;
 const batchFieldValues = (one: string) => `(...els) => { const one = ${one}; return els.map((el) => { try { return one(el); } catch { return null; } }); }`;
 const BATCH_FIELD_VALUES = batchFieldValues(SNAPSHOT_FIELD_VALUE);
 const BATCH_WATCHED_FIELD_VALUES = batchFieldValues(WATCHED_FIELD_VALUE);
@@ -497,6 +497,10 @@ export async function scopeElements(state: State, page: Page, selector: string):
 function applyFieldValue(node: Node, raw: unknown): void {
   if (raw === null || typeof raw !== "object") return;
   const found = record(raw);
+  if (!node.props.get("inputType") && node.props.has("checked")) {
+    if (typeof found["checked"] === "string") node.props.set("checked", found["checked"]);
+    return;
+  }
   if (found["type"]) node.props.set("inputType", found["type"]);
   if (found["value"] !== null && found["value"] !== undefined) node.value = clipped(String(found["value"]));
   if (found["required"]) node.props.set("required", true);
@@ -505,7 +509,7 @@ function applyFieldValue(node: Node, raw: unknown): void {
 export async function fieldValues(page: Page, nodes: readonly Node[], watched = false): Promise<void> {
   const one = watched ? WATCHED_FIELD_VALUE : SNAPSHOT_FIELD_VALUE;
   const batch = watched ? BATCH_WATCHED_FIELD_VALUES : BATCH_FIELD_VALUES;
-  const fields = [...walk(nodes)].filter((node) => node.props.get("inputType") && node.backend !== null);
+  const fields = [...walk(nodes)].filter((node) => (node.props.get("inputType") || (watched && node.props.has("checked"))) && node.backend !== null);
   if (fields.length === 0) return;
   const byFrame = new Map<string, Node[]>();
   for (const node of fields) {

@@ -182,31 +182,31 @@ export async function cmdGet(ctx: Ctx, argv: string[]): Promise<Result> {
   origin = origin && !origin.endsWith("/") ? `${origin}/` : origin;
   const frame = element.frame;
   if (what === "text") {
-    const value = await page.call(TEXT_OF, [element], { frame });
+    const value = await page.call(TEXT_OF, [element], { frame, read: true });
     return new Result({ origin, text: value }, String(value ?? ""), true);
   }
   if (what === "html") {
-    const value = await page.call("(el) => el.innerHTML", [element], { frame });
+    const value = await page.call("(el) => el.innerHTML", [element], { frame, read: true });
     return new Result({ origin, html: value }, String(value ?? ""), true);
   }
   if (what === "value") {
-    const value = await page.call("(el) => 'value' in el ? el.value : (el.isContentEditable ? el.innerText : null)", [element], { frame });
+    const value = await page.call("(el) => 'value' in el ? el.value : (el.isContentEditable ? el.innerText : null)", [element], { frame, read: true });
     return new Result({ value }, value === null || value === undefined ? "" : String(value), true);
   }
   if (what === "attr") {
     need(args, 3, "get attr <selector> <name>");
-    const value = await page.call("(el, n) => el.getAttribute(n)", [element, args[2]], { frame });
+    const value = await page.call("(el, n) => el.getAttribute(n)", [element, args[2]], { frame, read: true });
     return new Result({ attribute: args[2], value }, value === null || value === undefined ? "" : String(value), true);
   }
   if (what === "box") {
-    const rect = record(await page.call("(el) => ardiaBrowse.rect(el)", [element], { frame }));
+    const rect = record(await page.call("(el) => ardiaBrowse.rect(el)", [element], { frame, read: true }));
     const [ox, oy] = await frameOffset(page, frame);
     const box: Record<string, number> = { x: Number(rect["x"]) + ox, y: Number(rect["y"]) + oy, width: Number(rect["width"]), height: Number(rect["height"]) };
     const text = ["x", "y", "width", "height"].map((key) => `${`${key}:`.padEnd(8)}${boxText(box[key] as number)}`).join("\n");
     return new Result(box, text);
   }
   if (what === "styles") {
-    const styles = record(await page.call("(el) => ardiaBrowse.styles(el)", [element], { frame }));
+    const styles = record(await page.call("(el) => ardiaBrowse.styles(el)", [element], { frame, read: true }));
     return new Result({ styles }, Object.entries(styles).map(([key, value]) => `${key}: ${value}`).join("\n"));
   }
   throw new Usage(`Unknown get subcommand: ${what}`);
@@ -221,11 +221,11 @@ export function checkedState(what: string, context: string): void {
 
 export async function elementIs(page: Page, element: Element, what: string): Promise<boolean> {
   if (what === "visible" || what === "hidden") {
-    const visible = Boolean(await page.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame }));
+    const visible = Boolean(await page.call("(el) => ardiaBrowse.visible(el)", [element], { frame: element.frame, read: true }));
     return what === "visible" ? visible : !visible;
   }
-  if (what === "required") return Boolean(await page.call(REQUIRED, [element], { frame: element.frame }));
-  const facts = record(await page.call("(el) => ardiaBrowse.info(el)", [element], { frame: element.frame }));
+  if (what === "required") return Boolean(await page.call(REQUIRED, [element], { frame: element.frame, read: true }));
+  const facts = record(await page.call("(el) => ardiaBrowse.info(el)", [element], { frame: element.frame, read: true }));
   if (what === "enabled") return !facts["disabled"];
   if (what === "disabled") return Boolean(facts["disabled"]);
   if (what === "checked") return Boolean(facts["checked"]);

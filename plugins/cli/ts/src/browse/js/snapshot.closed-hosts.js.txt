@@ -1,4 +1,4 @@
-(root) => {
+(root, every) => {
   const ATTACHABLE = new Set(["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"]);
   const range = document.createRange();
   const textDrawn = (node) => {
@@ -24,16 +24,28 @@
   const mayHost = (el) => {
     if (el.localName.includes("-")) return true;
     if (!ATTACHABLE.has(el.localName)) return false;
+    if (every) return true;
     if (el.getClientRects().length === 0 && getComputedStyle(el).display !== "contents") return false;
     return showsNoneOfItsOwn(el);
   };
+  const namesSlot = (text) => text.toLowerCase().includes("<slot>");
+  const searchMatches = (el) => el.localName === "slot" || Array.prototype.some.call(el.attributes, (attribute) => namesSlot(attribute.value));
   const found = [];
   const roots = [root || document];
+  let slots = 0;
   for (let at = 0; at < roots.length; at += 1) {
-    for (const el of roots[at].querySelectorAll("*")) {
-      if (el.shadowRoot) roots.push(el.shadowRoot);
-      else if (mayHost(el)) found.push(el);
+    const walker = document.createTreeWalker(roots[at], NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        if (namesSlot(node.data)) slots += 1;
+        continue;
+      }
+      if (searchMatches(node)) slots += 1;
+      if (node.shadowRoot) roots.push(node.shadowRoot);
+      else if (mayHost(node)) found.push(node);
     }
   }
+  found.slots = slots;
   return found;
 }

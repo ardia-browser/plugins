@@ -23,7 +23,7 @@ export const BACKGROUND_PATHS = ["/g/collect", "/j/collect", "/r/collect", "/cdn
 const PATHS = new Set(BACKGROUND_PATHS);
 const ICON = /(^|\/)(favicon[^/]*|apple-touch-icon[^/]*)$/iu;
 const STREAM_TYPES = new Set(["XHR", "Fetch"]);
-const STREAM_PATH = /\.(m4s|cmfv|cmfa|m3u8|mpd)$|(\/|[/_.-](seg|segment|sequence|filesequence|chunk|frag)[_-]?)\d+\.ts$|[_-]0\d{2,}\.ts$/iu;
+const STREAM_PATH = /\.(m4s|cmfv|cmfa|m3u8|mpd)$|(\/|[/_.-](seg|segment|sequence|filesequence|chunk|frag)[_-]?)\d+\.ts$|[_-]0\d{2,}\.ts$|\d{3,4}p[_-]\d+\.ts$/iu;
 
 const HOSTS = new Set(BACKGROUND_HOSTS);
 

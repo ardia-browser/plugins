@@ -1,5 +1,5 @@
 import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../src/browse/js/index.ts";
-import { type Entry, parse, replaceAll, requestForm, retiredDocumentRead, watchesNetwork } from "./canon.ts";
+import { type Entry, parse, replaceAll, requestForm, retiredDocumentRead, slotSearchAnswer, watchesNetwork } from "./canon.ts";
 
 type Recorded = {
   index: number;
@@ -46,7 +46,7 @@ const LOADED = { result: { type: "string", value: "complete" } };
 type Message = NonNullable<ReturnType<typeof parse>>;
 
 function frameProbe(message: Message): Record<string, unknown> | null {
-  if (message.method !== "Runtime.callFunctionOn") return null;
+  if (message.method !== "Runtime.callFunctionOn") return slotSearchAnswer(message);
   const source = ((message.params ?? {}) as Record<string, unknown>)["functionDeclaration"];
   if (source === SNAPSHOT_CLOSED_HOSTS) return NO_DOCUMENT;
   if (source === PAGE_FIRST_FRAME) return { result: { type: "boolean", value: true } };
@@ -132,13 +132,14 @@ export class ReplayConn {
   private readonly binding = new Set<string>();
   private readonly lastTree = new Map<string, string>();
   private readonly navigated = new Map<string, Map<string, Record<string, unknown>>>();
+  private readonly retired = new Map<string, string>();
 
   constructor(entries: Entry[], private readonly hooks: ReplayHooks, private readonly elastic: Elastic, from: string | undefined, to: string | undefined,
               private readonly paced = false, private readonly literal = false, private readonly unstableSteps: ReadonlySet<string> = new Set()) {
     this.lastEmit = performance.now();
     const outstanding = new Map<string, Set<number>>();
     const byId = new Map<number, Recorded>();
-    const unsent = new Set<number>();
+    const retiredIds = new Map<number, string>();
     let lastOut = -1;
     let daemonClosed = false;
     let step = "setup";
@@ -155,10 +156,10 @@ export class ReplayConn {
         const message = parse(replaceAll(entry.m, from, to));
         if (!message || message.id === undefined || !message.method) return;
         if (retiredDocumentRead(message)) {
-          unsent.add(message.id);
+          retiredIds.set(message.id, `${message.sessionId ?? ""}|${requestForm(designed(message))}`);
           return;
         }
-        unsent.delete(message.id);
+        retiredIds.delete(message.id);
         const session = message.sessionId ?? "";
         const open = outstanding.get(session) ?? new Set<number>();
         outstanding.set(session, open);
@@ -182,7 +183,11 @@ export class ReplayConn {
       } else if (entry.k === "in" && entry.m !== undefined) {
         const text = replaceAll(entry.m, from, to);
         const id = RESPONSE_ID.exec(text)?.[1] ?? parse(text)?.id?.toString();
-        if (id !== undefined && unsent.has(Number(id))) return;
+        const retired = id === undefined ? undefined : retiredIds.get(Number(id));
+        if (retired !== undefined) {
+          this.retired.set(retired, text);
+          return;
+        }
         const respondsTo = id === undefined ? null : byId.get(Number(id)) ?? null;
         if (respondsTo) outstanding.get(respondsTo.session)?.delete(respondsTo.id);
         const item: Outgoing = {
@@ -254,6 +259,12 @@ export class ReplayConn {
       return;
     }
     const found = this.find(session, form);
+    const retired = found ? undefined : this.retired.get(`${session}|${form}`);
+    if (retired !== undefined) {
+      this.hooks.note("repeat", form);
+      this.hooks.batch(() => this.hooks.send(this.withId(retired, message.id ?? 0)));
+      return;
+    }
     if (!found && this.literal && readyStateProbe(message) && this.loadedSessions.has(session) && this.recordedHandles.has(`${session}|${handleOf(message)}`)) {
       this.hooks.note("assumed-loaded", form);
       this.hooks.batch(() => this.hooks.send(JSON.stringify({ id: message.id, result: LOADED, ...(message.sessionId ? { sessionId: message.sessionId } : {}) })));

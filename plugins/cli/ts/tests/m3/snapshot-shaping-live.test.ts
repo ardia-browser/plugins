@@ -38,7 +38,9 @@ const STACKED = `<!doctype html><meta charset="utf-8"><title>Stacked</title><p>B
 <div role="dialog" aria-modal="true" aria-label="Back" style="position:fixed;left:0;top:0;width:600px;height:400px;background:#eee;z-index:4"><button>Back button</button></div>`;
 const DIVHOST = `<!doctype html><meta charset="utf-8"><title>Div host</title><h1>Plain host</h1><div id="host"></div>
 <div id="covering"><p>Never drawn</p></div><section id="named"><b slot="title">Slotted title</b></section><div id="texted">Never drawn text</div>
+<div id="slotted"><p>Shown through a slot</p></div>
 <script>document.getElementById("host").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Div ghost</span><p>Div shown</p><div style="cursor:pointer" onclick="1">Div clicker</div>';
+document.getElementById("slotted").attachShadow({ mode: "closed" }).innerHTML = '<slot></slot><span style="opacity:0">Slot ghost</span><div style="cursor:pointer" onclick="1">Slot clicker</div>';
 document.getElementById("covering").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Covering ghost</span><div style="cursor:pointer" onclick="1">Covering clicker</div>';
 const named = document.getElementById("named").attachShadow({ mode: "closed" }); named.innerHTML = '<slot name="title"></slot><span style="opacity:0">Named ghost</span><div id="inner"></div>';
 named.getElementById("inner").attachShadow({ mode: "closed" }).innerHTML = '<span style="opacity:0">Nested ghost</span><div style="cursor:pointer" onclick="1">Nested clicker</div>';
@@ -269,6 +271,14 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
     const out = browse("snapshot").out;
     for (const ghost of ["Covering ghost", "Named ghost", "Nested ghost", "Texted ghost"]) expect(out).not.toContain(ghost);
     for (const name of ["Covering clicker", "Nested clicker", "Texted clicker"]) expect(out).toMatch(new RegExp(`generic "${name}" \\[ref=e\\d+\\] clickable`, "u"));
+  });
+
+  test("a closed shadow root that shows its host's own content through a slot is found", () => {
+    expect(browse("open", `http://127.0.0.1:${pagePort}/divhost`, "--no-changes").status).toBe(0);
+    const out = browse("snapshot").out;
+    expect(out).toContain('StaticText "Shown through a slot"');
+    expect(out).not.toContain("Slot ghost");
+    expect(out).toMatch(/generic "Slot clicker" \[ref=e\d+\] clickable/u);
   });
 
   test("snapshot --diff reports a modal that opened, though the shaped snapshot would show only it", () => {

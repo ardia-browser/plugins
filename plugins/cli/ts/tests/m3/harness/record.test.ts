@@ -207,7 +207,43 @@ function probeAfterNavigationArrived() {
   return { sent, notes, failures, loaders: [10, 11].map(loaderOf) };
 }
 
+function olderDocumentRead(asked: boolean) {
+  const session = "S1";
+  const read = { method: "DOM.getDocument", params: { depth: -1, pierce: true }, sessionId: session };
+  const title = (objectId: string) => ({ method: "Runtime.callFunctionOn", params: { functionDeclaration: "() => document.title", objectId }, sessionId: session });
+  const answer = (id: number, value: string) => JSON.stringify({ id, result: { result: { type: "string", value } }, sessionId: session });
+  const recorded: Entry[] = [
+    { k: "out", c: 0, t: 1, m: JSON.stringify({ id: 1, ...title("-1.2.1") }) },
+    { k: "in", c: 0, t: 2, m: answer(1, "Before") },
+    { k: "out", c: 0, t: 3, m: JSON.stringify({ id: 2, ...read }) },
+    { k: "in", c: 0, t: 4, m: JSON.stringify({ id: 2, result: { root: { nodeId: 1 } }, sessionId: session }) },
+    { k: "in", c: 0, t: 5, m: JSON.stringify({ method: "Page.lifecycleEvent", params: { name: "load" }, sessionId: session }) },
+    { k: "out", c: 0, t: 6, m: JSON.stringify({ id: 3, ...title("-1.2.2") }) },
+    { k: "in", c: 0, t: 7, m: answer(3, "After") },
+  ];
+  const sent: string[] = [];
+  const failures: string[] = [];
+  const replay = new ReplayConn(recorded, {
+    batch: (work) => work(),
+    send: (text) => sent.push(text),
+    close: () => {},
+    note: () => {},
+    fail: (report) => failures.push(report),
+  }, { lookahead: 8, repeats: () => false }, undefined, undefined, false, true);
+  replay.start();
+  replay.request(JSON.stringify({ id: 10, ...title("-1.2.1") }));
+  if (asked) replay.request(JSON.stringify({ id: 11, ...read }));
+  replay.request(JSON.stringify({ id: 12, ...title("-1.2.2") }));
+  const answered = sent.map((text) => JSON.parse(text) as { id?: number; method?: string }).map((message) => message.id ?? message.method);
+  return { answered, failures, remaining: replay.remaining() };
+}
+
 describe("a TypeScript recording replays literally", () => {
+  test("a whole-document read an older daemon sent isn't required, and a cdp call that sends it is still answered", () => {
+    expect(olderDocumentRead(false)).toEqual({ answered: [10, "Page.lifecycleEvent", 12], failures: [], remaining: [] });
+    expect(olderDocumentRead(true)).toEqual({ answered: [10, "Page.lifecycleEvent", 11, 12], failures: [], remaining: [] });
+  });
+
   test("a probe sent early, after the navigation already reached the daemon, still takes the later recorded answer", () => {
     const { sent, notes, failures, loaders } = probeAfterNavigationArrived();
     expect(failures).toEqual([]);

@@ -31,7 +31,7 @@
     return JSON.stringify([location.href, document.title, scrollX, scrollY, innerWidth, innerHeight, devicePixelRatio, matchMedia("(prefers-color-scheme: dark)").matches, matchMedia("print").matches, fields, sheets, animations]);
   };
   const seen = look();
-  if (seen === null) return false;
+  if (seen === null || (arm && seen.includes(":state("))) return false;
   if (arm) {
     if (globalThis.ardiaBrowseViewWatch) globalThis.ardiaBrowseViewWatch.stop();
     const watch = { token, seen, roots: new Set(roots), reads: new WeakMap(), changed: false };
@@ -57,6 +57,6 @@
     watch.stop();
     return false;
   }
-  const readStill = (el) => !watch.reads.has(el) || watch.reads.get(el) === String(el.value);
+  const readStill = (el) => !watch.reads.has(el) || watch.reads.get(el) === JSON.stringify([el.value, el.checked, el.indeterminate]);
   return roots.every((root) => watch.roots.has(root) && Array.from(root.querySelectorAll("input,textarea,select")).every(readStill)) && watch.seen === seen;
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../../src/browse/js/index.ts";
-import { type Message, retiredDocumentRead, watchesNetwork } from "../canon.ts";
+import { type Message, retiredDocumentRead, slotSearchAnswer, watchesNetwork } from "../canon.ts";
 import { load, type Rewrite } from "./normalize.ts";
 import { BROWSE_LIBRARY } from "./paths.ts";
 
@@ -79,7 +79,7 @@ export const DIVERGENCES: Record<string, Divergence> = {
     decision: "plugins#289: closed shadow roots are found by asking about the elements that may hold one, not by reading the whole document",
     commands: "a snapshot of a page with an element that may hold a closed shadow root",
     python: 'DOM.getDocument {"depth": -1, "pierce": true}',
-    ts: "Runtime.callFunctionOn with snapshot.closed-hosts.js.txt, then DOM.describeNode of each element it lists; replay drops a recorded whole-document read and answers that the script lists none",
+    ts: "Runtime.callFunctionOn with snapshot.closed-hosts.js.txt, DOM.describeNode of each element it lists, then DOM.enable, DOM.performSearch for <slot> and DOM.discardSearchResults; replay needs no recorded whole-document read, and answers that the script lists none and the search finds none",
     why: "the whole document is large and slow to read on a long page; browse-page-reads.test.ts covers the lookup, which these recordings predate",
   },
   "console-detectable": {
@@ -238,7 +238,7 @@ export class Rewriter implements Rewrite {
     if (this.names.has("arrival-network") && watchesNetwork(message)) return null;
     if (this.names.has("first-frame") && method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PAGE_FIRST_FRAME || params["functionDeclaration"] === PAGE_DRAWS)) return null;
     if (this.names.has("view-watch") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === CHANGES_VIEW_WATCH) return null;
-    if (this.names.has("closed-hosts") && (retiredDocumentRead(message) || (method === "Runtime.callFunctionOn" && params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS))) return null;
+    if (this.names.has("closed-hosts") && (retiredDocumentRead(message) || slotSearchAnswer(message) !== null || (method === "Runtime.callFunctionOn" && params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS))) return null;
     if (this.names.has("shadow-pierce") && method === "DOM.describeNode" && params["pierce"] === true) return null;
     if (this.names.has("shadow-pierce") && method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return null;
     if (this.names.has("temp-tab-marker") && method === "Target.createTarget" && String(params["url"] ?? "").startsWith(TEMP_MARKER)) {

@@ -1,9 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Random, seedShared } from "../util/mersenne.ts";
 
 let seeded: Random | null = null;
+let named = 0;
 
 export function seedTokens(seed: bigint | number | null): void {
+  named = 0;
   if (seed === null) {
     seeded = null;
     return;
@@ -22,6 +24,12 @@ export function tokenBytes(size: number): Buffer {
     rest >>= 8n;
   }
   return out;
+}
+
+export function replayableName(): string {
+  if (seeded === null) return randomUUID();
+  named += 1;
+  return `seeded-${named}`;
 }
 
 export function tokenHex(size = 32): string {
