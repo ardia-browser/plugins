@@ -48,6 +48,7 @@ type Message = NonNullable<ReturnType<typeof parse>>;
 function frameProbe(message: Message): Record<string, unknown> | null {
   if (message.method !== "Runtime.callFunctionOn") return null;
   const source = ((message.params ?? {}) as Record<string, unknown>)["functionDeclaration"];
+  if (source === SNAPSHOT_CLOSED_HOSTS) return NO_DOCUMENT;
   if (source === PAGE_FIRST_FRAME) return { result: { type: "boolean", value: true } };
   if (source === CHANGES_VIEW_WATCH) return { result: { type: "boolean", value: false } };
   return source === PAGE_DRAWS ? { result: { type: "string", value: "drawing" } } : null;
@@ -56,8 +57,12 @@ function frameProbe(message: Message): Record<string, unknown> | null {
 function synthesize(message: Message): Record<string, unknown> | null {
   if (message.method === "Target.setAutoAttach") return {};
   const params = (message.params ?? {}) as Record<string, unknown>;
-  if (message.method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PIERCE_DOCUMENT || params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS)) return NO_DOCUMENT;
+  if (message.method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return NO_DOCUMENT;
   return null;
+}
+
+function retired(message: Message): boolean {
+  return message.method === "DOM.getDocument" && ((message.params ?? {}) as Record<string, unknown>)["pierce"] === true;
 }
 
 function answerBody(item: Outgoing | null): string | null {
@@ -136,6 +141,7 @@ export class ReplayConn {
     this.lastEmit = performance.now();
     const outstanding = new Map<string, Set<number>>();
     const byId = new Map<number, Recorded>();
+    const unsent = new Set<number>();
     let lastOut = -1;
     let daemonClosed = false;
     let step = "setup";
@@ -151,6 +157,11 @@ export class ReplayConn {
       if (entry.k === "out" && entry.m !== undefined) {
         const message = parse(replaceAll(entry.m, from, to));
         if (!message || message.id === undefined || !message.method) return;
+        if (retired(message)) {
+          unsent.add(message.id);
+          return;
+        }
+        unsent.delete(message.id);
         const session = message.sessionId ?? "";
         const open = outstanding.get(session) ?? new Set<number>();
         outstanding.set(session, open);
@@ -174,6 +185,7 @@ export class ReplayConn {
       } else if (entry.k === "in" && entry.m !== undefined) {
         const text = replaceAll(entry.m, from, to);
         const id = RESPONSE_ID.exec(text)?.[1] ?? parse(text)?.id?.toString();
+        if (id !== undefined && unsent.has(Number(id))) return;
         const respondsTo = id === undefined ? null : byId.get(Number(id)) ?? null;
         if (respondsTo) outstanding.get(respondsTo.session)?.delete(respondsTo.id);
         const item: Outgoing = {

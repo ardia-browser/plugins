@@ -71,7 +71,7 @@ export const DIVERGENCES: Record<string, Divergence> = {
     decision: "plugins#289: closed shadow roots are found by asking about the elements that may hold one, not by reading the whole document",
     commands: "a snapshot of a page with an element that may hold a closed shadow root",
     python: 'DOM.getDocument {"depth": -1, "pierce": true}',
-    ts: "Runtime.callFunctionOn with snapshot.closed-hosts.js.txt, then DOM.describeNode of each element it lists; replay answers that it lists none",
+    ts: "Runtime.callFunctionOn with snapshot.closed-hosts.js.txt, then DOM.describeNode of each element it lists; replay drops a recorded whole-document read and answers that the script lists none",
     why: "the whole document is large and slow to read on a long page; browse-page-reads.test.ts covers the lookup, which these recordings predate",
   },
   "console-detectable": {
