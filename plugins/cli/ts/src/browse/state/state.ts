@@ -949,7 +949,10 @@ export class State extends Refs implements temptabs.TempTabState {
     for (const signal of signals) {
       const line = this.signalLine(signal);
       if (line === null) continue;
-      if (signal.kind === "dialog" && !signal.auto && this.pages.get(signal.target)?.dialog) openDialog = true;
+      if (signal.kind === "dialog" && !signal.auto) {
+        const page = this.pages.get(signal.target);
+        if (page?.dialog && signal.key === dialogSignalKey(page.targetId, page.dialogEvents)) openDialog = true;
+      }
       lines.push(line);
     }
     if (dropped > 0 && lines.length > 0) lines.unshift(`… ${dropped} earlier event${dropped === 1 ? "" : "s"} not shown`);

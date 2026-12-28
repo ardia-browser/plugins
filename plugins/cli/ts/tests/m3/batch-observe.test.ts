@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PREPARE_ACTION } from "../../src/browse/act/pointer.ts";
 import { FIELD_FACTS } from "../../src/browse/act/fields.ts";
-import { fieldTarget } from "../../src/browse/commands/batch.ts";
+import { DIALOG_ANSWERED_BAIL, DIALOG_BAIL, fieldTarget } from "../../src/browse/commands/batch.ts";
 import { dispatch } from "../../src/browse/commands/all.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
@@ -215,6 +215,47 @@ describe("a JavaScript dialog in a batch", () => {
     expect((results[0] as { error?: string }).error).toContain('`click` opened a JavaScript confirm dialog saying "Discard the draft?"');
     expect((results[1] as { error?: string }).error).toContain("a JavaScript dialog is open and --bail stops here");
     expect(browser.count("Input.insertText")).toBe(0);
+  });
+
+  test("--bail doesn't call a dialog open that something else already answered", async () => {
+    const { state, browser } = dialogSetup();
+    const open = browser.opened;
+    browser.opened = () => {
+      open?.();
+      setTimeout(() => {
+        const page = state.pages.get("T");
+        if (page) page.dialog = null;
+      }, 100);
+    };
+    const { results } = await batch(state, ["--bail", "click #go", "fill #a one"]);
+    expect(results.map((result) => (result as { code?: string }).code ?? null)).toEqual(["dialog_blocked", "not_run"]);
+    expect((results[0] as { error?: string }).error).toContain("something else already answered it");
+    expect((results[1] as { error?: string }).error).toBe(DIALOG_ANSWERED_BAIL);
+    expect(browser.count("Input.insertText")).toBe(0);
+  });
+
+  test("--bail says a dialog was answered only when it was, whatever else is open", async () => {
+    const late = dialogSetup();
+    const open = late.browser.opened;
+    late.browser.opened = () => {
+      open?.();
+      setTimeout(() => {
+        const page = late.state.pages.get("T");
+        if (page) page.dialog = { type: "alert", message: "Saved" };
+      }, 100);
+    };
+    const answered = (await batch(late.state, ["--bail", "click #go", "fill #a one"])).results;
+    expect((answered[0] as { error?: string }).error).toContain("something else already answered it");
+    expect((answered[1] as { error?: string }).error).toBe(DIALOG_ANSWERED_BAIL);
+
+    const stuck = dialogSetup();
+    await batch(stuck.state, ["get title"]);
+    const page = stuck.state.pages.get("T");
+    if (!page) throw new Error("no page");
+    page.dialog = { type: "alert", message: "Stuck" };
+    const refused = (await batch(stuck.state, ["--bail", "click #go", "fill #a one"])).results;
+    expect((refused[0] as { error?: string }).error).toContain('A JavaScript alert dialog saying "Stuck" is open on this tab');
+    expect((refused[1] as { error?: string }).error).toBe(DIALOG_BAIL);
   });
 
   test("without --bail each later line fails fast instead of hanging on the frozen page", async () => {

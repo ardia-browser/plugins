@@ -6,6 +6,7 @@ import path from "node:path";
 import "./libc-loaded.ts";
 import { reactionWaits } from "../src/browse/changes/observe.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
+import { DIALOG_BAIL } from "../src/browse/commands/batch.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { DIALOG_ENABLE_WAIT } from "../src/browse/state/page.ts";
@@ -99,6 +100,15 @@ describe("dialog commands never wait on a Page.enable a modal JavaScript dialog 
     expect((caught as BrowseError).code).toBe("dialog_blocked");
     expect((caught as BrowseError).message).toContain("opened before this session attached");
     expect(browser.methods().filter((method) => method === "Page.handleJavaScriptDialog")).toHaveLength(1);
+  });
+
+  test("batch --bail doesn't say a dialog that opened before this session attached was answered", async () => {
+    const browser = blockedRenderer(() => cdpError("Page.handleJavaScriptDialog", "No dialog is showing"));
+    const state = stateWith(browser);
+    const result = await dispatch(new Ctx(state, { no_changes: true }, "/", {}, null, "batch"), "batch", ["--bail", "dialog dismiss", "dialog status"]);
+    const lines = (result.data as { results?: { error?: string }[] }).results ?? (result.data as { error?: string }[]);
+    expect(lines[0]?.error).toContain("opened before this session attached");
+    expect(lines[1]?.error).toBe(DIALOG_BAIL);
   });
 
   test("a dialog the session saw open is answered on a reattached tab without waiting on Page.enable", async () => {

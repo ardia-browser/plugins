@@ -33,19 +33,29 @@ export function dialogAdvice(dialog: Json): string {
   return `answer it with ${answer} or \`ardia browse dialog dismiss\`, then go on`;
 }
 
+function blockedText(type: string, message: string, dialog: Json, action: string, landed: boolean, answered: boolean): string {
+  const shown = message ? ` saying "${message}"` : "";
+  if (answered) {
+    return landed
+      ? `${action} opened a JavaScript ${type} dialog${shown}, and something else already answered it. The rest of ${action} was stopped, so check the page before running it again`
+      : `A JavaScript ${type} dialog${shown} opened on this tab before ${action} was sent, and something else already answered it. Check the page, then run ${action} again`;
+  }
+  const lead = landed
+    ? `${action} opened a JavaScript ${type} dialog${shown}, and the page is frozen until it's answered`
+    : `A JavaScript ${type} dialog${shown} is open on this tab, and the page is frozen until it's answered, so ${action} wasn't sent`;
+  return `${lead}. Nothing answers it automatically: ${dialogAdvice(dialog)}`;
+}
+
 export class DialogBlocked extends BrowseError {
-  constructor(dialog: Json, action: string, landed: boolean) {
+  constructor(
+    dialog: Json,
+    action: string,
+    landed: boolean,
+    readonly answered = false,
+  ) {
     const type = String(dialog["type"] ?? "dialog");
     const message = text(dialog["message"]);
-    const shown = message ? ` saying "${message}"` : "";
-    const lead = landed
-      ? `${action} opened a JavaScript ${type} dialog${shown}, and the page is frozen until it's answered`
-      : `A JavaScript ${type} dialog${shown} is open on this tab, and the page is frozen until it's answered, so ${action} wasn't sent`;
-    super(
-      `${lead}. Nothing answers it automatically: ${dialogAdvice(dialog)}`,
-      { dialog: { type, message, defaultPrompt: dialog["defaultPrompt"] ?? null }, landed },
-      "dialog_blocked",
-    );
+    super(blockedText(type, message, dialog, action, landed, answered), { dialog: { type, message, defaultPrompt: dialog["defaultPrompt"] ?? null }, landed }, "dialog_blocked");
   }
 }
 
@@ -176,8 +186,10 @@ export async function raceDialog<T>(page: Page, run: () => Promise<T>, action: s
     const finished = ended as Outcome<T> | null;
     if (finished !== null && "error" in finished && finished.error instanceof ConnectionLost) throw finished.error;
     noteBlocked();
-    page.state?.reportedDialog?.(page, latchedAt);
-    throw new DialogBlocked(latched as unknown as Json, action, landed);
+    const now = blocking(page);
+    const open = now !== null && !autoHandled(page.state, now["type"]) ? now : null;
+    page.state?.reportedDialog?.(page, open === null ? latchedAt : page.dialogEvents);
+    throw new DialogBlocked(open ?? (latched as unknown as Json), action, landed, open === null);
   } finally {
     clearInterval(poll);
     const at = listeners.indexOf(listener);

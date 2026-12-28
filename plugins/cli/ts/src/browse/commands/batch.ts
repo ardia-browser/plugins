@@ -29,7 +29,7 @@ import { attach, beginBatch, endBatch, flushBatch, hasPendingReaction, reactionW
 import type { Report } from "../changes/report.ts";
 import { parseRef, type Ref } from "../state/refs.ts";
 import { activeTarget, type State, targetScope } from "../state/state.ts";
-import { openDialog } from "../changes/dialogs.ts";
+import { DialogBlocked, openDialog } from "../changes/dialogs.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags } from "../read/args.ts";
 import { scrolls as readScrolls } from "../read/scroll.ts";
 import { applyReadDelta, textArgs } from "./read-page.ts";
@@ -70,6 +70,7 @@ const BATCH_PARALLEL_LIMIT = 6;
 const HELD_FLAGS = new Set(["--no-humanize"]);
 const PARTLY_FAILED = "\n(this report also holds what the failed line after it did before it failed)";
 export const DIALOG_BAIL = "not run: a JavaScript dialog is open and --bail stops here; answer it with `dialog accept` or `dialog dismiss`";
+export const DIALOG_ANSWERED_BAIL = "not run: a JavaScript dialog stopped an earlier command and --bail stops here; something else already answered it";
 const PLAIN_WORD = /^[\p{L}\p{N}_@#.:/=+,-]+$/u;
 
 function truthy(value: string): boolean {
@@ -1216,7 +1217,8 @@ async function runBatch(ctx: Ctx, argv: string[]): Promise<Result> {
     }
     if (options["bail"] && (outcome.code === "dialog_blocked" || openDialog(ctx.state) !== null)) {
       flag("batch_bailed_on_dialog", true);
-      for (const rest of runs.slice(index + 1)) outcomes.push({ command: isSensitiveCommand(rest, ctx.state) ? maskSensitiveCommand(rest) : rest, success: false, result: null, error: DIALOG_BAIL, code: "not_run", text: null });
+      const why = error instanceof DialogBlocked && error.answered && openDialog(ctx.state) === null ? DIALOG_ANSWERED_BAIL : DIALOG_BAIL;
+      for (const rest of runs.slice(index + 1)) outcomes.push({ command: isSensitiveCommand(rest, ctx.state) ? maskSensitiveCommand(rest) : rest, success: false, result: null, error: why, code: "not_run", text: null });
       break;
     }
     if (!outcome.success && options["bail"]) break;
