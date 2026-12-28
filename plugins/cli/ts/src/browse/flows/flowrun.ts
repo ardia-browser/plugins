@@ -29,6 +29,7 @@ export const CHALLENGE_SCAN = 20000;
 export const CHALLENGE =
   /just a moment|attention required|verify (that )?you are (a )?human|are you a robot|press (&|and) hold|captcha|human verification|security check|access denied|unusual traffic|request blocked|bot detection/iu;
 const DRIVE = "Drive the page yourself (open, click, read) for this task";
+const GET_ONLY_STOP = "Report the failure and stop. Retry only an eligible saved GET with --get-only when appropriate.";
 const LOAD_GRACE = 2.0;
 
 type Outcome = { kind: "ok"; value: Value } | { kind: "stop"; error: BrowseError; drift?: string };
@@ -108,11 +109,9 @@ function parsed(request: Json, text: unknown): Value | null {
   return value instanceof Map || Array.isArray(value) ? value : null;
 }
 
-function failed(message: string, code: string, data: Record<string, unknown> | null = null): Outcome {
-  return { kind: "stop", error: new BrowseError(`${message}. ${DRIVE}`, data, code) };
-}
-
-function classify(flow: Json, request: Json, answer: Answer): Outcome {
+function classify(flow: Json, request: Json, answer: Answer, getOnly: boolean): Outcome {
+  const failed = (message: string, code: string, data: Record<string, unknown> | null = null): Outcome =>
+    ({ kind: "stop", error: new BrowseError(`${message}. ${getOnly ? GET_ONLY_STOP : DRIVE}`, data, code) });
   const status = typeof answer["status"] === "number" ? answer["status"] : null;
   if (answer["error"]) return failed(`The flow's request failed in the page (${String(answer["error"])})`, "fetch_failed");
   if (answer["type"] === "opaqueredirect" || (status && status >= 300 && status < 400)) {
@@ -120,13 +119,17 @@ function classify(flow: Json, request: Json, answer: Answer): Outcome {
   }
   if (status === 401 || status === 403) {
     if (request["strippedAuth"]) return failed(`HTTP ${status}: the recording sent a credential header a flow never keeps`, "credential_not_sendable", { httpStatus: status });
-    return failed(`HTTP ${status}: the session is signed out of ${flow["site"]} or lacks access. Sign in again in Ardia and rerun`, "auth_expired", { httpStatus: status });
+    const recovery = getOnly ? "" : ". Sign in again in Ardia and rerun";
+    return failed(`HTTP ${status}: the session is signed out of ${flow["site"]} or lacks access${recovery}`, "auth_expired", { httpStatus: status });
   }
   if (status === 429) {
     return failed(`HTTP 429: ${flow["site"]} is rate limiting this session; wait before running it again`, "rate_limited", { httpStatus: 429, retryAfter: answer["retryAfter"] ?? null });
   }
   const html = String(answer["mime"] || "").toLowerCase().includes("html");
-  if (html && challenge(answer["text"])) return failed(`${flow["site"]} answered with a bot check instead of data; let the user clear it`, "blocked", { httpStatus: status });
+  if (html && challenge(answer["text"])) {
+    const recovery = getOnly ? "" : "; let the user clear it";
+    return failed(`${flow["site"]} answered with a bot check instead of data${recovery}`, "blocked", { httpStatus: status });
+  }
   if (!status || !(status >= 200 && status < 300)) return failed(`HTTP ${status === null ? "None" : status} for GET ${flowurl.mask(request["url"])}`, "http_error", { httpStatus: status });
   if (answer["text"] === null || answer["text"] === undefined) return failed("The flow's answer was too large to read", "answer_too_large");
   const value = parsed(request, answer["text"]);
@@ -134,7 +137,8 @@ function classify(flow: Json, request: Json, answer: Answer): Outcome {
   if (changed === null && listGone(request["expect"]["list"], value as Value)) changed = `the list ${request["expect"]["list"]} is gone`;
   if (changed) {
     const drifts = value === null ? [changed] : shapeDrift(request["expect"], value);
-    const outcome = failed(`${flow["name"]} drifted: ${changed}. Save the flow again after doing the task in the page`, "drifted", { drift: changed, drifts });
+    const recovery = getOnly ? "" : ". Save the flow again after doing the task in the page";
+    const outcome = failed(`${flow["name"]} drifted: ${changed}${recovery}`, "drifted", { drift: changed, drifts });
     return { ...(outcome as { kind: "stop"; error: BrowseError }), drift: changed };
   }
   return { kind: "ok", value: value as Value };
@@ -321,6 +325,10 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
 
 export async function run(ctx: Ctx, root: string, flow: Json, options: Record<string, unknown>): Promise<Result> {
   const replaying = flow["kind"] === "actions" || Boolean(options["replay"]);
+  const getOnly = Boolean(options["get_only"]);
+  if (replaying && getOnly) {
+    throw new BrowseError("--get-only runs a saved GET request and cannot replay page actions", null, "flow_not_get");
+  }
   const values = resolveParams(flow, parseParams(options["param"] as string[] | undefined), replaying);
   if (replaying && needsConfirmation(flow) && !options["yes"]) {
     throw new BrowseError(`${flow["name"]} replays clicks and forms on ${flow["site"]}, which may change things there; nothing was run. Run it again with --yes once the user wants that done`, null, "flow_writes");
@@ -343,21 +351,23 @@ export async function run(ctx: Ctx, root: string, flow: Json, options: Record<st
   const deadline = monotonic() + timeout;
   const answer = await pageTier(ctx, flow, values, url, request["headers"] || {}, deadline);
   if (answer["landed"]) {
+    const recovery = getOnly ? GET_ONLY_STOP : "Sign in, or drive the page yourself (open, click, read)";
     throw new BrowseError(
-      `The flow's start page went to ${String(answer["landed"])}, off ${flow["site"]} (a sign-in page?). Sign in, or drive the page yourself (open, click, read)`,
+      `The flow's start page went to ${String(answer["landed"])}, off ${flow["site"]} (a sign-in page?). ${recovery}`,
       { landed: answer["landed"] },
       "redirected",
     );
   }
   if (answer["interrupted"]) {
+    const recovery = getOnly ? `Check whether it reached the site before retrying. ${GET_ONLY_STOP}` : DRIVE;
     throw new BrowseError(
       "The page navigated or closed while the flow's GET was in flight, so whether it reached the site is unknown and it " +
-        "wasn't sent again. Drive the page yourself (open, click, read) for this task",
+        `wasn't sent again. ${recovery}`,
       null,
       "fetch_interrupted",
     );
   }
-  const outcome = classify(flow, request, answer);
+  const outcome = classify(flow, request, answer, getOnly);
   if (options["fixture"] && typeof answer["text"] === "string") {
     writeFixture(fixtureDir(ctx.cwd, options["fixture"] as string), fixtureFiles(flow, request, answer["text"]));
     flag("flow_fixture", true);
