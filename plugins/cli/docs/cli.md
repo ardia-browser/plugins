@@ -746,8 +746,10 @@ no error count the picks. `close` and `tab close` close only tabs this session o
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
 socket. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
-session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
-active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
+session opened or uses each. `open --container <name|id>` and `tab new --container <name|id>` open the tab in one of
+Ardia's containers, of the `--profile` named, else of the profile the front window shows. Ardia looks the name up; one it
+doesn't have fails as `not_found` and opens nothing. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's
+tab (the focused window's active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
 profile, container and cookies, the page's history, session storage and scroll, and the user's tab and window stay as
 they were. The session switches to the copy and owns it, so `tab close` closes it and never the source; a private tab
 is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refused` unless `--fresh` opens the same
