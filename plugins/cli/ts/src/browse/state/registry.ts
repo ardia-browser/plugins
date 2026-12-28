@@ -603,6 +603,17 @@ export class Registry {
     });
   }
 
+  leaveToNextSession(instance: Instance, targets: readonly string[]): void {
+    if (this.browseFd === null || targets.length === 0) return;
+    this.owe("temporaries", instance, (data) => {
+      const opened = table(data, "opened");
+      for (const target of targets) {
+        const others = [...opened].filter(([other, owner]) => other !== target && truthy(map(owner).get("temporary")));
+        if (others.length < MAX_TEMPORARIES) opened.set(target, this.temporaryRecord());
+      }
+    });
+  }
+
   temporaries(instance: Instance): string[] {
     if (this.browseFd === null) return [];
     return this.open(instance, (data) =>

@@ -527,7 +527,11 @@ export class State extends Refs implements temptabs.TempTabState {
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
     const lost = this.asLost(targetId);
-    for (const one of this.remembered) if (one.target === targetId) one.lost = lost;
+    for (const one of [...this.remembered]) {
+      if (one.target !== targetId) continue;
+      one.lost = lost;
+      this.remembered.delete(one);
+    }
     this.tabWindows.delete(targetId);
     this.pages.delete(targetId);
     if (![...this.pages.values()].some((other) => other.overrides?.has("Ardia.setLeanMode"))) {

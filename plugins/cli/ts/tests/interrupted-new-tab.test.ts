@@ -85,7 +85,7 @@ describe("a tab whose page doesn't load is closed again", () => {
     expect(browser.sent.filter((one) => one.method === "Target.closeTarget").map((one) => one.params)).toEqual([{ targetId: "MADE" }]);
   });
 
-  for (const when of ["while the tab is created", "before the new tab is the session's", "after the new tab is the session's", "right after its app tab became known"] as const) {
+  for (const when of ["while the tab is created", "before the new tab is the session's", "after the new tab is the session's", "right after its app tab became known", "and reported that twice"] as const) {
     test(`the session still follows its tab when Ardia replaced it ${when}`, async () => {
       let state: State;
       const replaced = () => state.forgetTarget("TARGET");
@@ -97,6 +97,7 @@ describe("a tab whose page doesn't load is closed again", () => {
         if (method !== "Page.navigate") return undefined;
         if (when === "right after its app tab became known") state.appTabs.set("TARGET", "tab-old");
         if (when !== "while the tab is created") replaced();
+        if (when === "and reported that twice") replaced();
         return { errorText: "net::ERR_CONNECTION_REFUSED" };
       });
       state = made.state;

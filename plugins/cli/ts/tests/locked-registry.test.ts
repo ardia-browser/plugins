@@ -148,6 +148,20 @@ describe("a tab registry another process keeps locked", () => {
     expect(made.mustClose.size).toBe(0);
   });
 
+  test("a lock that frees up only at the very end of the shutdown still gets them written down", async () => {
+    const made = state(new FakeBrowser());
+    made.browser = null;
+    for (const target of ["ONE", "TWO"]) made.mustClose.add(target);
+    made.registry.noteUsing(INSTANCE, "TARGET");
+    hold();
+    await drain(made);
+    expect(stored().opened).toEqual({});
+    free();
+    made.registry.forget();
+    expect(Object.keys(stored().opened).sort()).toEqual(["ONE", "TWO"]);
+    expect(stored().using).toEqual({});
+  });
+
   test("only the lock itself counts as busy", () => {
     expect(lockBusy(new Error("lock_busy"))).toBe(false);
   });

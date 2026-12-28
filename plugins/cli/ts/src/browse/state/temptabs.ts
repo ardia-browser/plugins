@@ -289,14 +289,11 @@ export async function drain(state: TempTabState): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
-  for (const targetId of [...pending]) {
-    try {
-      state.registry.noteTemporary(state.instance, targetId);
-    } catch (error) {
-      if (lockBusy(error)) break;
-      continue;
-    }
-    pending.delete(targetId);
+  try {
+    state.registry.leaveToNextSession(state.instance, [...pending]);
+    pending.clear();
+  } catch (error) {
+    log.exception("recording the tabs left to close failed", error);
   }
 }
 
