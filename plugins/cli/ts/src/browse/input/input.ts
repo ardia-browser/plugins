@@ -152,12 +152,15 @@ export class Input implements PageInput {
   }
 
   async gesture<T>(action: string, run: () => Promise<T>, options: GestureOptions = {}): Promise<T> {
+    const forwardFirst = async () => {
+      await comeForward(this.page);
+      return run();
+    };
     try {
+      if (this.holding) return await this.perform(action, forwardFirst, options);
       const shown = await comeForward(this.page);
-      if (!this.holding) {
-        if (!options.allowHidden && !shown) await this.page.requireVisible();
-        await firstFrame(this.page, !options.allowHidden);
-      }
+      if (!options.allowHidden && !shown) await this.page.requireVisible();
+      await firstFrame(this.page, !options.allowHidden);
       return await this.perform(action, run, options);
     } finally {
       notePressing(this.page, this.holding);

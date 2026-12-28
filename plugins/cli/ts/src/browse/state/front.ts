@@ -22,9 +22,10 @@ export class Front {
   private readonly shown = new Set<string>();
   private readonly pressing = new Set<string>();
   private lock: number | null = null;
+  private busy = false;
   private last: Promise<void> = Promise.resolve();
 
-  constructor(readonly all: boolean, private readonly dir: number | null, readonly show: (page: Page) => Promise<void>) {}
+  constructor(readonly all: boolean, private readonly dir: number | null, readonly putInFront: (page: Page) => Promise<void>) {}
 
   covers(targetId: string): boolean {
     return this.all || this.shown.has(targetId);
@@ -36,7 +37,11 @@ export class Front {
 
   notePressing(targetId: string, pressing: boolean): void {
     if (pressing) this.pressing.add(targetId);
-    else this.pressing.delete(targetId);
+    else this.letGo(targetId);
+  }
+
+  letGo(targetId: string): void {
+    if (this.pressing.delete(targetId) && this.pressing.size === 0 && !this.busy) this.unlock();
   }
 
   async turn(): Promise<() => void> {
@@ -50,7 +55,9 @@ export class Front {
       void before.then(next);
       throw error;
     }
+    this.busy = true;
     return () => {
+      this.busy = false;
       if (this.pressing.size === 0) this.unlock();
       next();
     };
@@ -71,6 +78,7 @@ class Turn {
   private release: (() => void) | null = null;
   private over = false;
   private readonly refused = new Set<string>();
+  private inFront: string | null = null;
 
   constructor(readonly front: Front) {}
 
@@ -82,16 +90,17 @@ class Turn {
     if (this.refused.has(page.targetId)) return false;
     await this.take();
     page.shownAt = 0;
-    if (!(await page.hidden())) return true;
+    if (this.inFront === page.targetId && !(await page.hidden())) return true;
     this.refused.add(page.targetId);
     try {
-      await this.front.show(page);
+      await this.front.putInFront(page);
     } catch (error) {
       if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
       return false;
     }
     if (await page.hidden()) return false;
     this.refused.delete(page.targetId);
+    this.inFront = page.targetId;
     return true;
   }
 
@@ -108,6 +117,7 @@ class Turn {
   pass(): void {
     this.release?.();
     this.release = null;
+    this.inFront = null;
   }
 
   end(): void {
@@ -132,11 +142,10 @@ export async function withFront<T>(front: Front, work: () => Promise<T>): Promis
   }
 }
 
-export async function whileShowing<T>(dir: number | null, page: Page, work: () => Promise<T>): Promise<T> {
+export async function whileInFront<T>(dir: number | null, work: () => Promise<T>): Promise<T> {
   const turn = turns.getStore();
+  if (turn?.taken) return work();
   if (turn !== undefined) {
-    turn.front.keepShown(page.targetId);
-    if (turn.taken) return work();
     await turn.take();
     try {
       return await work();
@@ -150,6 +159,10 @@ export async function whileShowing<T>(dir: number | null, page: Page, work: () =
   } finally {
     if (lock !== null) closeFd(lock);
   }
+}
+
+export function keepShown(page: Page): void {
+  turns.getStore()?.front.keepShown(page.targetId);
 }
 
 export async function comeForward(page: Page): Promise<boolean> {

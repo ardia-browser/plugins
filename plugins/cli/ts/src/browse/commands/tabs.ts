@@ -6,10 +6,11 @@ import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
-import { type TabRow } from "../state/state.ts";
+import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
+import { whileInFront } from "../state/front.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
 import { openingTab } from "./opening.ts";
@@ -156,7 +157,8 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
   const params = cloneParams({ ...options, tab }, session);
   let reply: Record<string, unknown>;
   try {
-    reply = (await appCall(state, "tabs.clone", params)) as Record<string, unknown>;
+    const clone = () => appCall(state, "tabs.clone", params);
+    reply = (await (params["background"] === false ? whileInFront(state.config.browseFd, clone) : clone())) as Record<string, unknown>;
   } catch (error) {
     throw cloneRefusal(error) ?? error;
   }
@@ -248,19 +250,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
   return new Result(data, `✓ ${title}\n  ${page.url}${offscreenNote(state)}`);
 }
 
-export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<Result> {
-  const state = ctx.state;
-  await state.refreshTargets();
-  const targetId = which !== undefined ? await state.findTab(which) : state.current;
-  if (targetId === null) throw new BrowseError("This session has no current tab to focus", null, "no_session_tab");
-  const appTabId = await listedAppTab(state, targetId, { created: state.created.has(targetId) });
-  if (!appTabId) {
-    throw new BrowseError(
-      `Ardia doesn't list tab [${state.tabId(targetId)}] in a visible window, so foreground focus cannot be confirmed`,
-      { targetId },
-      "focus_unconfirmed",
-    );
-  }
+async function focusAppTab(state: State, targetId: string, appTabId: string): Promise<string | null> {
   let windowId: string | null = null;
   try {
     const reply = (await appCall(state, "tabs.focus", { tab: appTabId })) as Record<string, unknown>;
@@ -298,6 +288,23 @@ export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<
       throw error;
     }
   }
+  return windowId;
+}
+
+export async function focusTabCmd(ctx: Ctx, which: string | undefined): Promise<Result> {
+  const state = ctx.state;
+  await state.refreshTargets();
+  const targetId = which !== undefined ? await state.findTab(which) : state.current;
+  if (targetId === null) throw new BrowseError("This session has no current tab to focus", null, "no_session_tab");
+  const appTabId = await listedAppTab(state, targetId, { created: state.created.has(targetId) });
+  if (!appTabId) {
+    throw new BrowseError(
+      `Ardia doesn't list tab [${state.tabId(targetId)}] in a visible window, so foreground focus cannot be confirmed`,
+      { targetId },
+      "focus_unconfirmed",
+    );
+  }
+  const windowId = await whileInFront(state.config.browseFd, () => focusAppTab(state, targetId, appTabId));
   state.current = targetId;
   state.attached = null;
   if (state.pinTab) state.pinnedTarget = targetId;

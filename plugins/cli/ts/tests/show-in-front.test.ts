@@ -6,8 +6,12 @@ import "./libc-loaded.ts";
 import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { BrowseError } from "../src/browse/daemon-errors.ts";
 import { browseDir, closeFd } from "../src/browse/paths.ts";
-import { comeForward, Front, notePressing, passFront, whileShowing, withFront } from "../src/browse/state/front.ts";
+import { frontFor } from "../src/browse/commands/core.ts";
+import { Ctx } from "../src/browse/commands/ctx.ts";
+import { Input } from "../src/browse/input/input.ts";
+import { comeForward, Front, keepShown, notePressing, passFront, withFront } from "../src/browse/state/front.ts";
 import type { Page } from "../src/browse/state/page.ts";
+import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 import { type OneWindow, oneWindow } from "./one-window.ts";
@@ -119,8 +123,66 @@ describe("sessions that show their tabs take turns in front", () => {
 
   test("a tab that was seen in front a moment ago is looked at again", async () => {
     window = { front: "OTHER" };
-    await withFront(session(), async () => expect(await comeForward(tab("SEEN", 1))).toBe(true));
-    expect(window.front).toBe("SEEN");
+    const still = new Front(true, dir, async () => {});
+    await withFront(still, async () => expect(await comeForward(tab("SEEN", 1))).toBe(false));
+  });
+
+  test("a tab that closes with a key held down gives the front back at once", async () => {
+    window = { front: "USER" };
+    const mine = session();
+    await withFront(mine, async () => {
+      await comeForward(tab("MINE"));
+      notePressing(tab("MINE"), true);
+    });
+    mine.letGo("MINE");
+    const asked = performance.now();
+    await press(session(), tab("NEXT"), []);
+    expect(performance.now() - asked).toBeLessThan(5000);
+    let finish: () => void = () => {};
+    const using = withFront(mine, async () => {
+      await comeForward(tab("ONE"));
+      notePressing(tab("GONE"), true);
+      mine.letGo("GONE");
+      await new Promise<void>((resolve) => (finish = resolve));
+    });
+    await tick(20);
+    const other = press(session(), tab("TWO"), []);
+    await tick(60);
+    expect(window.front).toBe("ONE");
+    finish();
+    await Promise.all([using, other]);
+    expect(window.front).toBe("TWO");
+  });
+
+  test("a page that calls itself visible behind another tab still comes to the front", async () => {
+    let active = false;
+    const browser = new FakeBrowser((method, params) => {
+      if (method === "Target.activateTarget") active = true;
+      if (method === "Runtime.callFunctionOn") return { result: { type: "boolean", value: false } };
+      if (method === "Target.getTargets" && params["filter"] !== undefined) return { targetInfos: [{ type: "tab", url: "http://127.0.0.1/page.html", embedderData: { tabActive: active } }] };
+      return undefined;
+    });
+    const state = stateWith(browser);
+    state.current = "TARGET";
+    const page = await state.page();
+    const activations = () => browser.methods().filter((method) => method === "Target.activateTarget").length;
+    const front = frontFor(new Ctx(state, { show: true }, "/", {}, null, "click"));
+    await withFront(front, async () => expect(await comeForward(page)).toBe(true));
+    expect(activations()).toBe(1);
+    await withFront(front, async () => expect(await comeForward(page)).toBe(true));
+    expect(activations()).toBe(1);
+  });
+
+  test("a held key is let go when its tab can't come forward", async () => {
+    const sent: string[] = [];
+    const page = { targetId: "HELD", shownAt: 0, hidden: async () => true, send: async (method: string, params: { type: string }) => void sent.push(`${method} ${params.type}`) } as unknown as Page;
+    const input = new Input(page);
+    input.heldKeys.set("Shift", { key: "Shift", code: "ShiftLeft" });
+    const front = new Front(true, dir, async () => {
+      throw new Cancelled();
+    });
+    await expect(withFront(front, () => input.gesture("keyup", async () => undefined, { keepHeld: true }))).rejects.toBeInstanceOf(Cancelled);
+    expect([sent, input.holding]).toEqual([["Input.dispatchKeyEvent keyUp"], false]);
   });
 
   test("without --show only a tab that was shown by name comes forward", async () => {
@@ -129,7 +191,7 @@ describe("sessions that show their tabs take turns in front", () => {
     const page = tab("ASKED");
     await withFront(front, async () => {
       expect(await comeForward(page)).toBe(false);
-      await whileShowing(dir, page, async () => {});
+      keepShown(page);
       expect(await comeForward(tab("OTHER"))).toBe(false);
     });
     expect(window.front).toBe("USER");
@@ -160,6 +222,7 @@ describe.skipIf(chrome === undefined)("a real browser whose window shows one tab
   let place: Place;
   let window: OneWindow;
   let site: ReturnType<typeof Bun.serve>;
+  const asked = new Map<string, () => void>();
   const url = (name: string) => `http://127.0.0.1:${site.port}/${name}`;
   const browse = (session: string, words: string[], source?: string) => rig.run(PROGRAM, ["browse", "--port", String(window.port), "--session", session, ...words], place, source);
 
@@ -170,11 +233,11 @@ describe.skipIf(chrome === undefined)("a real browser whose window shows one tab
     site = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: (request) =>
-        new Response(
-          `<!doctype html><title>${new URL(request.url).pathname}</title><button id=b onclick="this.textContent=Number(this.textContent)+1">0</button><input id=i>`,
-          { headers: { "content-type": "text/html" } },
-        ),
+      fetch(request) {
+        const at = new URL(request.url).pathname;
+        asked.get(at)?.();
+        return new Response(`<!doctype html><title>${at}</title><button id=b onclick="this.textContent=Number(this.textContent)+1">0</button><input id=i>`, { headers: { "content-type": "text/html" } });
+      },
     });
   });
 
@@ -218,6 +281,17 @@ describe.skipIf(chrome === undefined)("a real browser whose window shows one tab
     expect(await value("a", [], source("{ show: true }"))).toBe("visible1");
     const hidden = await browse("a", ["script", "--json"], source("{}"));
     expect([hidden.exit, hidden.out.includes("tab_hidden")]).toEqual([1, true]);
+  });
+
+  test("a tab a script closes with a key held down doesn't keep the front until the script ends", async () => {
+    const closed = new Promise<void>((resolve) => asked.set("/closed", resolve));
+    const ended: string[] = [];
+    const holding = value("a", ["--show"], `const p = await openTab('${url("held")}'); await p.keyboard.down('Shift'); await closeTab(p); await openTab('${url("closed")}'); await sleep(10000); return 1;`).then(() => ended.push("a"));
+    await closed;
+    expect(await value("b", ["--show"], `${USE} return await withTab('${url("free")}', use);`)).toBe("1hey");
+    ended.push("b");
+    await holding;
+    expect(ended).toEqual(["b", "a"]);
   });
 
   test("a batch and a single command with --show bring their tab forward too", async () => {

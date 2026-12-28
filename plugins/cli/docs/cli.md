@@ -665,8 +665,9 @@ command). `open --show`, `tab new --show`, `tab <id> --show` or `AGENT_BROWSER_S
 (`Target.activateTarget`, retried until the page reports visible and the tab target's `embedderData.tabActive` has
 held for 0.3 s, since the app could switch back right after). A window shows one tab at a time, so with `--show`
 `script`, `repl`, `batch` and single commands also bring their tab to the front right before each input
-(`state/front.ts`). Sessions take turns through `.front.lock` in the browse folder: a command holds the front until
-its input is delivered, a held key or button keeps it until it is let go or the run ends, and one that waited 15 s
+(`state/front.ts`). Ardia's own word counts there (`embedderData.tabActive`): a tab it keeps live calls itself
+visible while another one is in front. `tab focus` and `tab clone --foreground` wait for their turn too. Sessions take turns through `.front.lock` in the browse folder: a command holds the front until
+its input is delivered, a held key or button keeps it until it is let go, its tab closes or the run ends, and one that waited 15 s
 goes ahead without its turn. A script's `openTab`, `openTabs`, `withTab`, `withTabs` and `attachTab` show each tab
 too, and `{ show: true }` does it for one tab without `--show`. Between inputs another session's tab can be in
 front, so a script that reads `document.visibilityState` may see `hidden`. `scroll` on a hidden tab keeps the

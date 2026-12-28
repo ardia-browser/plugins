@@ -165,6 +165,19 @@ describe("normalize", () => {
     }
   });
 
+  test("the front lock is left out of a run's files and nothing else is", () => {
+    const folder = scratch();
+    try {
+      const empty = path.join(folder, "empty.jsonl");
+      writeFileSync(empty, "");
+      const file = { kind: "file", mode: "0o600" };
+      const found = run({ root: "/tmp/none", transcript: empty, steps: [], files: { ".front.lock": file, "other.lock": file }, subs: {} });
+      expect(found.files).toEqual({ "other.lock": file });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   test("racy steps keep only the exit status", () => {
     const folder = scratch();
     try {

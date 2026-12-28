@@ -1580,6 +1580,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
   let failedAutoClose: string[] = [];
   let trackCreated: ((targetId: string) => void) | null = null;
   let trackNavigated: ((targetId: string, url: string) => void) | null = null;
+  const letGo = (targetId: string): void => script?.front.letGo(targetId);
   try {
     const confined = await whenReady(runner);
     if (confined < 0) throw new BrowseError("The script didn't run: its runner couldn't sandbox itself", null, "script_failed");
@@ -1599,6 +1600,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
       };
       state.onNavigated.add(trackNavigated);
     }
+    state.onForget.push(letGo);
     activeScriptRuns.add(started);
     let outcome: { value: Message } | { timedOut: true };
     try {
@@ -1621,6 +1623,8 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
     keep = repl;
   } finally {
     if (trackCreated !== null) state.onTabCreated.delete(trackCreated);
+    const letsGo = state.onForget.indexOf(letGo);
+    if (letsGo >= 0) state.onForget.splice(letsGo, 1);
     if (trackNavigated !== null) state.onNavigated.delete(trackNavigated);
     if (script !== null) activeScriptRuns.delete(script);
     if (!keep) runner.kill();
