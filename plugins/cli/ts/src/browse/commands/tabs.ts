@@ -199,7 +199,7 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
   if (targetId === null) {
     flag("tab_clone_unpaired", true);
     const dropped = clone === "" ? "and Ardia named no copy" : await dropUnpairedCopy(ctx, clone, session);
-    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but this session couldn't reach the copy's page within ${formatG(Math.round(wait.waited))}s${wait.loading ? " (it was still loading; --timeout waits longer)" : ""}, ${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
+    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but this session couldn't reach the copy's page within ${formatG(Math.round(wait.waited))}s${wait.loading ? " because it was still loading" : ""}, ${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
   }
   ownCopy(ctx, targetId, clone);
   flag("tab_cloned", true);

@@ -153,7 +153,7 @@ test("a copy with nothing left to load gets three seconds", async () => {
   expect(await waitFor((at) => ({ targetId: at < 5 ? null : COPY }), { driveable: false })).toMatchObject({ target: null, waited: 4.5 + CLONE_WAIT });
 });
 
-test("the answer names a page that never came, and --timeout sets how long it gets", async () => {
+test("the answer says that the page never came, after the time a page gets", async () => {
   const { dir, calls } = await controlServer((method) => {
     if (method === "tabs.clone") return { ...CLONED, preserved: false };
     if (method === "windows") return [{ id: "w-1", tabs: [{ id: "tab-1", targetId: SOURCE }, { id: "tab-2", targetId: null }] }];
@@ -166,7 +166,7 @@ test("the answer names a page that never came, and --timeout sets how long it ge
     (thrown: unknown) => thrown,
   );
   expect((error as BrowseError).code).toBe("tab_clone_unpaired");
-  expect((error as BrowseError).text).toContain("within 1s (it was still loading; --timeout waits longer), so the copy was closed");
+  expect((error as BrowseError).text).toContain("within 1s because it was still loading, so the copy was closed");
   expect(calls.filter((call) => call.method === "tabs.closeClone").length).toBe(1);
   expect(state.current).toBe(SOURCE);
 });

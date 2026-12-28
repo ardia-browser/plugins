@@ -752,8 +752,8 @@ profile, container and cookies, the page's history, session storage and scroll, 
 they were. The session switches to the copy and owns it, so `tab close` closes it and never the source; a private tab
 is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refused` unless `--fresh` opens the same
 address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. A copy that has to load its page (`--fresh`,
-or a source still loading its first page) gets as long as `open` gives a page, 25 s unless `--timeout` says otherwise;
-one that never arrives, or an interrupted clone, closes its copy. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
+or a source still loading its first page) gets as long as `open` gives a page, 25 s unless `AGENT_BROWSER_DEFAULT_TIMEOUT`
+says otherwise; one that never arrives, or an interrupted clone, closes its copy. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
 `tab_asleep`). When a tab's page is replaced, the session follows it only where the app's `targetId` says it went,
 keeping whether it borrowed or opened the tab; otherwise it's `tab_gone` and the agent re-picks. `alert` and `beforeunload`
 dialogs are accepted, as in agent-browser, unless `--no-auto-dialog`. `get cdp-url` refuses any URL that carries a
