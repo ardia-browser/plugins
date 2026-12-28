@@ -87,3 +87,10 @@ describe("an empty --ws reads as no --ws", () => {
     }
   });
 });
+
+test("an unused port does not veto an explicit WebSocket endpoint", () => {
+  const found = new Found();
+  found.values.set("ws", WS);
+  found.values.set("port", "65536");
+  expect(endpointKey(endpointChoice(found), ROOT)).toBe(wsKey(WS));
+});

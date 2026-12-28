@@ -13,6 +13,7 @@ import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { appTabTarget, type AppTabState, closeAppTab, openProfileTab } from "../src/browse/state/apptabs.ts";
 import { State } from "../src/browse/state/state.ts";
 import { FakeBrowser } from "./m3/core-helpers.ts";
+import { PROGRAM } from "./m3/daemon-helpers.ts";
 
 const servers: net.Server[] = [];
 const dirs: string[] = [];
@@ -65,6 +66,36 @@ function fakeAppState(dir: string, targets: Map<string, Record<string, unknown>>
     },
   };
 }
+
+test("MCP can list profiles with an unused invalid DevTools port", async () => {
+  const { dir } = await startControlServer((method) => method === "profiles.list"
+    ? [{ id: "work", name: "Work" }]
+    : { containers: [{ id: "work-container", name: "Work container" }] });
+  const messages = [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } } },
+    { id: 2, method: "tools/list" },
+    { id: 3, method: "tools/call", params: { name: "browser_profiles" } },
+    { id: 4, method: "tools/call", params: { name: "browser_act", arguments: { command: "get", args: ["title"] } } },
+  ];
+  const child = Bun.spawn([PROGRAM, "mcp", "--data-dir", dir, "--port", "65536"], {
+    env: { PATH: process.env.PATH, ARDIA_TELEMETRY: "off" },
+    stdin: Buffer.from(messages.map((message) => JSON.stringify({ jsonrpc: "2.0", ...message })).join("\n") + "\n"),
+    stdout: "pipe", stderr: "pipe", timeout: 10_000,
+  });
+  const [exit, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+  expect(exit, err).toBe(0);
+  const replies = new Map(out.trim().split("\n").map((line) => {
+    const { id, result } = JSON.parse(line);
+    return [id, result];
+  }));
+  expect(replies.get(1).serverInfo.name).toBe("ardia-browser");
+  expect(replies.get(2).tools.map((tool: { name: string }) => tool.name)).toContain("browser_profiles");
+  expect(JSON.parse(replies.get(3).content[0].text)).toEqual({
+    profiles: [{ id: "work", name: "Work", containers: [{ id: "work-container", name: "Work container" }] }],
+  });
+  expect(replies.get(4)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("--port must be between 1 and 65535") }] });
+  expect(fs.existsSync(path.join(dir, "Browse"))).toBe(false);
+});
 
 describe("browse open --profile and tab new --profile", () => {
   test("splitGlobals allows --profile on open and tab and rejects it on unrelated commands", () => {

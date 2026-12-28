@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
@@ -94,6 +94,44 @@ test("browse returns structured command errors without a daemon crash and remain
     t.done();
   }
 }, 30000);
+
+test("browse refuses out-of-range endpoint ports before starting a daemon", () => {
+  const t = scratch();
+  const run = client(t.root, t.data);
+  try {
+    for (const [options, label, port] of [
+      [["--port=-1"], "--port", -1],
+      [["--port=65536"], "--port", 65536],
+      [["--cdp=0"], "CDP port", 0],
+      [["--port=", "--cdp=0"], "CDP port", 0],
+    ] as const) {
+      const result = run("browse", "--json", ...options, "get", "title");
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        success: false,
+        code: "usage_error",
+        error: `${label} must be between 1 and 65535, not ${port}`,
+      });
+    }
+    expect(existsSync(t.browse)).toBe(false);
+  } finally {
+    t.done();
+  }
+});
+
+test("browse ignores unused TCP port ranges for local commands and close --all", () => {
+  const t = scratch();
+  const run = client(t.root, t.data);
+  try {
+    for (const command of [["notes", "list"], ["close", "--all"]]) {
+      const result = run("browse", "--json", "--port=65536", ...command);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ success: true });
+    }
+  } finally {
+    t.done();
+  }
+});
 
 test("a closed output pipe ends listings, help, version and browse without an exception", async () => {
   const { pipe } = await import("./parity/ffi.ts");

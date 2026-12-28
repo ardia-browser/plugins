@@ -8,7 +8,7 @@ import { callerWithOverride, setCallerOverride } from "../caller.ts";
 import { call as callControl } from "../control.ts";
 import { shareable } from "../telemetry.ts";
 import { cliVersion } from "../version.ts";
-import { Found } from "../browse/args.ts";
+import { Found, Usage } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
 import { BrowseError, cancelledAfterSend, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
@@ -448,7 +448,7 @@ export class SessionDaemon implements Daemon {
     this.session = sessionName(found);
     const namespace = namespaceName(found);
     this.namespace = namespace;
-    const endpoint = endpointChoice(found);
+    const endpoint = endpointChoice(found, false);
     this.root = rootOf(endpoint);
     const keySource = endpointKey(endpoint, this.root);
     this.keySource = keySource;
@@ -778,6 +778,7 @@ export class SessionDaemon implements Daemon {
   async run(request: DaemonRequest, signal?: AbortSignal, quickMs?: number): Promise<DaemonAnswer> {
     try {
       if (signal?.aborted) return failed("cancelled", "interrupted", 130);
+      if (this.socket === undefined) endpointChoice(this.found);
       const callerSnapshot = callerWithOverride(request.caller);
       const notice = await this.register(Date.now(), signal);
       if (signal?.aborted) return failed("cancelled", "interrupted", 130);
@@ -854,6 +855,7 @@ export class SessionDaemon implements Daemon {
         signal?.removeEventListener("abort", abort);
       }
     } catch (error) {
+      if (error instanceof Usage) return failed(error.message, "usage_error");
       if (error instanceof BrowseError) return failed(error.text, error.code ?? error.fallback, error.exit);
       if (error instanceof DaemonDidNotStart) return failed(error.message, "daemon_unreachable");
       if (error instanceof Refused) return failed(error.message, "invalid_name");

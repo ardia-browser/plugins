@@ -128,9 +128,10 @@ function pyIsDigit(text: string): boolean {
   return points.length > 0 && points.every((point) => DIGIT_LIKE.test(point));
 }
 
-export function endpointChoice(found: Found): Endpoint {
+export function endpointChoice(found: Found, validatePort = true): Endpoint {
   let ws = found.value("ws") || undefined;
-  let port = found.value("port");
+  const explicitPort = found.value("port");
+  let port = explicitPort;
   const cdp = either(found.value("cdp"), env("AGENT_BROWSER_CDP"));
   if (cdp && !ws && !port) {
     if (pyIsDigit(cdp)) port = cdp;
@@ -141,6 +142,10 @@ export function endpointChoice(found: Found): Endpoint {
     const parsed = pythonInt(port);
     if ("invalid" in parsed) throw new Usage("--port takes a number");
     number = parsed.value;
+    if (validatePort && !ws && (number < 1n || number > 65535n)) {
+      const source = explicitPort ? "--port" : "CDP port";
+      throw new Usage(`${source} must be between 1 and 65535, not ${number}`);
+    }
   }
   if (!ws && number === undefined) checkEnvEndpoint(process.env);
   return { ws, port: number, dataDir: found.value("data_dir") };
