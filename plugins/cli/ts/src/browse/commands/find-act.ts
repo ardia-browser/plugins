@@ -3,6 +3,7 @@ import { flag } from "../metrics.ts";
 import { sendIn } from "../state/frames.ts";
 import type { Element, Page } from "../state/page.ts";
 import * as pierce from "../state/pierce.ts";
+import { shownName } from "../snapshot/render.ts";
 import { parseRef } from "../state/refs.ts";
 import type { Ctx } from "./ctx.ts";
 
@@ -357,6 +358,11 @@ export async function listAmbiguous(ctx: Ctx, page: Page, matches: Element[], ro
     listed.push({ ref: `@${role ? ctx.state.addRef(page, element, role, name) : ctx.state.addRef(page, element)}`, name });
   }
   return listed;
+}
+
+export function ambiguousMatch(said: string, done: string, fix: string, shown: string, listed: readonly { ref: string; name: string }[]): BrowseError {
+  const lines = listed.map((item) => `  ${shown} "${shownName(item.name)}" [ref=${item.ref.slice(1)}]`).join("\n");
+  return new BrowseError(`${said}, so nothing was ${done}. ${fix}:\n${lines}`, { candidates: listed }, "ambiguous");
 }
 
 const FIELD_ACTIONS = new Set(["fill", "type", "select", "check", "uncheck"]);
