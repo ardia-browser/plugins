@@ -1,31 +1,23 @@
 import assert from "node:assert/strict";
 import { beforeAll, describe, test } from "bun:test";
-import "./libc-loaded.ts";
-import { run } from "../src/proc/group.ts";
+import { cases, outcomeOf } from "./early-exit-cases.ts";
 
-const LIMIT_S = 4;
-const env = { ...process.env, DYLD_INSERT_LIBRARIES: undefined };
+const [, shortRun, expected] = cases[0] as (typeof cases)[number];
 
-async function short(): Promise<string> {
-  const ran = await run(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], { timeout: LIMIT_S, env }).catch((error: Error) => error);
-  return ran instanceof Error ? ran.constructor.name : `${ran.code} ${ran.stdout}${ran.stderr}`;
+if (process.env["EARLY_EXIT_HOOK"] === "1") {
+  let inHook = "";
+  beforeAll(async () => {
+    inHook = await outcomeOf(shortRun);
+  }, 20_000);
+  test("the file's beforeAll", () => assert.equal(inHook, expected));
 }
 
-const reported = (outcome: string) => assert.equal(outcome, "3 out\nerr\n");
-
-let inFileHook = "";
-beforeAll(async () => {
-  inFileHook = await short();
-}, 20_000);
-
-test("the first test", async () => reported(await short()), 20_000);
-test("the file's beforeAll", () => reported(inFileHook));
-test("after a test that starts nothing", async () => reported(await short()), 20_000);
+for (const [name, work, wanted] of cases) test(name, async () => assert.equal(await outcomeOf(work), wanted), 20_000);
 
 describe("a group", () => {
-  let inGroupHook = "";
+  let inHook = "";
   beforeAll(async () => {
-    inGroupHook = await short();
+    inHook = await outcomeOf(shortRun);
   }, 20_000);
-  test("the group's beforeAll", () => reported(inGroupHook));
+  test("the group's beforeAll", () => assert.equal(inHook, expected));
 });

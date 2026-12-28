@@ -132,8 +132,11 @@ export class Decider {
     const bytes = Buffer.from(`${dumps(payload, "spaced")}\n`, "utf8");
     const argv = programArgv(hook.program);
     let child: GroupChild;
+    let answered: Promise<Buffer>;
     try {
-      child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) });
+      child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) }, (started) => {
+        answered = this.exchange(started, bytes);
+      });
     } catch (error) {
       this.log.write(`hook ${hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
       return;
@@ -148,7 +151,7 @@ export class Decider {
         clearTimeout(timer);
         resolve({ kind: "cancelled" });
       };
-      void this.exchange(child, bytes).then((output) => {
+      void answered.then((output) => {
         clearTimeout(timer);
         resolve({ kind: "output", output });
       });

@@ -199,17 +199,19 @@ export class HookRunner {
   async runOnce(event: JsonObject): Promise<number | null> {
     this.runs += 1;
     const argv = programArgv(this.hook.program);
+    const emit = (line: Buffer, cut: boolean) => this.emit(line, cut);
     let child: GroupChild;
+    let pumps: Lines[] = [];
     try {
-      child = await spawnGroup(argv, { stdin: "pipe", stdout: this.capture ? "pipe" : "inherit", stderr: this.capture ? "pipe" : "inherit", env: hookEnv(event) });
+      child = await spawnGroup(argv, { stdin: "pipe", stdout: this.capture ? "pipe" : "inherit", stderr: this.capture ? "pipe" : "inherit", env: hookEnv(event) }, (started) => {
+        pumps = [pump(started.child.stdout, emit), pump(started.child.stderr, emit)].filter((entry): entry is Lines => entry !== undefined);
+      });
     } catch (error) {
       const reason = error instanceof SpawnFailed ? strerror(error.errno) : String(error);
       this.log.write(`hook ${this.hook.name}: can't run ${argv[0]}: ${reason}`);
       return null;
     }
     this.process = child;
-    const emit = (line: Buffer, cut: boolean) => this.emit(line, cut);
-    const pumps = [pump(child.child.stdout, emit), pump(child.child.stderr, emit)].filter((entry): entry is Lines => entry !== undefined);
     const exited = new Promise<number>((resolve) => {
       if (child.child.exitCode !== null || child.child.signalCode !== null) resolve(statusOf(child));
       else child.child.once("exit", () => resolve(statusOf(child)));

@@ -364,7 +364,7 @@ describe("the helper registry fails closed", () => {
     const pidFile = path.join(dir, "pid");
     const fakes = fillTable();
     try {
-      const outcome = await spawnGroup(["/bin/sh", "-c", `echo $$ > ${pidFile}; exec sleep 30`]).then(
+      const outcome = await spawnGroup(["/bin/sh", "-c", `echo $$ > ${pidFile}; exec sleep 30`], {}, () => {}).then(
         (child) => child,
         (error: unknown) => error,
       );
