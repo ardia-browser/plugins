@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { CdpError } from "../src/browse/daemon-errors.ts";
 import { type BudgetRow, droppedRefs, fit, fitHeaders, fitWithNotice, isBare, parentsOf, roomAfter, tierOf } from "../src/browse/snapshot/budget.ts";
 import { collect, collectedIdentity, sameIdentity, verifyIdentity } from "../src/browse/snapshot/collect.ts";
 import { fitReport, openedDialogs, reportText } from "../src/browse/commands/snapshot.ts";
@@ -15,7 +14,6 @@ import { newIndexes, type Seen } from "../src/browse/snapshot/fresh.ts";
 import { pruneHidden } from "../src/browse/snapshot/probe.ts";
 import { render, renderListed, renderRows } from "../src/browse/snapshot/render.ts";
 import { ancestorPath, fitFound, foundText, matcher, search, searchable, shownLines } from "../src/browse/snapshot/search.ts";
-import { closedRoots, documentTree, missingBranches, overflowed } from "../src/browse/snapshot/shadow.ts";
 import type { Line } from "../src/browse/snapshot/take.ts";
 import { type AxNode, buildTree, Node, walk } from "../src/browse/snapshot/tree.ts";
 import { boxOfQuad, clipToImage, pngSize } from "../src/browse/media/paired.ts";
@@ -222,42 +220,6 @@ test("refs read as eN or, inside a cross-process frame, fNeM, in every written f
   expect(refNumber("f3e17")).toBe(17);
   expect(refNumber("e5")).toBe(5);
   expect(refNumber("x")).toBe(null);
-});
-
-test("DOM.getDocument retries shallower when the tree overflows and fills the branches it cut", async () => {
-  const calls: [string, Record<string, unknown>][] = [];
-  const full = { nodeId: 3, backendNodeId: 30, childNodeCount: 1, children: [{ nodeId: 4, backendNodeId: 40, shadowRoots: [{ nodeId: 5, backendNodeId: 50, shadowRootType: "closed", childNodeCount: 0 }] }] };
-  const send = async (method: string, params: Record<string, unknown>) => {
-    calls.push([method, params]);
-    if (method === "DOM.getDocument" && params["depth"] === -1) throw new CdpError(method, "Object reference chain is too long");
-    if (method === "DOM.getDocument") return { root: { nodeId: 1, backendNodeId: 10, childNodeCount: 1, children: [{ nodeId: 2, backendNodeId: 20, childNodeCount: 1 }] } };
-    if (method === "DOM.describeNode") return { node: { nodeId: 2, backendNodeId: 20, children: [full] } };
-    throw new Error(`unexpected ${method}`);
-  };
-  const { root, depth, fills } = await documentTree(send);
-  expect(depth).toBe(64);
-  expect(fills).toBe(1);
-  expect(calls.map(([method, params]) => `${method}:${String(params["depth"])}`)).toEqual(["DOM.getDocument:-1", "DOM.getDocument:64", "DOM.describeNode:24"]);
-  expect(calls[2]?.[1]["nodeId"]).toBe(2);
-  expect(missingBranches(root).length).toBe(0);
-  expect(closedRoots(root, "main")).toEqual([{ backend: 50, frame: "main" }]);
-  await expect(documentTree(async () => {
-    throw new CdpError("DOM.getDocument", "No target with given id");
-  })).rejects.toThrow("No target");
-  expect(overflowed(new RangeError("Maximum call stack size exceeded"))).toBe(true);
-  expect(overflowed(new CdpError("DOM.getDocument", "Message is too large"))).toBe(true);
-  expect(overflowed(new CdpError("DOM.getDocument", "Node not found"))).toBe(false);
-});
-
-test("closed shadow roots inside a same-process frame belong to that frame", () => {
-  const root = {
-    nodeId: 1,
-    children: [
-      { nodeId: 2, frameId: "child", contentDocument: { nodeId: 3, children: [{ nodeId: 4, shadowRoots: [{ nodeId: 5, backendNodeId: 55, shadowRootType: "closed" }] }] } },
-      { nodeId: 6, shadowRoots: [{ nodeId: 7, backendNodeId: 77, shadowRootType: "open" }] },
-    ],
-  };
-  expect(closedRoots(root, "main")).toEqual([{ backend: 55, frame: "child" }]);
 });
 
 test("paired boxes are in image pixels and clipped to the image", () => {

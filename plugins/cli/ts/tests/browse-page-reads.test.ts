@@ -23,11 +23,16 @@ class PageBrowser {
   closedRoot = false;
   label = "Save";
 
+  readonly probedRoots: string[] = [];
+
   async send(method: string, params: Record<string, unknown> | null = null): Promise<Record<string, unknown>> {
     this.sent.push(method);
     await new Promise((resolve) => setImmediate(resolve));
     const object = String(params?.["objectId"] ?? "");
     if (method === "Target.attachToTarget") return { sessionId: "S1" };
+    if (method === "Runtime.getProperties" && object === "HOSTS") return { result: this.closedRoot ? [{ name: "0", value: { objectId: "host" } }] : [] };
+    if (method === "DOM.describeNode" && object === "host") return { node: this.divWithChildrenAndClosedRoot() };
+    if (method === "DOM.resolveNode" && params?.["backendNodeId"] === 40) return { object: { objectId: "ROOT" } };
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F", url: "https://shop.example/", loaderId: "L1", securityOrigin: "https://shop.example" } } };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
     if (method === "Runtime.evaluate" && params?.["expression"] === "globalThis") return { result: { type: "object", objectId: "WORLD" } };
@@ -53,6 +58,12 @@ class PageBrowser {
   }
 
   call(source: string, args: Argument[]): Record<string, unknown> {
+    if (source.includes("mayHost")) return { type: "object", objectId: (args[0] as { objectId?: string } | undefined)?.objectId === undefined ? "HOSTS" : "NONE" };
+    if (source.includes("closedHosts")) {
+      const root = (args[0] as { objectId?: string } | undefined)?.objectId;
+      if (root !== undefined) this.probedRoots.push(root);
+      return { value: { modal: false, hits: 0, hidden: 0, closedHosts: this.closedRoot && root === undefined ? 1 : 0 } };
+    }
     if (source.includes("ardiaBrowseViewWatch")) return { value: args[1]?.value === true || this.unchanged };
     if (source.includes("ardiaBrowse.query")) return { type: "object", subtype: "node", objectId: "#go" };
     if (source === CLICKABLES) return { value: { known: [], hints: [], fresh: 0, title: "Shop" } };
@@ -97,6 +108,7 @@ describe("an action reads the page only when it has to", () => {
     expect(await click(state)).toContain("changes: none");
     expect(await click(state)).toContain("changes: none");
     expect(browser.count("Accessibility.getFullAXTree")).toBe(3);
+    expect(browser.count("DOM.getDocument")).toBe(0);
   });
 
   test("a page that changed since the last action is read again before the next one", async () => {
@@ -125,12 +137,23 @@ describe("an action reads the page only when it has to", () => {
     expect(browser.count("Accessibility.getFullAXTree")).toBe(4);
   });
 
-  test("a closed shadow root on a div with its own children makes the next action read the page again", async () => {
+  test("a closed shadow root makes the next action read the page again, without reading the whole document", async () => {
     const { state, browser } = setup();
     browser.closedRoot = true;
     await click(state);
     await click(state);
     expect(browser.count("Accessibility.getFullAXTree")).toBe(4);
+    expect(browser.count("DOM.getDocument")).toBe(0);
+  });
+});
+
+describe("a snapshot looks into closed shadow roots by asking only about their hosts", () => {
+  test("the root is probed and the whole document is never read", async () => {
+    const { state, browser } = setup();
+    browser.closedRoot = true;
+    await onPage(state, async () => dispatch(new Ctx(state, {}, "/", {}, null, "snapshot"), "snapshot", []));
+    expect(browser.probedRoots).toEqual(["ROOT"]);
+    expect(browser.count("DOM.getDocument")).toBe(0);
   });
 });
 

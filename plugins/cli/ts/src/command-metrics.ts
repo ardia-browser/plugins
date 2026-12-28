@@ -61,7 +61,6 @@ export const TS_ONLY_FLAGS: readonly string[] = [
   "snapshot_diff",
   "snapshot_diff_full",
   "snapshot_document_changed",
-  "snapshot_dom_depth_retry",
   "snapshot_find",
   "snapshot_hidden_text_dropped",
   "snapshot_lean_trimmed",

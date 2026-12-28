@@ -15,7 +15,7 @@ export type Probed = { modal: number | null; hits: number; extras: Map<string, F
 export type BackendsOf = (page: Page, frame: string, name: string, limit: number) => Promise<number[]>;
 
 export class Prober {
-  readonly closedBySession = new Map<string, Promise<ClosedRoot[]>>();
+  readonly closedByFrame = new Map<string, Promise<ClosedRoot[]>>();
   readonly probed = new Map<string, Promise<Probed>>();
   closedRootsSeen = 0;
   hiddenDropped = 0;
@@ -49,11 +49,10 @@ export class Prober {
   }
 
   private closedRootsOf(frame: string): Promise<ClosedRoot[]> {
-    const session = this.page.sessionFor(frame) ?? "";
-    let known = this.closedBySession.get(session);
+    let known = this.closedByFrame.get(frame);
     if (known === undefined) {
       known = findClosedRoots(this.page, frame);
-      this.closedBySession.set(session, known);
+      this.closedByFrame.set(frame, known);
     }
     return known;
   }
@@ -72,7 +71,7 @@ export class Prober {
     for (const id of top.hidden) own.hidden.add(id);
     let closedCount = 0;
     if (top.closedHosts > 0) {
-      const roots = (await this.closedRootsOf(frame)).filter((root) => root.frame === frame);
+      const roots = await this.closedRootsOf(frame);
       closedCount = roots.length;
       for (const root of roots) await this.closedRoot(root, own);
     }

@@ -1,120 +1,55 @@
-import { CdpError, Gated } from "../daemon-errors.ts";
-import { flag } from "../metrics.ts";
-import type { Page } from "../state/page.ts";
+import { randomUUID } from "node:crypto";
+import { withSignal } from "../cdp/cancel.ts";
+import { SNAPSHOT_CLOSED_HOSTS } from "../js/index.ts";
+import { type Page, quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
 
-export const DEPTHS = [-1, 64, 24, 8] as const;
-export const FILL_DEPTH = 24;
-export const MAX_FILLS = 400;
 export const MAX_CLOSED_ROOTS = 32;
-export const OVERFLOW = /too (large|deep|long)|overflow|exceed|maximum|message size|nesting|depth/iu;
+const DESCRIBE_CHUNK = 256;
 
-export type DomNode = Record<string, unknown>;
 export type ClosedRoot = { backend: number; frame: string };
 
-export type Sender = (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-
-export function overflowed(error: unknown): boolean {
-  if (error instanceof CdpError) return OVERFLOW.test(error.cdpMessage);
-  return error instanceof RangeError || (error instanceof Error && OVERFLOW.test(error.message) && !(error instanceof Gated));
+function closedRootsOfHost(node: unknown): number[] {
+  const roots = record(node)["shadowRoots"];
+  return (Array.isArray(roots) ? roots : []).map(record).filter((root) => root["shadowRootType"] === "closed").map((root) => Number(root["backendNodeId"]));
 }
 
-function childrenOf(node: DomNode): DomNode[] {
-  const out: DomNode[] = [];
-  for (const key of ["children", "shadowRoots", "pseudoElements"]) {
-    const list = node[key];
-    if (Array.isArray(list)) for (const item of list) out.push(record(item));
-  }
-  if (node["contentDocument"]) out.push(record(node["contentDocument"]));
-  if (node["templateContent"]) out.push(record(node["templateContent"]));
-  return out;
-}
-
-export function missingBranches(root: DomNode): DomNode[] {
-  const out: DomNode[] = [];
-  const stack = [root];
-  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    const known = Array.isArray(node["children"]) ? (node["children"] as unknown[]).length : 0;
-    const count = typeof node["childNodeCount"] === "number" ? (node["childNodeCount"] as number) : 0;
-    if (count > known && !Array.isArray(node["children"])) out.push(node);
-    stack.push(...childrenOf(node));
-  }
-  return out;
-}
-
-export async function documentTree(send: Sender): Promise<{ root: DomNode; depth: number; fills: number }> {
-  let last: unknown = null;
-  for (const depth of DEPTHS) {
-    let root: DomNode;
-    try {
-      root = record((await send("DOM.getDocument", { depth, pierce: true }))["root"]);
-    } catch (error) {
-      if (!overflowed(error)) throw error;
-      last = error;
-      continue;
+async function closedRootsWithin(page: Page, frame: string, within: unknown, limit: number): Promise<number[]> {
+  const session = page.sessionFor(frame);
+  const objectGroup = `ardia-closed-hosts-${randomUUID()}`;
+  const list = record(await page.call(SNAPSHOT_CLOSED_HOSTS, [within], { frame, byValue: false, read: true, objectGroup }))["objectId"];
+  if (typeof list !== "string") return [];
+  try {
+    const props = (await page.send("Runtime.getProperties", { objectId: list, ownProperties: true }, { session }))["result"];
+    const hosts = (Array.isArray(props) ? props : []).map(record).filter((prop) => /^[0-9]+$/u.test(String(prop["name"]))).map((prop) => record(prop["value"])["objectId"]);
+    const found: number[] = [];
+    for (let start = 0; start < hosts.length && found.length < limit; start += DESCRIBE_CHUNK) {
+      const described = await Promise.all(hosts.slice(start, start + DESCRIBE_CHUNK).map((objectId) => page.send("DOM.describeNode", { objectId }, { session })));
+      for (const answer of described) found.push(...closedRootsOfHost(answer["node"]));
     }
-    if (depth !== -1) flag("snapshot_dom_depth_retry", true);
-    let fills = 0;
-    let pending = depth === -1 ? [] : missingBranches(root);
-    while (pending.length > 0 && fills < MAX_FILLS) {
-      const next: DomNode[] = [];
-      for (const node of pending) {
-        if (fills >= MAX_FILLS) break;
-        fills += 1;
-        let described: DomNode;
-        try {
-          const target = typeof node["nodeId"] === "number" && node["nodeId"] > 0 ? { nodeId: node["nodeId"] } : { backendNodeId: node["backendNodeId"] };
-          described = record((await send("DOM.describeNode", { ...target, depth: FILL_DEPTH, pierce: true }))["node"]);
-        } catch (error) {
-          if (error instanceof CdpError) continue;
-          throw error;
-        }
-        for (const key of ["children", "shadowRoots", "contentDocument", "templateContent", "pseudoElements"]) {
-          if (described[key] !== undefined) node[key] = described[key];
-        }
-        next.push(...missingBranches(node).filter((found) => found !== node));
-      }
-      pending = next;
-    }
-    return { root, depth, fills };
+    return found.slice(0, limit);
+  } finally {
+    void withSignal(null, () => page.send("Runtime.releaseObjectGroup", { objectGroup }, { session, timeout: 1, markBusy: false })).catch(() => {});
   }
-  throw last;
-}
-
-export function closedRoots(root: DomNode, mainFrame: string): ClosedRoot[] {
-  const out: ClosedRoot[] = [];
-  const stack: [DomNode, string][] = [[root, mainFrame]];
-  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
-    const [node, frame] = item;
-    if (node["shadowRootType"] === "closed" && typeof node["backendNodeId"] === "number" && out.length < MAX_CLOSED_ROOTS) out.push({ backend: node["backendNodeId"] as number, frame });
-    const inner = typeof node["frameId"] === "string" && node["contentDocument"] ? (node["frameId"] as string) : frame;
-    for (const key of ["children", "shadowRoots", "pseudoElements"]) {
-      const list = node[key];
-      if (Array.isArray(list)) for (const child of list) stack.push([record(child), frame]);
-    }
-    if (node["contentDocument"]) stack.push([record(node["contentDocument"]), inner]);
-    if (node["templateContent"]) stack.push([record(node["templateContent"]), frame]);
-  }
-  return out;
 }
 
 export async function noClosedRoot(page: Page, frame: string): Promise<boolean> {
-  try {
-    const found = await page.send("DOM.getDocument", { depth: -1, pierce: true }, { session: page.sessionFor(frame), timeout: 30 });
-    return closedRoots(record(found["root"]), frame).length === 0;
-  } catch (error) {
-    if (overflowed(error)) return false;
-    throw error;
-  }
+  return (await closedRootsWithin(page, frame, null, 1)).length === 0;
 }
 
 export async function findClosedRoots(page: Page, frame: string): Promise<ClosedRoot[]> {
-  const session = page.sessionFor(frame);
+  const found: ClosedRoot[] = [];
+  const unsearched: unknown[] = [null];
   try {
-    const { root } = await documentTree((method, params) => page.send(method, params, { session, timeout: 30 }));
-    return closedRoots(root, frame).filter((found) => page.frames.has(found.frame));
+    while (unsearched.length > 0 && found.length < MAX_CLOSED_ROOTS) {
+      for (const backend of await closedRootsWithin(page, frame, unsearched.shift(), MAX_CLOSED_ROOTS - found.length)) {
+        found.push({ backend, frame });
+        const root = await page.resolveBackend(backend, frame, "shadow root");
+        if (root !== null) unsearched.push(root);
+      }
+    }
   } catch (error) {
-    if (error instanceof CdpError || error instanceof Gated || overflowed(error)) return [];
-    throw error;
+    if (!quiet(error)) throw error;
   }
+  return found;
 }

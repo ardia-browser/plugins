@@ -1,0 +1,39 @@
+(root) => {
+  const ATTACHABLE = new Set(["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"]);
+  const range = document.createRange();
+  const textDrawn = (node) => {
+    if (node.nodeType !== Node.TEXT_NODE || !node.data.trim()) return false;
+    range.selectNodeContents(node);
+    return range.getClientRects().length > 0;
+  };
+  const showsNoneOfItsOwn = (el) => {
+    let drawn = false;
+    for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+      if (child.hasAttribute("slot")) return true;
+      if (drawn) continue;
+      if (child.getClientRects().length > 0) {
+        drawn = true;
+        continue;
+      }
+      const display = getComputedStyle(child).display;
+      if (display === "") return true;
+      drawn = display === "contents";
+    }
+    return !drawn && !Array.prototype.some.call(el.childNodes, textDrawn);
+  };
+  const mayHost = (el) => {
+    if (el.localName.includes("-")) return true;
+    if (!ATTACHABLE.has(el.localName)) return false;
+    if (el.getClientRects().length === 0 && getComputedStyle(el).display !== "contents") return false;
+    return showsNoneOfItsOwn(el);
+  };
+  const found = [];
+  const roots = [root || document];
+  for (let at = 0; at < roots.length; at += 1) {
+    for (const el of roots[at].querySelectorAll("*")) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      else if (mayHost(el)) found.push(el);
+    }
+  }
+  return found;
+}

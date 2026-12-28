@@ -1,4 +1,4 @@
-import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME } from "../../src/browse/js/index.ts";
+import { CHANGES_VIEW_WATCH, PAGE_DRAWS, PAGE_FIRST_FRAME, SNAPSHOT_CLOSED_HOSTS } from "../../src/browse/js/index.ts";
 import { type Entry, parse, replaceAll, requestForm } from "./canon.ts";
 
 type Recorded = {
@@ -42,7 +42,6 @@ const READY_STATE = "() => document.readyState";
 const FRAME_TREE = "Page.getFrameTree";
 const FRAME_CHANGES = new Set(["Page.frameNavigated", "Page.frameAttached", "Page.frameDetached", "Page.navigatedWithinDocument"]);
 const LOADED = { result: { type: "string", value: "complete" } };
-const EMPTY_DOCUMENT = { root: { nodeId: 1, backendNodeId: 1, nodeType: 9, nodeName: "#document", localName: "", nodeValue: "", childNodeCount: 0, children: [] } };
 
 type Message = NonNullable<ReturnType<typeof parse>>;
 
@@ -57,8 +56,7 @@ function frameProbe(message: Message): Record<string, unknown> | null {
 function synthesize(message: Message): Record<string, unknown> | null {
   if (message.method === "Target.setAutoAttach") return {};
   const params = (message.params ?? {}) as Record<string, unknown>;
-  if (message.method === "DOM.getDocument" && params["pierce"] === true) return EMPTY_DOCUMENT;
-  if (message.method === "Runtime.callFunctionOn" && params["functionDeclaration"] === PIERCE_DOCUMENT) return NO_DOCUMENT;
+  if (message.method === "Runtime.callFunctionOn" && (params["functionDeclaration"] === PIERCE_DOCUMENT || params["functionDeclaration"] === SNAPSHOT_CLOSED_HOSTS)) return NO_DOCUMENT;
   return null;
 }
 
