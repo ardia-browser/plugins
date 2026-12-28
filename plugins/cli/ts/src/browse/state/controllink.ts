@@ -27,7 +27,7 @@ export class ControlLink {
     else this.closeListeners.push(listener);
   }
 
-  static open(file: string, caller: Caller | null, timeout = LINK_OPEN_TIMEOUT, pid: number | null = null): Promise<ControlLink> {
+  static open(file: string, caller: Caller | null, pid: number | null, timeout = LINK_OPEN_TIMEOUT): Promise<ControlLink> {
     const problem = socketProblem(file);
     if (problem === "missing") return Promise.reject(new NotConnected("the control socket isn't there"));
     if (problem === "unsafe") return Promise.reject(new ControlRefused("unsafe", "the control socket isn't a socket the user owns"));
@@ -142,5 +142,5 @@ export class ControlLink {
 export async function openLink(state: AppTabState): Promise<ControlLink | null> {
   const file = controlSocket(state);
   if (file === null) return null;
-  return ControlLink.open(file, state.caller, undefined, state.endpoint?.servedBy ?? null);
+  return ControlLink.open(file, state.caller, state.endpoint?.servedBy ?? null);
 }

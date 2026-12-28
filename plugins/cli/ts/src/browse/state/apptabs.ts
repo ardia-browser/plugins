@@ -65,10 +65,10 @@ class ControlConn {
     readonly dev: number,
     readonly ino: number,
     private readonly caller: Caller | null,
+    private readonly servedBy: number | null,
     private readonly onClose: () => void,
     private readonly onSlot: () => void = () => {},
     private readonly onSocketClosed: () => void = () => {},
-    private readonly servedBy: number | null = null,
   ) {
     this.socket = net.connect(file);
     this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !hungUp(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
@@ -454,12 +454,10 @@ async function controlGrantOnce(
     stat.dev,
     stat.ino,
     caller,
+    servedBy,
     () => {
       if (heldGrants.get(key) === conn) heldGrants.delete(key);
     },
-    undefined,
-    undefined,
-    servedBy,
   );
   let result: unknown;
   try {
@@ -625,7 +623,7 @@ async function controlCallOnce(
   type Opened = { conn: ControlConn; reused: boolean; dedicated: boolean; reserved: boolean };
   const tryOpen = (freshStat: { dev: number; ino: number }): Opened | null => {
     if (!poolable) {
-      const dedicated = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, () => {}, undefined, undefined, servedBy);
+      const dedicated = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, servedBy, () => {});
       return { conn: dedicated, reused: false, dedicated: true, reserved: dedicated.tryReserve() };
     }
     const listed = controlPool.get(pooled) ?? [];
@@ -643,6 +641,7 @@ async function controlCallOnce(
       freshStat.dev,
       freshStat.ino,
       caller,
+      servedBy,
       () => {
         if (!created.socketClosed) retiredPool.set(created, pooled);
         const conns = controlPool.get(pooled);
@@ -657,7 +656,6 @@ async function controlCallOnce(
         retiredPool.delete(created);
         wakePool(pooled);
       },
-      servedBy,
     );
     live.push(created);
     return { conn: created, reused: false, dedicated: false, reserved: created.tryReserve() };

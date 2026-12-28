@@ -135,7 +135,7 @@ export function servedBy(socket: net.Socket, pid: number | null): Server {
   }
 }
 
-export function announce(file: string, caller: Caller, timeout = ANNOUNCE_TIMEOUT, signal: AbortSignal | null = null, pid: number | null = null): Promise<boolean> {
+export function announce(file: string, caller: Caller, pid: number | null, timeout = ANNOUNCE_TIMEOUT, signal: AbortSignal | null = null): Promise<boolean> {
   if (signal?.aborted || !usableSocket(file)) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     const socket = net.connect(file);

@@ -324,7 +324,7 @@ describe("7: cancellation reaches every wait", () => {
       socket.once("data", () => stop.abort());
     });
     const started = performance.now();
-    expect(await announce(file, { name: "tester", app: null }, 5, stop.signal)).toBe(false);
+    expect(await announce(file, { name: "tester", app: null }, null, 5, stop.signal)).toBe(false);
     expect(stop.signal.aborted).toBe(true);
     await closed;
     expect(performance.now() - started).toBeLessThan(1000);

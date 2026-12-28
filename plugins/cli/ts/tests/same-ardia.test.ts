@@ -9,6 +9,7 @@ import { appCall, appTabMap, openProfileTab, OtherInstance, resetControlPool, So
 import { openLink } from "../src/browse/state/controllink.ts";
 import { State } from "../src/browse/state/state.ts";
 import { tabCapabilities } from "../src/browse/state/tabtools.ts";
+import { announceCaller as announceTester } from "../src/scripts/test-run.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 import { scratch } from "./m3/daemon-helpers.ts";
 
@@ -46,6 +47,7 @@ const PATHS: Record<string, { run: (state: State) => Promise<unknown>; asks: str
   "the tab list": { run: (state) => appTabMap(state), asks: "windows" },
   "the list of methods": { run: (state) => tabCapabilities(state), asks: "methods" },
   "a kept link": { run: async (state) => (await openLink(state))?.close(), asks: "hello" },
+  "naming the caller of a userscript test": { run: (state) => announceTester(state.endpoint as Endpoint, new AbortController().signal), asks: "hello" },
   "naming the caller": { run: (state) => state.announceCaller(state.endpoint), asks: "hello" },
 };
 
@@ -76,10 +78,12 @@ test("connections of one Ardia are never lent to a session of another on the sam
   expect(await appCall(state, "windows", null).catch((error: unknown) => error)).toBeInstanceOf(OtherInstance);
 });
 
-test("only appCall, openLink and announceCaller, which name the expected process, talk to the control socket for a session", () => {
-  const callers = (call: RegExp) => (fs.readdirSync(path.join(SRC, "browse"), { recursive: true }) as string[]).filter((file) => file.endsWith(".ts") && call.test(fs.readFileSync(path.join(SRC, "browse", file), "utf8"))).sort();
-  expect(callers(/(?<!function )\bcontrolCall\(/u)).toEqual(["state/apptabs.ts"]);
-  expect(callers(/(?<!function )\bannounce\(/u)).toEqual(["state/state.ts"]);
-  expect(callers(/ControlLink\.open\(/u)).toEqual(["state/controllink.ts"]);
-  expect(callers(/\bnet\.connect\(|\bcreateConnection\(/u).filter((file) => file.startsWith("state/") || file === "daemon/announce.ts")).toEqual(["daemon/announce.ts", "state/apptabs.ts", "state/controllink.ts"]);
+test("every way to the control socket names the process it expects", () => {
+  const sources = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => [file, fs.readFileSync(path.join(SRC, file), "utf8")] as const);
+  const calls = (call: RegExp) => sources.flatMap(([file, text]) => [...text.matchAll(call)].map((found) => `${file}: ${found[0]}`)).sort();
+  expect(calls(/(?<!function )\bcontrolCall\(.*/gu)).toEqual(["browse/state/apptabs.ts: controlCall(file, state.caller, method, params, timeout, signal, state.endpoint?.servedBy ?? null);"]);
+  expect(calls(/(?<!function )\bcontrolGrant\(.*/gu)).toEqual([expect.stringContaining("DEVTOOLS_ENDPOINT_TIMEOUT, signal, servedBy)")]);
+  const passing = [...calls(/(?<!function )\bannounce\(.*/gu), ...calls(/ControlLink\.open\(.*/gu)];
+  expect(passing.map((call) => call.split(":")[0])).toEqual(["browse/state/state.ts", "scripts/test-run.ts", "browse/state/controllink.ts"]);
+  for (const call of passing) expect(call).toContain("servedBy ?? null");
 });

@@ -2486,7 +2486,8 @@ Ardia).
    it uses the file's token and drives no app tabs.
    Every later control call of the session checks the serving process the same way before it says `hello` (`servedBy` in
    `ts/src/browse/daemon/announce.ts`), also when the token came from the file. If another Ardia answers there, nothing is
-   sent to it and the command says so. With `--port` or `--ws` no process is known, so only the user is checked.
+   sent to it. `open --profile` and `tab clone` then fail and say so; a call that only adds detail, such as the app tab ids
+   in `tab list`, leaves it out without a word. `ardia scripts test` checks before it announces itself, too. With `--port` or `--ws` no process is known, so only the user is checked.
    The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
    command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
    The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
