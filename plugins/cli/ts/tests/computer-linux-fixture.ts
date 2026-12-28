@@ -27,7 +27,8 @@ export const realProbe = daemonTools.probe;
 export const realSkillFs = { ...skillFs };
 export const realDriverWrite = driverOutput.write;
 export const SESSION_ENV = [
-  "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XAUTHORITY", "FAKE_SHOW_ENV", "FAKE_GNOME", "FAKE_LINGER",
+  "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KDE_FULL_SESSION", "XDG_MENU_PREFIX", "CUA_DRIVER_RS_ENABLE_WAYLAND",
+  "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET", "XAUTHORITY", "FAKE_SHOW_ENV", "FAKE_GNOME", "FAKE_LINGER", "FAKE_KWIN_STATUS", "FAKE_CALL_ERROR",
   "FAKE_NO_USER_BUS", "FAKE_SERVE_HANG", "FAKE_STOP_IGNORE", "FAKE_DISPLAY_BROKEN", "FAKE_STOP_FAIL", "FAKE_SERVE_WRONG_ENV", "FAKE_RELOAD_FAIL", "FAKE_SERVE_EXIT_HOLD", "FAKE_STOP_SLOW_FAIL",
 ];
 export const savedEnv = Object.fromEntries(["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "USER", "LOGNAME", ...SESSION_ENV].map((name) => [name, process.env[name]]));
@@ -102,7 +103,7 @@ const SERVE_JS = `const net = require("net");
 const fs = require("fs");
 const socket = process.argv[2];
 const env = {};
-for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK", "XDG_RUNTIME_DIR"]) if (process.env[key] !== undefined) env[key] = process.env[key];
+for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "CUA_DRIVER_RS_ENABLE_WAYLAND", "SWAYSOCK", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_MENU_PREFIX"]) if (process.env[key] !== undefined) env[key] = process.env[key];
 if (process.env.FAKE_SERVE_WRONG_ENV) env.WAYLAND_DISPLAY = process.env.FAKE_SERVE_WRONG_ENV;
 process.on("SIGTERM", () => { try { fs.unlinkSync(socket); } catch {} process.exit(0); });
 try { fs.unlinkSync(socket); } catch {}
@@ -115,6 +116,7 @@ export function fakeDriver(serveJs: string): string {
 here=$(cd "$(dirname "$0")/../.." && pwd)
 echo "$* | WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-} DISPLAY=\${DISPLAY:-} ENABLE=\${CUA_DRIVER_RS_ENABLE_WAYLAND:-}" >> "$here/driver.log"
 case "$1" in
+  kwin-capture) [ "\${FAKE_KWIN_STATUS:-}" != fail ] || exit 1; echo "\${FAKE_KWIN_STATUS:-kwin window capture: off}" ;;
   serve)
     if [ -n "\${FAKE_SERVE_HANG:-}" ]; then echo $$ > "$here/hang.pid"; exec sleep 30; fi
     if [ -n "\${FAKE_SERVE_EXIT_HOLD:-}" ]; then sleep 30 >&2 & echo $! > "$here/hold.pid"; exit 7; fi
@@ -128,7 +130,8 @@ case "$1" in
   call)
     socket=""; previous=""
     for word in "$@"; do [ "$previous" = "--socket" ] && socket="$word"; previous="$word"; done
-    if [ -n "$socket" ] && ! [ -S "$socket" ]; then printf 'Cua Driver daemon is not running on %s.\\nStart it first with: cua-driver serve --socket %s\\n' "$socket" "$socket" >&2; exit 1; fi ;;
+    if [ -n "$socket" ] && ! [ -S "$socket" ]; then printf 'Cua Driver daemon is not running on %s.\\nStart it first with: cua-driver serve --socket %s\\n' "$socket" "$socket" >&2; exit 1; fi
+    if [ -n "\${FAKE_CALL_ERROR:-}" ]; then echo "$FAKE_CALL_ERROR" >&2; exit 1; fi ;;
 esac
 exit 0
 `;

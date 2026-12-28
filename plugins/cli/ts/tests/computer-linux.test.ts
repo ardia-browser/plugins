@@ -20,7 +20,7 @@ import {
 
 useFixture();
 
-test("routes: X11, wlroots, GNOME 45-49 with the helper, and everything else on the agent display", () => {
+test("routes: X11, wlroots, KDE Plasma and GNOME 45-49 use the desktop", () => {
   const route = (env: Record<string, string>, gnome?: string) => {
     const found = routeFor(env, gnome === undefined ? undefined : { major: gnomeVersionOf(gnome) as number, text: gnome });
     return [found.route, found.kind];
@@ -34,7 +34,17 @@ test("routes: X11, wlroots, GNOME 45-49 with the helper, and everything else on 
   assert.deepEqual(route({ WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "ubuntu:GNOME" }, "GNOME Shell 50.1"), ["agent-display", "agent_display"]);
   assert.deepEqual(route({ WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "GNOME" }, "GNOME Shell 44.3"), ["agent-display", "agent_display"]);
   assert.deepEqual(route({ WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "GNOME" }), ["agent-display", "agent_display"]);
-  assert.deepEqual(route({ WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "KDE", DISPLAY: ":0" }), ["agent-display", "agent_display"]);
+  const plasma = { WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", KDE_FULL_SESSION: "true" };
+  for (const name of ["KDE", "vendor:Kde", "KDE:Plasma", ""]) {
+    assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: name }), ["desktop", "wayland"]);
+  }
+  for (const hint of [{ SWAYSOCK: "/stale" }, { HYPRLAND_INSTANCE_SIGNATURE: "old" }, { NIRI_SOCKET: "/stale" }]) {
+    assert.deepEqual(route({ ...plasma, ...hint, XDG_CURRENT_DESKTOP: "KDE" }), ["desktop", "wayland"]);
+  }
+  assert.deepEqual(route({ ...plasma, XDG_SESSION_TYPE: "x11", XDG_CURRENT_DESKTOP: "KDE" }), ["desktop", "x11"]);
+  assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: "sway:KDE" }), ["desktop", "wlroots"]);
+  assert.deepEqual(route({ ...plasma, XDG_CURRENT_DESKTOP: "gamescope" }), ["agent-display", "agent_display"]);
+  assert.deepEqual(route({ KDE_FULL_SESSION: "true" }), ["agent-display", "agent_display"]);
   assert.deepEqual(route({ WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "COSMIC" }), ["agent-display", "agent_display"]);
   assert.deepEqual(route({}), ["agent-display", "agent_display"]);
   assert.equal(gnomeVersionOf("GNOME Shell 50.1\n"), 50);
@@ -80,7 +90,10 @@ test("detection reads show-environment and gnome-shell --version when this shell
   assert.equal((await detectRoute()).kind, "wlroots");
   assert.deepEqual(await chooseRoute("agent-display"), { route: "agent-display", kind: "agent_display", why: "chosen with --route (detected: sway on Wayland)", chosen: "override" });
   process.env.XDG_CURRENT_DESKTOP = "KDE";
-  assert.deepEqual(await chooseRoute("desktop"), { route: "desktop", kind: "wayland", why: "chosen with --route on Wayland (detected: KDE Plasma on Wayland can't be driven yet)", chosen: "override" });
+  assert.deepEqual(await chooseRoute("desktop"), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "override" });
+  assert.equal((await chooseRoute("agent-display")).route, "agent-display");
+  process.env.XDG_CURRENT_DESKTOP = "COSMIC";
+  assert.deepEqual(await chooseRoute("desktop"), { route: "desktop", kind: "wayland", why: "chosen with --route on Wayland (detected: COSMIC on Wayland can't be driven yet)", chosen: "override" });
   assert.ok(b.log("systemctl").every((line) => line === "--user show-environment"));
 }, SLOW_MS);
 
@@ -88,7 +101,7 @@ test("the route's environment: the agent display's sockets replace the desktop's
   box();
   linuxTools.runRoot = path.join(scratch, "no-such-run");
   const agent = agentDisplayEnv(
-    { PATH: "/bin", WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "ubuntu:GNOME", XAUTHORITY: "/x", XDG_RUNTIME_DIR: "/run/user/7", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" },
+    { PATH: "/bin", WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "KDE", KDE_FULL_SESSION: "true", XDG_MENU_PREFIX: "plasma-", XAUTHORITY: "/x", XDG_RUNTIME_DIR: "/run/user/7", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" },
     { WAYLAND_DISPLAY: "wayland-1", DISPLAY: ":2", SWAYSOCK: "/s", XDG_CURRENT_DESKTOP: "sway", XDG_SESSION_TYPE: "wayland" },
     "/run/user/9",
   );
@@ -240,6 +253,480 @@ test("a binary that lost its execute bit is refused with a fix line, and setup r
   assert.equal(await run(b, ["list-tools"]), 0);
 }, SLOW_MS);
 
+async function plasmaBox() {
+  const b = box();
+  linuxTools.peerExecutable = (pid) => pid === process.pid ? "kwin_wayland_wrapper" : realTools.peerExecutable(pid);
+  const server = net.createServer((connection) => connection.end());
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(path.join(b.runtime, "wayland-0"), resolve));
+  return b;
+}
+
+test("Plasma probes a long socket alias by its supplied pathname", async () => {
+  const b = await plasmaBox();
+  const dir = fs.mkdtempSync("/tmp/p");
+  try {
+    const alias = path.join(dir, "a".repeat(107 - dir.length - 1));
+    fs.symlinkSync(path.join(b.runtime, "wayland-0"), alias);
+    process.env.XDG_CURRENT_DESKTOP = "KDE";
+    process.env.WAYLAND_DISPLAY = alias;
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, SLOW_MS);
+
+test("Plasma connects through a searchable directory without read permission", async () => {
+  const b = box();
+  const dir = path.join(b.root, "display");
+  fs.mkdirSync(dir);
+  const socket = path.join(dir, "wayland-0");
+  const server = net.createServer((connection) => connection.end());
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = socket;
+  fs.chmodSync(dir, 0o100);
+  try {
+    assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+}, SLOW_MS);
+
+test("Plasma accepts a symlink to a live owned socket and rejects a dangling link", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-alias";
+  const alias = path.join(b.runtime, "wayland-alias");
+  fs.symlinkSync("wayland-0", alias);
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.kind, "wayland");
+  fs.unlinkSync(alias);
+  fs.symlinkSync("missing", alias);
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "desktop_not_found");
+}, SLOW_MS);
+
+test("Plasma ignores stale Sway socket differences on the same display", async () => {
+  const b = await plasmaBox();
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.SWAYSOCK = "/old";
+  assert.equal(await run(b, ["setup"]), 0);
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  process.env.FAKE_STOP_FAIL = "1";
+  process.env.SWAYSOCK = "/other";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  delete process.env.SWAYSOCK;
+  assert.equal(await run(b, call), 0, b.err.join(""));
+  assert.equal(serves(b), 1);
+}, SLOW_MS);
+
+test("named Sway sessions with a KDE label use wlroots setup without a Plasma probe", async () => {
+  const b = box();
+  for (const label of ["sway:KDE", "KDE:sway"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=${label}\n`;
+    for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
+      assert.equal(await run(b, command), 0, b.err.join(""));
+      assert.equal(readRoute()?.kind, "wlroots");
+      assert.doesNotMatch(b.out.join(""), /kwin-capture/);
+    }
+  }
+}, SLOW_MS);
+
+test("stale Plasma metadata over SSH preserves the Sway route and running daemon", async () => {
+  const b = box();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const saved = readRoute();
+  const pid = who().pid;
+  for (const hint of ["", "SWAYSOCK=/stale", "HYPRLAND_INSTANCE_SIGNATURE=old", "NIRI_SOCKET=/stale"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n${hint}\n`;
+    for (const command of [["setup"], ["setup", "--route", "desktop"]]) {
+      assert.equal(await run(b, command), 1, hint);
+      assert.equal(b.io.errorCode, "desktop_not_found");
+      assert.deepEqual(readRoute(), saved);
+      assert.ok(alive(pid));
+      assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+    }
+  }
+}, SLOW_MS);
+
+for (const plasma of [true, false]) {
+  test(`first desktop setup keeps direct MCP available with an unidentified listener (Plasma: ${plasma})`, async () => {
+    const b = plasma ? await plasmaBox() : box();
+    if (plasma) {
+      process.env.WAYLAND_DISPLAY = "wayland-0";
+      process.env.XDG_CURRENT_DESKTOP = "KDE";
+    } else process.env.DISPLAY = ":0";
+    const server = net.createServer((connection) => connection.end());
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(tools.socket as string, resolve));
+    assert.equal(await run(b, plasma ? ["setup", "--route", "desktop"] : ["setup"]), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "desktop");
+    assert.match(b.err.join(""), /Saved route: desktop/);
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.[plasma ? "WAYLAND_DISPLAY" : "DISPLAY"], plasma ? "wayland-0" : ":0");
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+  }, SLOW_MS);
+}
+
+test("Sway socket metadata keeps local and SSH calls on one daemon", async () => {
+  const b = box();
+  const socket = path.join(b.runtime, "sway-ipc.sock");
+  process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=sway\nSWAYSOCK=${socket}\n`;
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  process.env.FAKE_STOP_FAIL = "1";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.SWAYSOCK = socket;
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+  assert.equal(serves(b), 1);
+}, SLOW_MS);
+
+test("stale manager KDE metadata cannot switch Sway to a non-KWin socket", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const pid = who().pid;
+  const saved = readRoute();
+  linuxTools.peerExecutable = realTools.peerExecutable;
+  for (const marker of ["KDE_FULL_SESSION=true", "XDG_CURRENT_DESKTOP=KDE"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=wayland-0\n${marker}\n`;
+    assert.equal(await run(b, ["setup"]), 1);
+    assert.equal(b.io.errorCode, "desktop_not_found");
+    assert.deepEqual(readRoute(), saved);
+    assert.ok(alive(pid));
+    assert.equal(await run(b, ["mcp"]), 0);
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  }
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+}, SLOW_MS);
+
+test("managed calls and direct MCP reject a changed manager display or replacement compositor", async () => {
+  const b = await plasmaBox();
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  assert.equal(await run(b, ["setup"]), 0);
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  const pid = who().pid;
+  const other = net.createServer((connection) => connection.end());
+  servers.push(other);
+  await new Promise<void>((resolve) => other.listen(path.join(b.runtime, "wayland-1"), resolve));
+  for (const display of ["wayland-1", "wayland-0"]) {
+    process.env.FAKE_SHOW_ENV = `WAYLAND_DISPLAY=${display}\nXDG_CURRENT_DESKTOP=KDE\n`;
+    if (display === "wayland-0") linuxTools.peerExecutable = realTools.peerExecutable;
+    for (const args of [["mcp"], call]) {
+      assert.equal(await run(b, args), 1);
+      assert.equal(b.io.errorCode, "desktop_not_found");
+      assert.ok(alive(pid));
+      assert.equal(serves(b), 1);
+    }
+  }
+  assert.equal(await run(b, ["stop"]), 0, b.err.join(""));
+}, SLOW_MS);
+
+test("Sway socket peers can confirm the same compositor without procfs", async () => {
+  const b = await plasmaBox();
+  const ipc = net.createServer((connection) => connection.end());
+  servers.push(ipc);
+  const socket = path.join(b.runtime, "sway.sock");
+  await new Promise<void>((resolve) => ipc.listen(socket, resolve));
+  linuxTools.peerExecutable = () => { throw new Error("procfs unavailable"); };
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=COSMIC\n";
+  process.env.SWAYSOCK = socket;
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.kind, "wlroots");
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.XDG_CURRENT_DESKTOP, "sway");
+  assert.equal(b.io.exec?.env?.SWAYSOCK, socket);
+  linuxTools.peerExecutable = realTools.peerExecutable;
+  assert.equal((await detectRoute()).route, "agent-display");
+}, SLOW_MS);
+
+test("Sway serving the Wayland socket takes precedence over stale unsupported desktop names", async () => {
+  const b = await plasmaBox();
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.SWAYSOCK = path.join(b.runtime, "sway.sock");
+  for (const label of ["COSMIC", "Cinnamon", "X-Cinnamon"]) {
+    process.env.XDG_CURRENT_DESKTOP = label;
+    linuxTools.peerExecutable = () => "sway";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    assert.equal(readRoute()?.kind, "wlroots");
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.XDG_CURRENT_DESKTOP, "sway");
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(who().env.XDG_CURRENT_DESKTOP, "sway");
+    process.env.XDG_CURRENT_DESKTOP = "sway";
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(serves(b), 1);
+    process.env.XDG_CURRENT_DESKTOP = label;
+    linuxTools.peerExecutable = realTools.peerExecutable;
+    assert.equal((await detectRoute()).route, "agent-display");
+  }
+}, SLOW_MS);
+
+test("SSH setup never borrows shell compositor metadata for an unlabeled manager display", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\n";
+  process.env.KDE_FULL_SESSION = "true";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.route, "agent-display");
+  for (const key of ["XDG_CURRENT_DESKTOP", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+    process.env[key] = "KDE";
+    assert.equal((await detectRoute()).route, "agent-display", key);
+    delete process.env[key];
+  }
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+  assert.equal(who().env.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+}, SLOW_MS);
+
+test("KDE over SSH uses native Wayland for setup, calls and MCP without sway or a capture grant", async () => {
+  const b = await plasmaBox();
+  linuxTools.sway = path.join(b.root, "no-sway");
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=vendor:KDE\nXDG_MENU_PREFIX=plasma-\n";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.deepEqual(readRoute(), { route: "desktop", kind: "wayland", why: "KDE Plasma on Wayland", chosen: "detected", verifiedSocket: path.join(b.runtime, "wayland-0") });
+  assert.deepEqual(b.log("systemctl"), ["--user show-environment"]);
+  assert.ok(lines(b.out).includes("kwin window capture: off"));
+  assert.match(b.out.join(""), /ardia computer kwin-capture on/);
+  assert.doesNotMatch(b.out.join(""), /kwin-capture off/);
+  assert.equal(await run(b, ["refresh"]), 0);
+  assert.deepEqual(b.log("driver").filter((line) => line.startsWith("kwin-capture")), ["kwin-capture status | WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 ENABLE=1"]);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  for (const env of [who().env, b.io.exec?.env]) {
+    assert.equal(env?.WAYLAND_DISPLAY, "wayland-0");
+    assert.equal(env?.CUA_DRIVER_RS_ENABLE_WAYLAND, "1");
+    assert.equal(env?.XDG_CURRENT_DESKTOP, "vendor:KDE");
+    assert.equal(env?.XDG_MENU_PREFIX, "plasma-");
+  }
+  assert.ok(b.log("systemctl").every((line) => line === "--user show-environment"));
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nKDE_FULL_SESSION=true\n";
+  assert.equal((await detectRoute()).why, "KDE Plasma on Wayland");
+}, SLOW_MS);
+
+for (const localFirst of [true, false]) {
+  test(`GNOME local and SSH calls reuse an unlabeled SSH socket (local first: ${localFirst})`, async () => {
+    const b = box();
+    process.env.FAKE_GNOME = "48.1";
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\n";
+    process.env.WAYLAND_DISPLAY = "wayland-0";
+    process.env.XDG_CURRENT_DESKTOP = "GNOME";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    assert.equal(readRoute()?.route, "desktop");
+    process.env.FAKE_STOP_FAIL = "1";
+    for (const local of [localFirst, !localFirst, localFirst]) {
+      if (local) {
+        process.env.WAYLAND_DISPLAY = "wayland-0";
+        process.env.XDG_CURRENT_DESKTOP = "GNOME";
+      } else {
+        delete process.env.WAYLAND_DISPLAY;
+        delete process.env.XDG_CURRENT_DESKTOP;
+      }
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+    }
+  }, SLOW_MS);
+
+  test(`Plasma local and SSH calls keep the same daemon with an unlabeled local socket (local first: ${localFirst})`, async () => {
+    const b = await plasmaBox();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+    process.env.FAKE_STOP_FAIL = "1";
+    for (const local of [localFirst, !localFirst, localFirst]) {
+      if (local) process.env.WAYLAND_DISPLAY = "wayland-0";
+      else delete process.env.WAYLAND_DISPLAY;
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+    }
+    process.env.WAYLAND_DISPLAY = "wayland-0";
+    process.env.XDG_CURRENT_DESKTOP = "GNOME:KDE";
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+    assert.equal(serves(b), 1);
+    delete process.env.XDG_CURRENT_DESKTOP;
+    process.env.KDE_FULL_SESSION = "true";
+    for (const hint of ["HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+      process.env[hint] = "stale";
+      assert.equal(await run(b, ["call", "list_windows", "{}"]), 0, b.err.join(""));
+      assert.equal(serves(b), 1);
+      delete process.env[hint];
+    }
+    assert.ok(!b.log("driver").some((line) => line.startsWith("stop ")));
+  }, SLOW_MS);
+}
+
+test("a Plasma foreground timeout points to the portal without replaying the input", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.DISPLAY = ":0";
+  assert.equal(await run(b, ["setup"]), 0);
+  const call = ["call", "type_text", '{"delivery_mode":"foreground","text":"hi"}'];
+  process.env.FAKE_CALL_ERROR = "foreground_timeout: type_text did not complete within 12s";
+  assert.equal(await run(b, call), 1);
+  assert.equal(b.io.errorCode, "tool_failed");
+  assert.match(b.err.join(""), /^foreground_timeout:.*\n.*Remote Desktop/);
+  assert.equal(b.out.join(""), "");
+  assert.equal(b.log("driver").filter((line) => line.startsWith("call type_text ") && !line.includes("--socket")).length, 1);
+  process.env.FAKE_CALL_ERROR = "input_interrupted: focus left the target";
+  assert.equal(await run(b, call), 1);
+  assert.doesNotMatch(b.err.join(""), /Remote Desktop/);
+  delete process.env.WAYLAND_DISPLAY;
+  assert.equal(await run(b, ["setup"]), 0);
+  process.env.FAKE_CALL_ERROR = "foreground_timeout: type_text did not complete within 12s";
+  assert.equal(await run(b, call), 1);
+  assert.doesNotMatch(b.err.join(""), /Remote Desktop/);
+}, SLOW_MS);
+
+test("mixed GNOME and KDE labels select Plasma despite stale compositor hints", async () => {
+  const b = await plasmaBox();
+  linuxTools.sway = path.join(b.root, "no-sway");
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.HYPRLAND_INSTANCE_SIGNATURE = "old";
+  for (const label of ["GNOME:KDE", "KDE:GNOME"]) {
+    process.env.XDG_CURRENT_DESKTOP = label;
+    for (const version of ["48.1", "50.1"]) {
+      process.env.FAKE_GNOME = version;
+      assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+      assert.equal(readRoute()?.kind, "wayland");
+      assert.match(b.out.join(""), /kwin window capture/);
+    }
+  }
+}, SLOW_MS);
+
+test("direct MCP uses Plasma after an X11 daemon refuses to stop", async () => {
+  const b = await plasmaBox();
+  process.env.DISPLAY = ":0";
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.equal(readRoute()?.kind, "x11");
+  const call = ["call", "list_windows", "{}"];
+  assert.equal(await run(b, call), 0);
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.equal(readRoute()?.kind, "wayland");
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.CUA_DRIVER_RS_ENABLE_WAYLAND, "1");
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, "wayland-0");
+  assert.equal(await run(b, call), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+}, SLOW_MS);
+
+test("failed Plasma setup keeps direct MCP on the saved agent display", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const saved = readRoute();
+  process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  assert.deepEqual(readRoute(), saved);
+  assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+  assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+}, SLOW_MS);
+
+test("Plasma capture override is already enabled", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "kwin window capture: override-portal-deny\ndesktop entry: current";
+  assert.equal(await run(b, ["setup"]), 0, b.err.join(""));
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on/);
+  assert.match(b.out.join(""), /kwin-capture off/);
+}, SLOW_MS);
+
+for (const command of [["display", "on"], ["setup", "--route", "agent-display"]]) {
+  test(`first ${command.join(" ")} allows direct MCP despite a blocked listener`, async () => {
+    const b = await plasmaBox();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0);
+    assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+    fs.rmSync(path.join(b.cli, "cua-driver", "linux-route.json"));
+    assert.equal(readRoute(), undefined);
+    process.env.FAKE_STOP_FAIL = "1";
+    assert.equal(await run(b, command), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "agent-display");
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+  }, SLOW_MS);
+
+  test(`failed ${command.join(" ")} isolates new clients once Sway is ready`, async () => {
+    const b = await plasmaBox();
+    process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=KDE\n";
+    assert.equal(await run(b, ["setup"]), 0);
+    const call = ["call", "list_windows", "{}"];
+    assert.equal(await run(b, call), 0);
+    const pid = who().pid;
+    process.env.FAKE_STOP_FAIL = "1";
+    assert.equal(await run(b, command), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    assert.equal(readRoute()?.route, "agent-display");
+    assert.match(b.err.join(""), /agent-display.*desktop/);
+    assert.ok(alive(pid));
+    assert.equal(await run(b, ["mcp"]), 0, b.err.join(""));
+    assert.equal(b.io.exec?.env?.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+    assert.equal(await run(b, call), 1);
+    assert.equal(b.io.errorCode, "daemon_mismatch");
+    delete process.env.FAKE_STOP_FAIL;
+    assert.equal(await run(b, call), 0, b.err.join(""));
+    assert.equal(who().env.WAYLAND_DISPLAY, AGENT_ENV.WAYLAND_DISPLAY);
+    assert.ok(!alive(pid));
+  }, SLOW_MS);
+}
+
+test("KDE setup reports a stale capture registration without renewing it or sending users to another driver", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "kwin window capture: on\ndesktop entry: /old names another executable; run `cua-driver kwin-capture on` again";
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  const output = b.out.join("");
+  assert.match(output, /names another executable; run `ardia computer kwin-capture on` again/);
+  assert.match(output, /ardia computer kwin-capture off/);
+  assert.equal(output.match(/kwin-capture on/g)?.length, 1);
+  assert.deepEqual(b.log("driver").filter((line) => line.startsWith("kwin-capture")), ["kwin-capture status | WAYLAND_DISPLAY=wayland-0 DISPLAY= ENABLE=1"]);
+}, SLOW_MS);
+
+test("stale KWin entry guidance preserves an existing capture override", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "kwin window capture: override-portal-deny\ndesktop entry: /old names another executable; run `cua-driver kwin-capture on` again";
+  assert.equal(await run(b, ["setup"]), 0);
+  assert.match(b.out.join(""), /ardia computer kwin-capture on --override-portal-deny` again/);
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on`/);
+}, SLOW_MS);
+
+test("KDE capture diagnostics are optional and scoped to the Plasma desktop", async () => {
+  const b = await plasmaBox();
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.FAKE_KWIN_STATUS = "fail";
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  assert.match(b.out.join(""), /ardia computer kwin-capture status/);
+  assert.doesNotMatch(b.out.join(""), /kwin-capture on/);
+  assert.equal(readRoute()?.chosen, "override");
+  assert.equal(await run(b, ["setup", "--route", "agent-display"]), 0, b.err.join(""));
+  assert.equal(readRoute()?.route, "agent-display");
+  assert.doesNotMatch(b.out.join(""), /kwin-capture/);
+  process.env.XDG_CURRENT_DESKTOP = "COSMIC";
+  assert.equal(await run(b, ["setup", "--route", "desktop"]), 0, b.err.join(""));
+  assert.doesNotMatch(b.out.join(""), /kwin-capture/);
+  assert.equal(b.log("driver").filter((line) => line.startsWith("kwin-capture")).length, 1);
+}, SLOW_MS);
+
 test("setup on GNOME 50 over ssh picks the agent display, starts it and records the route; again it changes nothing", async () => {
   const b = box();
   process.env.FAKE_SHOW_ENV = "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=ubuntu:GNOME\nXDG_SESSION_TYPE=wayland\n";
@@ -258,9 +745,64 @@ test("setup on GNOME 50 over ssh picks the agent display, starts it and records 
   assert.equal(path.dirname(lifecycleLockPath()), path.join(b.root, "locks"));
   fs.rmSync(path.join(b.root, "systemctl.log"));
   assert.equal(await run(b, ["setup"]), 0);
-  assert.deepEqual(lines(b.out).slice(3), ["current ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7)", ...tail]);
+  assert.deepEqual(lines(b.out).slice(3), ["running ardia-agent-display.service (headless sway, 1920x1080, WAYLAND_DISPLAY=wayland-7). Any Plasma environment changes take effect on the next start.", ...tail]);
   assert.ok(!b.log("systemctl").some((line) => line.includes("start")));
   assert.deepEqual(b.err, []);
+}, SLOW_MS);
+
+test("upgrading the Plasma environment exclusions keeps a live Sway session", async () => {
+  const b = box();
+  await agentSetup(b);
+  const unit = path.join(b.root, "config", "systemd", "user", "ardia-agent-display.service");
+  const config = fs.readFileSync(path.join(b.cli, "cua-driver", "agent-display", "sway.conf"), "utf8");
+  const route = path.join(b.cli, "cua-driver", "linux-route.json");
+  const previous = fs.readFileSync(unit, "utf8").replace(" KDE_FULL_SESSION XDG_MENU_PREFIX", "");
+  const dropIn = unit + ".d/ardia-plasma.conf";
+  fs.rmSync(dropIn, { force: true });
+  fs.writeFileSync(unit, previous);
+  const digest = sha(config + "\0" + previous);
+  fs.writeFileSync(route, JSON.stringify({ ...readRoute(), display: digest }));
+  process.env.FAKE_RELOAD_FAIL = "1";
+  assert.equal(await run(b, ["display", "on"]), 1);
+  delete process.env.FAKE_RELOAD_FAIL;
+  for (const args of [["setup", "--route", "agent-display"], ["display", "on"]]) {
+    assert.equal(await run(b, args), 0, b.err.join(""));
+    assert.match(b.out.join(""), /running ardia-agent-display.service/);
+    assert.match(b.out.join(""), /Plasma.*next start/);
+    assert.equal(fs.readFileSync(unit, "utf8"), previous);
+    assert.equal(JSON.parse(fs.readFileSync(route, "utf8")).display, digest);
+    assert.equal(fs.readFileSync(dropIn, "utf8"), "[Service]\nUnsetEnvironment=KDE_FULL_SESSION XDG_MENU_PREFIX\n");
+    assert.ok(!b.log("systemctl").some((line) => line.includes("start")), b.log("systemctl").join(" / "));
+  }
+  assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 0);
+  assert.ok(b.log("systemctl").includes("--user restart ardia-agent-display.service"));
+  const custom = unit + ".d/custom.conf";
+  fs.writeFileSync(custom, "[Service]\n");
+  assert.equal(await run(b, ["display", "off"]), 0);
+  assert.ok(!fs.existsSync(dropIn));
+  assert.equal(fs.readFileSync(custom, "utf8"), "[Service]\n");
+}, SLOW_MS);
+
+test("Wayland daemon reuse ignores vendor prefixes within the same desktop mode", () => {
+  box();
+  fs.mkdirSync(path.dirname(linuxBinary()), { recursive: true });
+  fs.writeFileSync(linuxBinary(), "");
+  for (const name of ["GNOME", "sway", "Hyprland", "COSMIC", "Cinnamon", "niri", "KDE"]) {
+    const found = { pid: 7, uid: UID, exe: fs.realpathSync(linuxBinary()), env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name } };
+    for (const key of ["HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"]) {
+      assert.ok(daemonMatches(found, linuxBinary(), { ...found.env, [key]: "stale" }), name + " " + key);
+    }
+    const mixed = { ...found, env: { ...found.env, XDG_CURRENT_DESKTOP: name + ":KDE" } };
+    assert.ok(daemonMatches(mixed, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE:" + name + ":KDE" }));
+    const prefix = name === "GNOME" ? "ubuntu" : "vendor";
+    assert.ok(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: prefix + ":" + name }), name);
+    assert.ok(daemonMatches(found, linuxBinary(), AGENT_ENV));
+    const unknown = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "vendor" };
+    assert.ok(daemonMatches(found, linuxBinary(), unknown));
+    assert.ok(daemonMatches({ ...found, env: unknown }, linuxBinary(), found.env));
+    assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }), name === "KDE");
+    assert.equal(daemonMatches(found, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name === "KDE" ? "GNOME" : "KDE" }), false);
+  }
 }, SLOW_MS);
 
 test("a runtime dir that isn't ours and private is refused", async () => {
@@ -469,7 +1011,7 @@ test("display on needs sway and a user systemd, and says how to get them", async
   linuxTools.sway = path.join(b.root, "nowhere", "sway");
   assert.equal(await run(b, ["display", "on"]), 1);
   assert.equal(b.io.errorCode, "agent_display_unavailable");
-  assert.deepEqual(lines(b.err), ["ardia computer: the agent display needs sway, which isn't installed here; install sway (sudo apt install sway), then run ardia computer display on"]);
+  assert.deepEqual(lines(b.err), ["ardia computer: the agent display needs sway. Install sway with your distribution's package manager, then run ardia computer display on"]);
   linuxTools.sway = path.join(b.root, "tools", "sway");
   process.env.FAKE_NO_USER_BUS = "1";
   assert.equal(await run(b, ["display", "on"]), 1);
@@ -579,6 +1121,29 @@ test("a service is reused only with our uid, our verified binary and the route's
   assert.equal(daemonMatches(found({ exe: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: undefined }), linuxBinary(), AGENT_ENV), false);
   assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, WAYLAND_DISPLAY: "wayland-0" } }), linuxBinary(), AGENT_ENV), false);
+  const sway = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "sway", SWAYSOCK: "/old" };
+  assert.equal(daemonMatches(found({ env: sway }), linuxBinary(), { ...sway, SWAYSOCK: "/other" }), false);
+  const plasma = found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" } });
+  for (const name of ["vendor:Kde", "KDE:Plasma", " kde "]) {
+    assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name }), name);
+  }
+  assert.ok(daemonMatches(plasma, linuxBinary(), { ...AGENT_ENV, KDE_FULL_SESSION: "true" }));
+  for (const label of ["sway:KDE", "KDE:sway"]) {
+    const mixed = { ...sway, XDG_CURRENT_DESKTOP: label };
+    assert.ok(daemonMatches(found({ env: mixed }), linuxBinary(), sway));
+    assert.equal(daemonMatches(found({ env: mixed }), linuxBinary(), { ...mixed, SWAYSOCK: "/other" }), false);
+  }
+  const gnome = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "GNOME" };
+  for (const label of ["GNOME-Classic:GNOME", "GNOME:Cinnamon", "X-Cinnamon:GNOME"]) {
+    assert.ok(daemonMatches(found({ env: gnome }), linuxBinary(), { ...gnome, XDG_CURRENT_DESKTOP: label }), label);
+  }
+  for (const name of ["GNOME:KDE", "KDE:GNOME"]) {
+    const mixed = { ...AGENT_ENV, XDG_CURRENT_DESKTOP: name };
+    assert.ok(daemonMatches(plasma, linuxBinary(), mixed));
+    assert.ok(daemonMatches(found({ env: mixed }), linuxBinary(), plasma.env));
+    assert.equal(daemonMatches(found({ env: mixed }), linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "GNOME" }), false);
+  }
+  assert.equal(daemonMatches(found({ env: { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "COSMIC" } }), linuxBinary(), { ...AGENT_ENV, XDG_CURRENT_DESKTOP: "KDE" }), false);
   assert.ok(b.root.length > 0);
 }, SLOW_MS);
 
@@ -788,6 +1353,25 @@ test("r2 4 the driver gets the validated runtime dir, and a service on another r
   const env = { ...AGENT_ENV, XDG_RUNTIME_DIR: b.runtime };
   assert.equal(daemonMatches({ pid: 7, uid: UID, exe: ours, env: { ...env, XDG_RUNTIME_DIR: other } }, linuxBinary(), env), false);
   assert.equal(daemonMatches({ pid: 7, uid: UID, exe: ours, env }, linuxBinary(), env), true);
+}, SLOW_MS);
+
+test("retrying a legacy desktop switch preserves the Sway listener until display off", async () => {
+  const b = await plasmaBox();
+  await agentSetup(b);
+  assert.equal(await run(b, ["call", "list_windows", "{}"]), 0);
+  const pid = who().pid;
+  const file = path.join(b.cli, "cua-driver", "linux-route.json");
+  const state = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...state, route: "desktop", kind: "wayland" }));
+  process.env.WAYLAND_DISPLAY = "wayland-0";
+  process.env.XDG_CURRENT_DESKTOP = "KDE";
+  process.env.FAKE_STOP_FAIL = "1";
+  assert.equal(await run(b, ["setup"]), 1);
+  assert.equal(b.io.errorCode, "daemon_mismatch");
+  fs.rmSync(path.join(b.runtime, "ardia-agent-display.env"));
+  delete process.env.FAKE_STOP_FAIL;
+  assert.equal(await run(b, ["display", "off"]), 0, b.err.join(""));
+  assert.ok(!alive(pid));
 }, SLOW_MS);
 
 test("r2 5 display off stops the agent display's service by its recorded identity when the env file is gone", async () => {
