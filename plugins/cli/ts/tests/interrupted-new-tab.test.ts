@@ -170,12 +170,22 @@ describe("a tab the browser makes after its request ran out of time", () => {
   let browser: Browser;
   let state: State;
   let answer: ((reply: Record<string, unknown>) => void) | null;
+  let refusals: number;
 
   beforeEach(async () => {
     answer = null;
+    refusals = 0;
+    const open = new Set(["LATE"]);
     peer = await new RawPeer((message, conn: Conn) => {
       if (message["method"] === "Target.createTarget") answer = (reply) => conn.send({ id: message["id"], ...reply });
-      else conn.send({ id: message["id"], result: message["method"] === "Target.getTargets" ? { targetInfos: [] } : { success: true } });
+      else if (message["method"] === "Target.getTargets") conn.send({ id: message["id"], result: { targetInfos: [...open].map((targetId) => ({ targetId, type: "page" })) } });
+      else if (message["method"] === "Target.closeTarget" && refusals > 0) {
+        refusals -= 1;
+        conn.send({ id: message["id"], error: { code: -32000, message: "not now" } });
+      } else {
+        if (message["method"] === "Target.closeTarget") open.delete(message["params"]["targetId"]);
+        conn.send({ id: message["id"], result: { success: true } });
+      }
     }).start();
     browser = new Browser({ ws: peer.url }, () => {});
     await browser.open();
@@ -193,7 +203,7 @@ describe("a tab the browser makes after its request ran out of time", () => {
   });
 
   async function until(done: () => boolean): Promise<void> {
-    const deadline = performance.now() + 5000;
+    const deadline = performance.now() + 15_000;
     while (!done() && performance.now() < deadline) await Bun.sleep(5);
     expect(done()).toBe(true);
   }
@@ -217,8 +227,32 @@ describe("a tab the browser makes after its request ran out of time", () => {
     answer?.({ result: { targetId: "LATE" } });
     await until(() => closed().length > 0 && state.mustClose.size === 0);
     expect(closed()).toEqual([{ targetId: "LATE" }]);
-    expect(browser.awaitsLate).toBe(false);
+    await until(() => !browser.awaitsLate);
   });
+
+  test("keeps the connection in use until a refused close has worked", async () => {
+    refusals = 1;
+    await ranOut();
+    answer?.({ result: { targetId: "LATE" } });
+    await until(() => state.mustClose.size > 0 && closed().length === 1 && refusals === 0);
+    expect(browser.awaitsLate).toBe(true);
+    await until(() => state.mustClose.size === 0);
+    expect(closed().length).toBe(2);
+    await until(() => !browser.awaitsLate);
+  });
+
+  for (const [what, reply] of [["refusal", { error: { code: -32000, message: "no" } }], ["tab", { result: { targetId: "LATE" } }]] as const) {
+    test(`a late ${what} gives a temporary tab's place back`, async () => {
+      const given: string[] = [];
+      state.registry.reserveTemporary = () => "SLOTAB";
+      state.registry.dropTemporary = (_, slot) => void given.push(slot);
+      await expect(create(state, [])).rejects.toMatchObject({ code: "outcome_unknown" });
+      expect(given).toEqual([]);
+      answer?.(reply);
+      await until(() => !browser.awaitsLate);
+      expect(given).toEqual(["SLOTAB"]);
+    });
+  }
 
   test("is closed when the command itself gave up", async () => {
     await ranOut();

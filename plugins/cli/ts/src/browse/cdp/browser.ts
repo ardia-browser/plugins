@@ -94,18 +94,19 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
 
 export type CdpResult = Record<string, unknown>;
 export type Endpoint = { readonly ws: string; readonly instance?: string | null };
+export type LateAnswer = (result: CdpResult | null) => void | Promise<void>;
 export type SendOptions = {
   session?: string | null;
   timeout?: number | null;
   mutation?: boolean;
   signal?: AbortSignal | null;
   untilSent?: AbortSignal | null;
-  late?: ((result: CdpResult) => void) | null;
+  late?: LateAnswer | null;
 };
 
 const sendReserved = Symbol("sendReserved");
 
-type TakenOptions = { session: string | null; timeout: number | null; mutation: boolean; signal: AbortSignal | null; untilSent: AbortSignal | null; late: ((result: CdpResult) => void) | null };
+type TakenOptions = { session: string | null; timeout: number | null; mutation: boolean; signal: AbortSignal | null; untilSent: AbortSignal | null; late: LateAnswer | null };
 
 function readOptions(options: SendOptions): TakenOptions {
   const { session, timeout, mutation, signal, untilSent, late } = options;
@@ -231,7 +232,7 @@ export class Browser {
     const started = clock();
     let response: Record<string, unknown>;
     try {
-      response = await link.execute(command, timeout, ident, signal, untilSent, late === null ? null : (reply) => Object.hasOwn(reply, "error") || late(resultOf(reply)));
+      response = await link.execute(command, timeout, ident, signal, untilSent, late === null ? null : (reply) => late(Object.hasOwn(reply, "error") ? null : resultOf(reply)));
     } catch (error) {
       if (error instanceof CommandFailed) throw failure(method, error);
       if (error instanceof CommandTimeout) {

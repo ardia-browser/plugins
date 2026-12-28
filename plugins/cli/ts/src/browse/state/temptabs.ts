@@ -117,11 +117,16 @@ export async function create(state: TempTabState, owned: string[]): Promise<stri
   const nonce = slot === null ? tokenHex(14) : nonceOf(slot);
   return settleThenCancel(async () => {
     let result: Record<string, unknown>;
-    const arrived = (late: Record<string, unknown>) => {
+    const arrived = async (late: Record<string, unknown> | null) => {
+      if (late === null) {
+        giveBack(state, slot);
+        return;
+      }
       counters.lateCreatesClosed += 1;
       log.warning(`a temporary tab arrived after its command gave up; closing it (${counters.lateCreatesClosed} so far)`);
-      mustClose(state, String(late["targetId"]));
+      const closing = mustClose(state, String(late["targetId"]));
       giveBack(state, slot);
+      await closing;
     };
     const sending = (state.browser as Browser).send("Target.createTarget", { url: markerUrl(nonce), background: true }, { signal: null, late: arrived });
     try {
@@ -208,20 +213,20 @@ async function closeQueued(state: TempTabState, targetId: string): Promise<boole
   return closed;
 }
 
-export function mustClose(state: TempTabState, targetId: string, reserved = false): void {
+export function mustClose(state: TempTabState, targetId: string, reserved = false): Promise<void> {
   if (reserved) state.reservedCloses?.add(targetId);
   state.mustClose.add(targetId);
   const task = state.mustCloseTask;
-  if (task === null || task.done) {
-    const stop = new AbortController();
-    const entry = { done: false, stop, finished: Promise.resolve() };
-    entry.finished = withSignal(stop.signal, () => retryCloses(state))
-      .catch(() => {})
-      .finally(() => {
-        entry.done = true;
-      });
-    state.mustCloseTask = entry;
-  }
+  if (task !== null && !task.done) return task.finished;
+  const stop = new AbortController();
+  const entry = { done: false, stop, finished: Promise.resolve() };
+  entry.finished = withSignal(stop.signal, () => retryCloses(state))
+    .catch(() => {})
+    .finally(() => {
+      entry.done = true;
+    });
+  state.mustCloseTask = entry;
+  return entry.finished;
 }
 
 export async function closeUntracked(state: TempTabState, targetId: string): Promise<boolean> {

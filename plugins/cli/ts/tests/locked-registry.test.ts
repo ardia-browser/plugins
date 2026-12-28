@@ -45,7 +45,7 @@ describe("a tab registry another process keeps locked", () => {
     return registry;
   }
 
-  function stored(): { using: Record<string, { target: string }>; closing: Record<string, unknown>; opened: Record<string, unknown> } {
+  function stored(): { using: Record<string, { target: string }>; closing: Record<string, unknown>; opened: Record<string, { key?: string }> } {
     const file = fs.readdirSync(path.join(root, "Browse")).find((name) => /^tabs-.*\.json$/u.test(name)) as string;
     return JSON.parse(fs.readFileSync(path.join(root, "Browse", file), "utf8"));
   }
@@ -170,6 +170,23 @@ describe("a tab registry another process keeps locked", () => {
       expect(other.adoptOwned(INSTANCE)).toEqual(["SHARED"]);
     });
   }
+
+  test("a tab in use changes hands in one step, whoever its record names", async () => {
+    const made = state(new FakeBrowser());
+    const [other, owner] = [session("other"), session("owner")];
+    made.registry.noteOpened(INSTANCE, "MADE");
+    owner.noteOpened(INSTANCE, "OWNED");
+    for (const target of ["MADE", "LATE", "OWNED"]) {
+      made.mustClose.clear();
+      made.mustClose.add(target);
+      made.reservedCloses?.add(target);
+      other.noteUsing(INSTANCE, target);
+      await drain(made);
+      other.noteUsing(INSTANCE, null);
+    }
+    made.registry.forget();
+    expect(Object.entries(stored().opened).map(([target, one]) => [target, one.key])).toEqual([["MADE", "other"], ["OWNED", "owner"], ["LATE", "other"]]);
+  });
 
   test("a lock that frees up only at the very end of the shutdown still gets them written down", async () => {
     const made = state(new FakeBrowser());

@@ -185,7 +185,8 @@ function nameOnly(error: unknown): Error {
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 type Pending = { settle(reply: Message): void; fail(error: Error): void };
-type Late = { settle(reply: Message): void; stop(): void };
+type LateHandler = (reply: Message) => void | Promise<void>;
+type Late = { settle: LateHandler; stop(): void; answered: boolean };
 type State = "idle" | "connecting" | "open" | "closing" | "closed";
 
 export class CdpLink {
@@ -323,7 +324,7 @@ export class CdpLink {
     return ident;
   }
 
-  async execute(command: Command, timeout: number | null = 60, ident?: number, signal: AbortSignal | null = currentSignal(), untilSent: AbortSignal | null = null, late: ((reply: Message) => void) | null = null): Promise<Message> {
+  async execute(command: Command, timeout: number | null = 60, ident?: number, signal: AbortSignal | null = currentSignal(), untilSent: AbortSignal | null = null, late: LateHandler | null = null): Promise<Message> {
     let consumed = false;
     let id = 0;
     let text: string;
@@ -409,19 +410,21 @@ export class CdpLink {
     });
   }
 
-  private awaitLate(id: number, settle: (reply: Message) => void): void {
-    this.late.set(id, { settle, stop: later(lateAnswers.waitSeconds * 1000, () => this.late.delete(id)) });
+  private awaitLate(id: number, settle: LateHandler): void {
+    this.late.set(id, { settle, answered: false, stop: later(lateAnswers.waitSeconds * 1000, () => this.late.delete(id)) });
   }
 
-  private settleLate(id: number, reply: Message): void {
+  private async settleLate(id: number, reply: Message): Promise<void> {
     const late = this.late.get(id);
-    if (late === undefined) return;
-    this.late.delete(id);
-    late.stop();
+    if (late === undefined || late.answered) return;
+    late.answered = true;
     try {
-      late.settle(reply);
+      await late.settle(reply);
     } catch (error) {
       report("handling a late CDP answer failed", error);
+    } finally {
+      late.stop();
+      this.late.delete(id);
     }
   }
 
@@ -546,7 +549,7 @@ export class CdpLink {
       const waiting = this.pending.get(id);
       this.pending.delete(id);
       waiting?.settle(message);
-      this.settleLate(id, message);
+      void this.settleLate(id, message);
       if (this.unanswered.delete(id)) this.pump();
     } else if (typeof message["method"] === "string") {
       this.dispatch(message["method"], message);
