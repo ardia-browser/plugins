@@ -246,7 +246,22 @@ describe("ardia mcp install / uninstall / status", () => {
       expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.entry?.command)).toEqual([launcher, launcher]);
       expect(JSON.parse(fs.readFileSync(own.antigravity, "utf8")).mcpServers.ardia.command).toBe(launcher);
       expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.change)).toEqual(["unchanged", "unchanged"]);
+      expect(manage(args("install", { clients: ["cursor"] }), paths, launcher).map((outcome) => [outcome.change, outcome.matches])).toEqual([["unchanged", true]]);
     }
+  });
+
+  test("a launcher found by a relative path is stored as a full one", () => {
+    const paths = sandbox();
+    manage(args("install", { clients: ["antigravity"] }), paths, "cli/current/bin/ardia");
+    expect(JSON.parse(fs.readFileSync(paths.antigravity, "utf8")).mcpServers.ardia.command).toBe(path.resolve("cli/current/bin/ardia"));
+  });
+
+  test("a broken Antigravity link doesn't stop another client's install", () => {
+    const paths = sandbox();
+    fs.mkdirSync(path.dirname(paths.antigravity), { recursive: true });
+    fs.symlinkSync(paths.antigravity, paths.antigravity);
+    expect(manage(args("install", { clients: ["cursor"] }), paths, "/opt/ardia").map((outcome) => outcome.entry?.command)).toEqual(["ardia"]);
+    expect(() => manage(args("install", { clients: ["antigravity"] }), paths, "/opt/ardia")).toThrow("symlink loop");
   });
 
   test("Antigravity is found by its config folder, not by .gemini alone, and its empty file and other servers are kept", () => {

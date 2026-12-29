@@ -685,9 +685,16 @@ export function present(paths: Record<Client, string>): Client[] {
   return CLIENTS.filter((client) => fs.existsSync(paths[client]) || (client !== "claude" && fs.existsSync(path.dirname(paths[client]))));
 }
 
+function isAntigravityFile(target: string, paths: Record<Client, string>): boolean {
+  try {
+    return resolveTarget(paths.antigravity) === target;
+  } catch {
+    return false;
+  }
+}
+
 export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths(), launcher: string | null = null): Outcome[] {
   const clients = args.clients ?? (args.action === "status" ? [...CLIENTS] : present(paths));
-  const fullPathTarget = clients.includes("antigravity") ? resolveTarget(paths.antigravity) : null;
   const targetFormats = new Map<string, { client: Client; format: "toml" | "json" }>();
   const initialText = new Map<string, string | null>();
   const targetText = new Map<string, string | null>();
@@ -695,7 +702,7 @@ export function manage(args: ManageArgs, paths: Record<Client, string> = configP
   for (const client of clients) {
     const file = paths[client];
     const target = resolveTarget(file);
-    const wanted = serverEntry(args.command ?? (target === fullPathTarget ? launcher : null));
+    const wanted = serverEntry(args.command ?? (launcher !== null && isAntigravityFile(target, paths) ? path.resolve(launcher) : null));
     const format = client === "codex" ? "toml" : "json";
     const prior = targetFormats.get(target);
     if (prior !== undefined && prior.format !== format) {
