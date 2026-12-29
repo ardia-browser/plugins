@@ -1,6 +1,7 @@
-import net from "node:net";
+import { firstAccepting } from "../../socket-folder.ts";
+import { connectLocal, type LocalSocket } from "../../windows-pipe.ts";
 import { type Caller, PROTOCOL, servedBy, wire } from "../daemon/announce.ts";
-import { type AppTabState, connectFailure, ControlRefused, controlSocket, MethodUnknown, NotConnected, OtherInstance, SocketFull, socketProblem } from "./apptabs.ts";
+import { type AppTabState, connectFailure, ControlRefused, controlCandidates, controlSocket, MethodUnknown, NotConnected, OtherInstance, SocketFull, socketProblem } from "./apptabs.ts";
 import { record } from "./records.ts";
 
 export const LINK_OPEN_TIMEOUT = 5;
@@ -16,7 +17,7 @@ export class ControlLink {
   private closedWith: Error | null = null;
   private readonly closeListeners: (() => void)[] = [];
 
-  private constructor(private readonly socket: net.Socket) {}
+  private constructor(private readonly socket: LocalSocket) {}
 
   get closed(): boolean {
     return this.closedWith !== null;
@@ -32,7 +33,7 @@ export class ControlLink {
     if (problem === "missing") return Promise.reject(new NotConnected("the control socket isn't there"));
     if (problem === "unsafe") return Promise.reject(new ControlRefused("unsafe", "the control socket isn't a socket the user owns"));
     return new Promise<ControlLink>((resolve, reject) => {
-      const socket = net.connect(file);
+      const socket = connectLocal(file);
       const link = new ControlLink(socket);
       let greeted = false;
       const timer = setTimeout(() => link.fail(new ControlRefused("timeout", "the control socket didn't answer hello in time")), timeout * 1000);
@@ -142,5 +143,5 @@ export class ControlLink {
 export async function openLink(state: AppTabState): Promise<ControlLink | null> {
   const file = controlSocket(state);
   if (file === null) return null;
-  return ControlLink.open(file, state.caller, state.endpoint?.servedBy ?? null);
+  return firstAccepting(controlCandidates(state, file), (candidate) => ControlLink.open(candidate, state.caller, state.endpoint?.servedBy ?? null), (error) => error instanceof NotConnected);
 }

@@ -287,7 +287,7 @@ export function hooksService(dataDir: string | undefined, log: LogSink, wait: He
     log,
     true,
     async (_where, stopped) => {
-      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped);
+      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped, dataDir);
       socket = connection.path;
       watch.follow(watched());
       return connection;
@@ -345,7 +345,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = cachedCaller();
-  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped, args.dataDir));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

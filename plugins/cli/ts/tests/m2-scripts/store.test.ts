@@ -123,6 +123,7 @@ test("a packaged ardia runs only <root>/libexec/esbuild; the test override and P
   try {
     assert.equal(packagedExecutable("/$bunfs/root/ardia-ts"), true);
     assert.equal(packagedExecutable(path.join(scratch, "src", "main.ts")), false);
+    assert.equal(packagedExecutable("/tmp/$bunfs-checkout/plugins/cli/ts/src/main.ts"), false);
     assert.equal(installed(true), true);
     assert.equal(installed(false), false);
     assert.equal(findEsbuild(root, true), null);

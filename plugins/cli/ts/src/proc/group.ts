@@ -1,6 +1,12 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { join } from "node:path";
 import os from "node:os";
 import { registerGroup, strerror, unregisterGroup } from "../libc.ts";
+import { isCompiledPath } from "../install.ts";
+import { JOB_ARGUMENT } from "../flush-argument.ts";
+import { WindowsJob } from "../windows.ts";
+
+const WINDOWS = process.platform === "win32";
 
 export type Ran = { code: number; stdout: Buffer; stderr: Buffer };
 export type Stdio = "pipe" | "ignore" | "inherit";
@@ -51,9 +57,18 @@ function describe(error: unknown): SpawnFailed {
   return new SpawnFailed(name, errno);
 }
 
+const JOBS = new Map<number, WindowsJob>();
+const FINISHED = new Set<WindowsJob>();
+
 export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  const job = JOBS.get(pid);
+  if (job !== undefined) return signal === 0 ? job.alive() : job.terminate();
   try {
-    process.kill(-pid, signal);
+    if (WINDOWS && signal !== 0) {
+      const taskkill = join(process.env["SystemRoot"] || "C:\\Windows", "System32", "taskkill.exe");
+      return spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 2000 }).status === 0;
+    }
+    process.kill(WINDOWS ? pid : -pid, signal);
     return true;
   } catch {
     return false;
@@ -75,21 +90,27 @@ export function exitStatus(child: ChildProcess): number {
   return -(signalled ?? 1);
 }
 
-const GROUPS = new Set<number>();
+const GROUPS = new Map<number, GroupChild>();
 
 export function liveGroups(): number[] {
-  return [...GROUPS];
+  return [...GROUPS.keys()];
 }
 
 export function killLiveGroups(): void {
-  for (const pid of GROUPS) {
-    signalGroup(pid, "SIGKILL");
-    unregisterGroup(pid);
+  for (const [pid, group] of GROUPS) {
+    group.signal("SIGKILL");
+    untrack(pid);
   }
   GROUPS.clear();
 }
 
 process.on("exit", killLiveGroups);
+
+function untrack(pid: number): void {
+  JOBS.get(pid)?.close();
+  JOBS.delete(pid);
+  unregisterGroup(pid);
+}
 
 function tracked(pid: number): boolean {
   try {
@@ -115,7 +136,7 @@ export class GroupChild {
     readonly child: ChildProcess,
     readonly pid: number,
   ) {
-    GROUPS.add(pid);
+    GROUPS.set(pid, this);
     child.on("exit", () => {
       this.reaped = true;
     });
@@ -131,23 +152,34 @@ export class GroupChild {
   }
 
   signal(signal: NodeJS.Signals): void {
-    if (!this.live) return;
+    if (!this.live || (WINDOWS && this.reaped && !JOBS.has(this.pid))) return;
     if (!signalGroup(this.pid, signal) && !this.reaped) signalLeader(this.pid, signal);
   }
 
   groupAlive(): boolean {
-    return this.live && signalGroup(this.pid, 0);
+    return this.live && !(WINDOWS && this.reaped && !JOBS.has(this.pid)) && signalGroup(this.pid, 0);
   }
 
   forget(): void {
-    if (this.stopping === undefined) this.unregister();
+    if (this.stopping !== undefined) return;
+    const job = this.live ? JOBS.get(this.pid) : undefined;
+    if (job) {
+      JOBS.delete(this.pid);
+      FINISHED.add(job);
+    }
+    this.unregister();
+    for (const finished of FINISHED) {
+      if (finished.alive() && !finished.outlive()) continue;
+      finished.close();
+      FINISHED.delete(finished);
+    }
   }
 
   private unregister(): void {
     if (!this.live) return;
     this.live = false;
     GROUPS.delete(this.pid);
-    unregisterGroup(this.pid);
+    untrack(this.pid);
   }
 
   release(): void {
@@ -192,8 +224,13 @@ export class GroupChild {
 export function spawnGroup(argv: readonly string[], options: SpawnOptions, listen: (group: GroupChild) => void): Promise<GroupChild> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
+    const job = WINDOWS ? WindowsJob.create() : undefined;
+    if (WINDOWS && !job) return reject(new HelperUntracked());
     try {
-      child = spawn(argv[0] as string, argv.slice(1), {
+      const entry = isCompiledPath(import.meta.path) ? [] : [join(import.meta.dir, "..", "main.ts")];
+      const command = job ? [process.execPath, ...entry, JOB_ARGUMENT, job.name, ...argv] : argv;
+      child = spawn(command[0] as string, command.slice(1), {
+        windowsHide: true,
         stdio: [options.stdin ?? "ignore", options.stdout ?? "ignore", options.stderr ?? "ignore"],
         env: options.env ?? process.env,
         shell: false,
@@ -201,14 +238,25 @@ export function spawnGroup(argv: readonly string[], options: SpawnOptions, liste
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       });
     } catch (error) {
+      job?.close();
       reject(describe(error));
       return;
     }
     if (child.pid === undefined) {
+      job?.close();
       child.once("error", (error) => reject(describe(error)));
       return;
     }
     child.on("error", () => {});
+    if (job) {
+      if (!job.assign(child.pid)) {
+        child.kill("SIGKILL");
+        job.close();
+        reject(new HelperUntracked());
+        return;
+      }
+      JOBS.set(child.pid, job);
+    }
     const group = new GroupChild(child, child.pid);
     if (!tracked(child.pid)) {
       group.untracked();

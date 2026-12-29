@@ -1,11 +1,12 @@
 import fs from "node:fs";
-import net from "node:net";
+import { connectLocal, controlPipePaths, isWindowsPipe, type LocalSocket } from "../../windows-pipe.ts";
 import path from "node:path";
 import { FULL_RETRY_MS, FULL_WAIT_MS, hungUp, saysFull, SOCKET_FULL } from "../../full-socket.ts";
-import { LINUX, uid } from "../../paths.ts";
+import { firstAccepting } from "../../socket-folder.ts";
+import { expandUser, LINUX, uid, WINDOWS } from "../../paths.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError, Unreachable } from "../daemon-errors.ts";
-import { type Caller, pairedSocket, PROTOCOL, servedBy as serverOf, SOCKET_FILE, wire } from "../daemon/announce.ts";
+import { announcePaths, type Caller, pairedSocket, PROTOCOL, servedBy as serverOf, SOCKET_FILE, wire } from "../daemon/announce.ts";
 import type { Endpoint } from "../endpoint.ts";
 import { record } from "./records.ts";
 import { monotonic } from "./wait.ts";
@@ -44,7 +45,7 @@ type PendingCall = {
 };
 
 class ControlConn {
-  readonly socket: net.Socket;
+  readonly socket: LocalSocket;
   private buffer: Buffer = Buffer.alloc(0);
   private connected = false;
   private greeted = false;
@@ -70,7 +71,7 @@ class ControlConn {
     private readonly onSlot: () => void = () => {},
     private readonly onSocketClosed: () => void = () => {},
   ) {
-    this.socket = net.connect(file);
+    this.socket = connectLocal(file);
     this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !hungUp(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
     this.socket.on("end", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
     this.socket.on("close", () => {
@@ -478,6 +479,7 @@ async function controlGrantOnce(
 }
 
 function socketStat(file: string): { dev: number; ino: number } | "missing" | "unsafe" {
+  if (isWindowsPipe(file)) return { dev: 0, ino: 0 };
   if (Buffer.byteLength(file) > SUN_PATH_MAX) return "missing";
   try {
     const info = fs.lstatSync(file);
@@ -524,7 +526,10 @@ export class ControlRefused extends Error {
 }
 
 export class NotConnected extends ControlRefused {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly missing = false,
+  ) {
     super("not_connected", message);
   }
 }
@@ -552,7 +557,7 @@ export class SocketFull extends NotConnected {
 }
 
 export function connectFailure(error: Error): NotConnected {
-  return hungUp(error) ? new SocketFull() : new NotConnected(error.message);
+  return hungUp(error) ? new SocketFull() : new NotConnected(error.message, (error as NodeJS.ErrnoException).code === "ENOENT");
 }
 
 export class MethodUnknown extends ControlRefused {
@@ -566,9 +571,16 @@ export function controlSocket(state: AppTabState): string | null {
   const source = found?.source;
   if (typeof source !== "string") return null;
   if (found?.explicit === false) return pairedSocket(found);
-  const root = state.dataDir ? state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~") : null;
+  const root = state.dataDir ? (WINDOWS ? expandUser(state.dataDir) : state.dataDir.replace(/^~(?=\/|$)/u, process.env["HOME"] ?? "~")) : null;
   if (root === null || !(source.startsWith("--port") || source.startsWith("ARDIA_PORT"))) return null;
-  return path.join(root, SOCKET_FILE);
+  return WINDOWS ? controlPipePaths(root)[0] : path.join(root, SOCKET_FILE);
+}
+
+export function controlCandidates(state: AppTabState, first: string): [string, ...string[]] {
+  if (!WINDOWS || state.endpoint === null) return [first];
+  const root = state.dataDir ? expandUser(state.dataDir) : undefined;
+  const candidates = state.endpoint.explicit && root !== undefined ? controlPipePaths(root) : announcePaths(state.endpoint.source, LINUX, root);
+  return [first, ...candidates.filter((candidate) => candidate !== first)];
 }
 
 export function socketProblem(file: string): "missing" | "unsafe" | null {
@@ -701,7 +713,12 @@ export async function appCall(
 ): Promise<unknown> {
   const file = controlSocket(state);
   if (file === null) throw new ControlRefused("unreachable", "this connection has no control socket");
-  return controlCall(file, state.caller, method, params, timeout, signal, state.endpoint?.servedBy ?? null, sent);
+  const deadline = performance.now() + timeout * 1000;
+  return firstAccepting(controlCandidates(state, file), (candidate) => {
+    const left = (deadline - performance.now()) / 1000;
+    if (left <= 0) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
+    return controlCall(candidate, state.caller, method, params, left, signal, state.endpoint?.servedBy ?? null, sent);
+  }, (error) => error instanceof NotConnected && !(error instanceof SocketFull && error.afterBreak));
 }
 
 export async function appWindows(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<unknown[] | null> {

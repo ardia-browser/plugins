@@ -2,7 +2,7 @@ import { writeSync } from "node:fs";
 import { catchInterrupts } from "./control.ts";
 import type { NotesArgv, ReplArgv } from "./browse/route.ts";
 import { interruptsIgnored, LIBC_UNAVAILABLE, LibcUnavailable, loadLibc, writeWhole } from "./libc.ts";
-import { FLUSH_ARGUMENT, HISTORY_ARGUMENT, SCRIPT_RUNNER_ARGUMENT, THIN_RECORD_ARGUMENT } from "./flush-argument.ts";
+import { JOB_ARGUMENT, FLUSH_ARGUMENT, HISTORY_ARGUMENT, SCRIPT_RUNNER_ARGUMENT, THIN_RECORD_ARGUMENT } from "./flush-argument.ts";
 import { abandonedOutput, settleStderr, toStderr } from "./printable.ts";
 import { cliVersion } from "./version.ts";
 import { checkThinRecorded, readBoundedStdin, THIN_RECORD_PAYLOAD_LIMIT } from "./thin-record.ts";
@@ -331,6 +331,15 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   return serve(argv);
+}
+
+if (process.platform === "win32" && process.argv[2] === JOB_ARGUMENT) {
+  const { WindowsJob } = await import("./windows.ts");
+  const [, , , name, ...command] = process.argv;
+  if (!name || !command.length || !WindowsJob.waitForMembership(name)) process.exit(1);
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(command[0]!, command.slice(1), { stdio: "inherit", windowsHide: true });
+  process.exit(result.status ?? 1);
 }
 
 const status = settleStderr(await main(process.argv.slice(2)));
