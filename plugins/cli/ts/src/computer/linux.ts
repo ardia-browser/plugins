@@ -45,9 +45,10 @@ const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, e: 27, f: 12, n: 10
 const TOOL_TIMEOUT_S = 20;
 const SIZE = /^([0-9]{3,5})x([0-9]{3,5})$/;
 
-export const linuxTools: { systemctl: string; sway: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string; lockDir: string | undefined } = {
+export const linuxTools: { systemctl: string; sway: string; wtype: string; gnomeShell: string; loginctl: string; bash: string; path: string | undefined; runRoot: string; lockDir: string | undefined } = {
   systemctl: "systemctl",
   sway: "sway",
+  wtype: "wtype",
   gnomeShell: "gnome-shell",
   loginctl: "loginctl",
   bash: "/bin/bash",
@@ -489,6 +490,10 @@ export function onPath(name: string, env: Env = driverEnv()): string | undefined
     if (isAbsolute(folder) && executable(join(folder, name))) return join(folder, name);
   }
   return undefined;
+}
+
+export function wtypeAdvice(env: Env = driverEnv()): string[] {
+  return onPath(linuxTools.wtype, env) === undefined ? ["advice: wtype isn't installed here, so ardia computer can't type text or press keys; install wtype"] : [];
 }
 
 function readPrivateFile(path: string): string | undefined {

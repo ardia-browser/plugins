@@ -24,7 +24,7 @@ import { daemonDownLines, daemonLines, linuxDaemonDownLines, linuxDaemonLines, l
 import {
   agentDisplayEnv, chooseRoute, configuredSize, DEFAULT_SIZE, desktopEnv, desktopSession, displayOff, displayOn, type Env, envFilePath, gnomeHelperUpdateMode, installGnomeHelper, lingerOff, onPath, readAgentEnv,
   agentDisplayState, busy, type LifecycleLock, privateRuntimeDir, readRoute, recordDaemon, recordedDaemon, type Route, routeEnv, runtimeDir, saveRoute, sizeOf, startAgentDisplay, swayConfigPath, takeLifecycleLock, UNIT, unitPath, unitState,
-  withLifecycleLock,
+  withLifecycleLock, wlrootsName, wtypeAdvice,
 } from "./linux.ts";
 import { forward, runAttached, supervise, type Supervised } from "./supervise.ts";
 import type { ChildProcess } from "node:child_process";
@@ -154,7 +154,7 @@ function routeLine(route: Route): string {
 }
 
 function agentDisplayLines(): string[] {
-  return ["apps: start them on the agent display with ardia computer display run <app> [args]"];
+  return ["apps: start them on the agent display with ardia computer display run <app> [args]", ...wtypeAdvice()];
 }
 
 async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<number> {
@@ -183,6 +183,7 @@ async function linuxSetup(io: CommandIo, wanted: string | undefined): Promise<nu
         rememberDaemon(route, settled.outcome === "kept" ? settled.found : undefined);
         io.out(routeLine(route));
         if (route.route === "agent-display") for (const line of agentDisplayLines()) io.out(line);
+        if (route.kind === "wlroots" && wlrootsName(env) !== "niri") for (const line of wtypeAdvice()) io.out(line);
         if (route.kind === "gnome_helper") io.out("then: log out and back in once, so GNOME Shell loads the helper");
         io.out(NEXT_LINE);
         return undefined;
@@ -374,6 +375,7 @@ async function displayStatus(io: CommandIo): Promise<number> {
   if (installed) io.out(`config: ${swayConfigPath()}`);
   io.out(`service: cua-driver ${serviceAnswers() ? "listening" : "not running"} on ${defaultSocket()}`);
   if (installed && (await lingerOff())) io.out("advice: lingering is off, so the agent display stops when you log out; loginctl enable-linger $USER keeps it running");
+  if (installed) for (const line of wtypeAdvice()) io.out(line);
   return 0;
 }
 
