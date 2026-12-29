@@ -297,9 +297,11 @@ async function ours(port: number, profile: string): Promise<boolean> {
   } catch {
     return false;
   }
-  if (lines[0]?.trim() !== String(port) || !lines[1]?.startsWith("/devtools/browser/")) return false;
+  const activePort = Number(lines[0]);
+  if (!Number.isInteger(activePort) || activePort < 1 || activePort > 65_535 ||
+      (port !== 0 && activePort !== port) || !lines[1]?.startsWith("/devtools/browser/")) return false;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
+    const response = await fetch(`http://127.0.0.1:${activePort}/json/version`, { signal: AbortSignal.timeout(1000) });
     if (!response.ok) return false;
     const info = (await response.json()) as { webSocketDebuggerUrl?: unknown };
     return typeof info.webSocketDebuggerUrl === "string" && new URL(info.webSocketDebuggerUrl).pathname === lines[1].trim();

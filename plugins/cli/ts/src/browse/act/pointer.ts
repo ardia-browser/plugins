@@ -7,7 +7,7 @@ import {
   ACTIONS_CENTER,
   ACTIONS_CLOSE_CONTROL,
   ACTIONS_DISABLED_STATE,
-  ACTIONS_DOM_CLICK,
+  ACTIONS_DOM_CLICK_CHECKS,
   ACTIONS_INPUT_WATCH,
   ACTIONS_SCROLL_LOCK,
   ACTIONS_VISIBLE_CONTENT,
@@ -25,6 +25,7 @@ import { asRecord, clickStateChanged, type Counts, expectInput, mouseButton, ove
 import { type Blocker, blockerPhrase, type CoverAt, findBlocker, noteObstruction, type Obstruction } from "./obstruction.ts";
 import { fixed, formatG } from "../../util/numbers.ts";
 import { rng } from "../../util/mersenne.ts";
+import { SPACE_CLASS } from "../../util/space.ts";
 
 export const CLEANUP_TIMEOUT = 2.0;
 export const LAYOUT_WAIT = 2.0;
@@ -43,6 +44,25 @@ const temporaryMetrics = new WeakSet<Page>();
 export type Box = [number, number, number, number];
 export type Point = [number, number, Record<string, unknown>];
 export type Position = [number, number];
+export type VerifiedClick = { selector: string | null; name: string; verify: () => Promise<Element[]> };
+
+// Bind Chromium's computed accessibility checks for use inside the click dispatch.
+const BIND_ACCESSIBLE_BUTTON = `(() => {
+  if (typeof getAccessibleRole !== "function" || typeof getAccessibleName !== "function") return false;
+  const role = getAccessibleRole;
+  const name = getAccessibleName;
+  const spaces = new RegExp(${JSON.stringify(`[${SPACE_CLASS}]+`)});
+  globalThis.ardiaBrowseMatchesButton = (el, expected) => {
+    if (role(el) !== "button") return false;
+    const actual = name(el);
+    if (typeof actual !== "string" || actual.split(spaces).filter(Boolean).join(" ") !== expected) return false;
+    for (let node = el; node instanceof Element; node = node.assignedSlot || node.parentElement || node.getRootNode().host) {
+      if (node.getAttribute("aria-hidden") === "true" && !node.matches(":focus-within")) return false;
+    }
+    return true;
+  };
+  return true;
+})()`;
 
 export function blockerKind(kind: Obstruction): string {
   return kind.replace(/_/gu, "-");
@@ -260,6 +280,22 @@ export async function settledBox(page: Page, element: Element, first: Box | null
   return box;
 }
 
+const SHADOW_HIT_TEST = `  let cover = ardiaBrowse.hitTest(el, x, y);
+  if (cover && !cover.startsWith("nothing")) {
+    const root = el.getRootNode();
+    if (root instanceof ShadowRoot) {
+      const inner = root.elementFromPoint(x, y);
+      let through = !!inner && (inner === el || el.contains(inner));
+      for (let host = root.host; host && through; ) {
+        const outer = host.getRootNode();
+        const hit = outer.elementFromPoint(x, y);
+        through = hit === host || (!!hit && host.contains(hit));
+        host = outer instanceof ShadowRoot ? outer.host : null;
+      }
+      if (through) cover = null;
+    }
+  }`;
+
 export const PREPARE_ACTION = `(el, fx, fy, scroll, watch) => {
   if (!el.isConnected) return { connected: false };
   const facts = {
@@ -309,21 +345,7 @@ export const PREPARE_ACTION = `(el, fx, fy, scroll, watch) => {
   const y = rect.top + fy * rect.height;
   facts.x = x;
   facts.y = y;
-  let cover = ardiaBrowse.hitTest(el, x, y);
-  if (cover && !cover.startsWith("nothing")) {
-    const root = el.getRootNode();
-    if (root instanceof ShadowRoot) {
-      const inner = root.elementFromPoint(x, y);
-      let through = !!inner && (inner === el || el.contains(inner));
-      for (let host = root.host; host && through; ) {
-        const outer = host.getRootNode();
-        const hit = outer.elementFromPoint(x, y);
-        through = hit === host || (!!hit && host.contains(hit));
-        host = outer instanceof ShadowRoot ? outer.host : null;
-      }
-      if (through) cover = null;
-    }
-  }
+${SHADOW_HIT_TEST}
   facts.cover = cover || null;
   let top = [x, y];
   try {
@@ -466,21 +488,7 @@ export const PREPARE_POSITIONED_ACTION = `(el, fx, fy, scroll, watch, offset = n
   const y = offset ? (window === window.top ? roundCoord(rect.top + offset[1]) : rect.top + offset[1]) : rect.top + fy * rect.height;
   facts.x = x;
   facts.y = y;
-  let cover = ardiaBrowse.hitTest(el, x, y);
-  if (cover && !cover.startsWith("nothing")) {
-    const root = el.getRootNode();
-    if (root instanceof ShadowRoot) {
-      const inner = root.elementFromPoint(x, y);
-      let through = !!inner && (inner === el || el.contains(inner));
-      for (let host = root.host; host && through; ) {
-        const outer = host.getRootNode();
-        const hit = outer.elementFromPoint(x, y);
-        through = hit === host || (!!hit && host.contains(hit));
-        host = outer instanceof ShadowRoot ? outer.host : null;
-      }
-      if (through) cover = null;
-    }
-  }
+${SHADOW_HIT_TEST}
   facts.cover = cover || null;
   let top = [x, y];
   try {
@@ -650,7 +658,7 @@ export async function outsideItsFrame(page: Page, element: Element, x: number, y
   return { where, at: { frame, backend } };
 }
 
-export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null): Promise<Point> {
+export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null, dismissOverlays = true): Promise<Point> {
   await comeForward(page);
   await firstFrame(page);
   let fx = position === null && humanize ? 0.5 + rng().uniform(-0.2, 0.2) : 0.5;
@@ -719,7 +727,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
     }
     if (!cover) break;
     const [hx, hy] = [facts.x ?? 0, facts.y ?? 0];
-    if (!tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
+    if (dismissOverlays && !tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
       tried.add(`consent ${cover}`);
       if (await dismissedConsent(page, element, hx, hy)) continue;
       if (CONSENT_NAMES.test(cover) && !tried.has("consent again")) {
@@ -728,7 +736,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
         if (await dismissedConsent(page, element, hx, hy)) continue;
       }
     }
-    if (MENU_NAMES.test(cover) && !tried.has("escape")) {
+    if (dismissOverlays && MENU_NAMES.test(cover) && !tried.has("escape")) {
       tried.add("escape");
       if (await closedMenu(page, cover)) continue;
     }
@@ -1064,11 +1072,18 @@ function isDict(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const ACTIONS_DOM_CLICK = `(el) => {
+${ACTIONS_DOM_CLICK_CHECKS}  el.focus && el.focus({ preventScroll: true });
+  el.click();
+  return true;
+}`;
+
 export async function domClick(page: Page, element: Element, error: BrowseError): Promise<void> {
-  let clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+  const dispatch = () => page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+  let clicked = await dispatch();
   if (isDict(clicked)) {
     const unblocked = async () => {
-      clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+      clicked = await dispatch();
       return !isDict(clicked);
     };
     if ((await poll(unblocked, CLOSING_MODAL_WAIT)) && clicked) flag("dom_click_waited_for_modal", true);
@@ -1098,9 +1113,12 @@ export async function click(
   humanize: boolean,
   count = 1,
   button = "left",
-  beforePress: (() => Promise<void>) | null = null,
+  beforePress: (() => Promise<void>) | VerifiedClick | null = null,
   position: Position | null = null,
 ): Promise<void> {
+  const pointerOnly = typeof beforePress === "function";
+  const verify = pointerOnly ? undefined : beforePress?.verify;
+  if (verify) await page.requireVisible();
   if (position !== null) flag("click_with_position", true);
   let x: number;
   let y: number;
@@ -1108,7 +1126,7 @@ export async function click(
   try {
     const loader = page.loader(element.frame);
     let facts: Record<string, unknown>;
-    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position);
+    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position, verify === undefined);
     primed = page.loader(element.frame) === loader ? ((facts["counts"] as Counts | null | undefined) ?? null) : null;
   } catch (error) {
     if (!(error instanceof BrowseError)) throw error;
@@ -1134,16 +1152,10 @@ export async function click(
   const input = inputOf(page);
   const mouse = input.pointer;
   const which = mouseButton(button);
+  // Native clicks send another mouse move immediately before pressing.
   const allowNativeClick =
     beforePress === null && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const press = async () => {
-    if (beforePress !== null) {
-      await mouse.move(x, y, humanize);
-      await beforePress();
-      await mouse.down(which);
-      await mouse.up(which);
-      return;
-    }
     if (allowNativeClick && mouse.interception === null && mouse.pressedButton === null) {
       if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count)) {
         mouse.position = [x, y];
@@ -1151,22 +1163,89 @@ export async function click(
       }
       await page.requireVisible();
     }
+    if (beforePress !== null) {
+      await mouse.move(x, y, humanize);
+      if (typeof beforePress === "function") {
+        await beforePress();
+        await mouse.down(which);
+        await mouse.up(which);
+        return;
+      }
+      const bound = await page.send("Runtime.evaluate", {
+        expression: BIND_ACCESSIBLE_BUTTON,
+        contextId: await page.world(element.frame),
+        includeCommandLineAPI: true,
+        returnByValue: true,
+      }, { session: page.sessionFor(element.frame) });
+      if (asRecord(bound["result"])["value"] !== true) {
+        throw new BrowseError("The browser could not recheck the recorded button's accessible name at the click point", null, "ambiguous");
+      }
+      const checkPoint = async (commit: boolean) => {
+        const roots = await beforePress.verify();
+        const hit = await page.call(`(el, x, y, commit, selector, name, ...roots) => {
+          if (!el.isConnected) return false;
+${SHADOW_HIT_TEST}
+          if (cover ||
+              (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
+          if (typeof ardiaBrowseMatchesButton !== "function" || !ardiaBrowseMatchesButton(el, name)) return false;
+          // CDP supplies closed roots; include open roots added since that read.
+          const scopes = new Set([document, ...roots]);
+          for (const scope of scopes) {
+            if (selector !== null && ardiaBrowse.queryAll(selector, scope).some(match => match !== el)) return false;
+            for (const candidate of scope.querySelectorAll("*")) {
+              if (candidate.shadowRoot) scopes.add(candidate.shadowRoot);
+              if (candidate !== el && ardiaBrowseMatchesButton(candidate, name)) return false;
+            }
+          }
+          if (commit) {
+            if (el.matches(":disabled")) return false;
+            if (typeof el.click === "function") el.click();
+            else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: window }));
+          }
+          return true;
+        }`, [element, roundCoordinate(x), roundCoordinate(y), commit, beforePress.selector, beforePress.name, ...roots], { frame: element.frame, read: !commit });
+        if (hit !== true) throw new BrowseError("The recorded button can no longer be clicked at that point", null, "ambiguous");
+      };
+      await checkPoint(false);
+      // Chromium only generates a click when the press started with a positive click count.
+      await mouse.dispatchButton("mousePressed", which, 0);
+      await mouse.dispatchButton("mouseReleased", which, 0);
+      try {
+        await page.requireVisible();
+        await checkPoint(true);
+      } catch (error) {
+        if (error instanceof BrowseError && error.constructor === BrowseError) {
+          throw new BrowseError(`Pointer input may already have affected the page. ${error.text}`, error.data, error.code);
+        }
+        throw error;
+      }
+      return;
+    }
     if (humanize || count === 1) {
       await mouse.click(x, y, which, count, humanize, false);
       return;
     }
     for (let number = 1; number <= count; number += 1) await mouse.click(x, y, which, number, false, false);
   };
-  await expectInput(
-    page,
-    element.frame,
-    () => input.gesture("click", press, { allowHidden: allowNativeClick }),
-    { "mousedown|pointerdown": count, "mouseup|pointerup|pointercancel": count },
-    "The click",
-    element,
-    primed,
-    clickStateChanged(page, element, count),
-  );
+  const axSession = verify ? page.sessionFor(element.frame) : null;
+  try {
+    // Keep Chromium's AX cache alive while rechecking accessible roles inside the click call.
+    if (axSession !== null) await page.send("Accessibility.enable", null, { session: axSession });
+    await expectInput(
+      page,
+      element.frame,
+      () => input.gesture("click", press, { allowHidden: allowNativeClick }),
+      { "mousedown|pointerdown": count, "mouseup|pointerup|pointercancel": count },
+      "The click",
+      element,
+      primed,
+      clickStateChanged(page, element, count),
+    );
+  } finally {
+    if (axSession !== null && page.sessionFor(element.frame) === axSession) {
+      await shield(() => page.send("Accessibility.disable", null, { session: axSession, timeout: CLEANUP_TIMEOUT, markBusy: false }).catch(() => {}));
+    }
+  }
 }
 
 export async function mouseClickAt(page: Page, x: number, y: number, button: string, count: number, humanize: boolean): Promise<void> {

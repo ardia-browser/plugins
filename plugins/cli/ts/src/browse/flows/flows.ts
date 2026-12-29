@@ -21,7 +21,7 @@ import { baseDomain, type FlowRequest, type Log, logOf, materialize, type Step, 
 import { type Action, actionFromReplay, actionProblem, isElementAction } from "./actions.ts";
 import { applyPatch, applyProposals, loadEpisodes, parsePatch, proposals, writeEpisodes } from "./episodes.ts";
 import { fixtureDir, fixtureFiles, writeFixture } from "./fixture.ts";
-import { selectorOf } from "./locators.ts";
+import { hardcodedValue, intentOf, selectorOf } from "./locators.ts";
 import { codePoints, compareText } from "../../util/codepoints.ts";
 import { groupThousands, parseIntText } from "../../util/numbers.ts";
 import { TypedError } from "../../util/exceptions.ts";
@@ -448,7 +448,18 @@ export function buildFlow(
     requests.push(kept);
     hosts.add(flowurl.parse(url).origin);
   }
-  const actionMode = withActions && steps.some((step) => isElementAction(actionFromReplay(step.replay ?? step.command)));
+  const runValues = values.map(([, value]) => value);
+  const recordedAction = (step: Step, argv: string[]): Action | null => {
+    const action = actionFromReplay(argv);
+    const fingerprint = step.buttonFingerprint;
+    if (fingerprint?.exact === true && argv.length === 2 && argv[0] === "click" && action?.candidates.length &&
+        maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
+        hardcodedValue(fingerprint.name, runValues) === null) {
+      return { type: "click", intent: intentOf("click", fingerprint, []), candidates: [], fingerprint, recorded_selector: argv[1] as string };
+    }
+    return action;
+  };
+  const actionMode = withActions && steps.some((step) => isElementAction(recordedAction(step, step.replay ?? step.command)));
   if (requests.length === 0 && !actionMode) {
     if (unkept.length > 0) {
       throw new BrowseError(READ_ONLY.replace("{methods}", unique(unkept).sort(compareText).join(", ")), { dropped }, "flow_not_get");
@@ -495,7 +506,7 @@ export function buildFlow(
     const saved: Json = { seq: step.seq, command, url: after, ok: step.ok ?? true, requests: keptByStep.get(step.seq) ?? [] };
     if (actionMode && (step.ok ?? true)) {
       const source = actionCommand ? scrub(actionCommand, secrets).map((part) => maskedPart(part, {}, secrets, values)) : command;
-      const action = actionFromReplay(source.some((part) => part.endsWith("…") || part === REDACTED) ? null : source);
+      const action = source.some((part) => part.endsWith("…") || part === REDACTED) ? null : recordedAction(step, source);
       if (action !== null && actionProblem(action, new Set(params.map((param) => param["name"]))) === null && openOk(action, [...hosts])) saved["action"] = action;
     }
     savedSteps.push(saved);
@@ -967,7 +978,7 @@ function heal(root: string, args: string[], pageUrl: string | null): Result {
   const stuck = episodes.filter((episode) => episode.kind === "fallback");
   if (stuck.length > 0) {
     const last = stuck.at(-1) as (typeof stuck)[number];
-    lines.push(`→ step ${last.seq} needs a new locator: ardia browse flow heal ${name} --step ${last.seq} --selector '<css>' (or --role <role> --name <name>); --json has each failure's snapshot`);
+    lines.push(`→ step ${last.seq} needs a new locator: ardia browse flow heal ${name} --step ${last.seq} --selector '<css>' (or --role <role> --name <name>); --json has the saved failure details`);
   }
   return new Result({ flow: name, site, episodes, proposals: changes }, lines.join("\n"), true);
 }

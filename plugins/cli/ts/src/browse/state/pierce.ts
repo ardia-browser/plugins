@@ -21,13 +21,13 @@ const BOXES_ALL = `(s, ...roots) => (${FOUND})(s, roots).slice(0, 1000).map((el)
 const READ_ALL = `(s, ...roots) => { const found = (${FOUND})(s, roots); return {matched: found.length, text: found.map((el) => ardiaBrowse.readable(el)).filter(Boolean).join('\\n\\n')}; }`;
 const DOCUMENT = "() => document";
 
-export function shadowBackends(document: Json): number[] {
+export function shadowBackends(document: Json, limit = MAX_ROOTS): number[] {
   const out: number[] = [];
   const walk = (node: Json) => {
     const roots = node["shadowRoots"];
     for (const raw of Array.isArray(roots) ? roots : []) {
       const root = record(raw);
-      if (SEARCHED.has(String(root["shadowRootType"])) && typeof root["backendNodeId"] === "number" && out.length < MAX_ROOTS) out.push(root["backendNodeId"]);
+      if (SEARCHED.has(String(root["shadowRootType"])) && typeof root["backendNodeId"] === "number" && out.length < limit) out.push(root["backendNodeId"]);
       walk(root);
     }
     const children = node["children"];
@@ -37,17 +37,24 @@ export function shadowBackends(document: Json): number[] {
   return out;
 }
 
-export async function shadowRoots(page: Page, frame: string): Promise<Element[]> {
+export async function shadowRoots(page: Page, frame: string, requireComplete = false): Promise<Element[]> {
+  const incomplete = () => {
+    if (requireComplete) throw new BrowseError("The recorded button could not be checked in every shadow root", null, "ambiguous");
+    return [];
+  };
   const remote = record(await page.call(DOCUMENT, [], { frame, byValue: false, read: true }));
-  if (typeof remote["objectId"] !== "string") return [];
+  if (typeof remote["objectId"] !== "string") return incomplete();
   let document: Json;
   try {
     document = record((await page.send("DOM.describeNode", { objectId: remote["objectId"], depth: -1, pierce: true }, { session: page.sessionFor(frame) }))["node"]);
   } catch (error) {
-    if (error instanceof CdpError) return [];
+    if (error instanceof CdpError) return incomplete();
     throw error;
   }
-  const found = await Promise.all(shadowBackends(document).map((backend) => page.resolveBackend(backend, frame, "shadow root")));
+  const backends = shadowBackends(document, requireComplete ? MAX_ROOTS + 1 : MAX_ROOTS);
+  if (requireComplete && (document["nodeType"] !== 9 || backends.length > MAX_ROOTS)) return incomplete();
+  const found = await Promise.all(backends.map((backend) => page.resolveBackend(backend, frame, "shadow root")));
+  if (requireComplete && found.includes(null)) return incomplete();
   return found.filter((element): element is Element => element !== null);
 }
 

@@ -10,7 +10,7 @@ import { cmdNetwork } from "../src/browse/capture/network.ts";
 import { captureOf, rememberShotBytes, shotBytesOf } from "../src/browse/capture/store.ts";
 import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { encodePng } from "../src/browse/media/png.ts";
-import { closedMenu, mouseClickBatch, mouseStroke } from "../src/browse/act/pointer.ts";
+import { click, closedMenu, mouseClickBatch, mouseStroke, PREPARE_ACTION } from "../src/browse/act/pointer.ts";
 import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
@@ -21,7 +21,7 @@ import { PAGE_DRAWS } from "../src/browse/js/index.ts";
 import { answerFields, begin } from "../src/browse/metrics.ts";
 import { browseDir, closeFd, takeLock } from "../src/browse/paths.ts";
 import { FRONT_LOCK } from "../src/browse/state/front.ts";
-import { Page } from "../src/browse/state/page.ts";
+import { Element, Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 import { canUseNativeClickBatch, nativeKey, nativeMouseClick, nativeMouseClickBatch, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
 
@@ -82,10 +82,12 @@ function makeFakePage(dir: string | null, opts: { hidden?: boolean } = {}) {
   page.url = "https://example.test/";
   page.mainFrame = "F1";
   const cdpCalls: { method: string; params: unknown }[] = [];
-  page.send = (async (method: string, params?: unknown) => {
+  page.world = async () => 1;
+  page.send = async (method, params) => {
     cdpCalls.push({ method, params });
+    if (method === "Runtime.evaluate" && params?.["includeCommandLineAPI"]) return { result: { value: true } };
     return {};
-  }) as Page["send"];
+  };
   page.call = (async () => 1) as Page["call"];
   page.hidden = async () => opts.hidden === true;
   state.page = async () => page;
@@ -211,6 +213,93 @@ describe("tabs.diagnostics CLI integration", () => {
 });
 
 describe("tabs.input CLI integration", () => {
+  test("a guarded click on a hidden page stops before preparing the target", async () => {
+    const { page, cdpCalls } = makeFakePage(null, { hidden: true });
+    const element = new Element("F1", "button", 42, "#details");
+    const preparations: string[] = [];
+    page.call = (async (fn: string) => { preparations.push(fn); }) as Page["call"];
+    await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => [] }))
+      .rejects.toMatchObject({ code: "tab_hidden" });
+    expect(preparations).toEqual([]);
+    expect(cdpCalls).toEqual([]);
+  });
+
+  test("a guarded click refuses a point covered during verification even with native input available", async () => {
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }] };
+      return { result: { acked: true } };
+    });
+    try {
+      const { page, cdpCalls } = makeFakePage(sock.dir);
+      const element = new Element("F1", "button", 42, "#details");
+      let covered = false;
+      page.call = (async (fn: string) => {
+        if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+        if (fn.includes("visualViewport")) return 1;
+        if (fn.includes("ardiaBrowse.hitTest")) return !covered;
+        return {};
+      }) as Page["call"];
+
+      await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => {
+        covered = true;
+        return [];
+      } })).rejects.toMatchObject({ code: "ambiguous" });
+      expect(cdpCalls.filter(({ method }) => method === "Input.dispatchMouseEvent").map(({ params }) => params))
+        .toEqual([{ type: "mouseMoved", x: 120, y: 80 }]);
+      expect(sock.calls.some(({ method }) => method === "tabs.input")).toBe(false);
+    } finally {
+      await sock.close();
+    }
+  });
+
+  test("a guarded click checks the current selector in the same call as activation", async () => {
+    const { page } = makeFakePage(null);
+    const element = new Element("F1", "button", 42, "#details");
+    let clicks = 0;
+    const button = { isConnected: true, matches: () => false, click: () => { clicks += 1; } };
+    const replacement = { isConnected: true };
+    page.call = async (fn, args = []) => {
+      if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+      if (fn.includes("visualViewport")) return 1;
+      if (!fn.includes("ardiaBrowse.hitTest")) return {};
+      const pressReleased = args[3] === true;
+      const browse = { hitTest: () => null, queryAll: () => [pressReleased ? replacement : button] };
+      const document = { querySelectorAll: () => [button] };
+      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, document, () => true);
+      return check(button, ...args.slice(1));
+    };
+    await expect(click(page, element, false, 1, "left", { selector: "#details", name: "Details", verify: async () => [] }))
+      .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
+    expect(clicks).toBe(0);
+  });
+
+  for (const change of ["renamed", "duplicated"] as const) {
+    test(`a guarded click refuses a button ${change} after the final accessibility read`, async () => {
+      const { page } = makeFakePage(null);
+      const element = new Element("F1", "button", 42, "#details");
+      let clicks = 0;
+      const button = { name: "Details", isConnected: true, matches: () => false, click: () => { clicks += 1; } };
+      const candidates: { name: string }[] = [button];
+      const document = { querySelectorAll: () => candidates };
+      const browse = { hitTest: () => null, queryAll: () => [button] };
+      page.call = async (fn, args = []) => {
+        if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+        if (fn.includes("visualViewport")) return 1;
+        if (!fn.includes("ardiaBrowse.hitTest")) return {};
+        if (args[3] === true) {
+          if (change === "renamed") button.name = "Another action";
+          else candidates.push({ name: "Details" });
+        }
+        const matchesIdentity = (node: { name: string }, expected: string) => node.name === expected;
+        const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, document, matchesIdentity);
+        return check(button, ...args.slice(1));
+      };
+      await expect(click(page, element, false, 1, "left", { selector: "#details", name: "Details", verify: async () => [] }))
+        .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
+      expect(clicks).toBe(0);
+    });
+  }
+
   test("stateless clicks, wheel, unmodified keys, and text route natively while down/up, chords, allowNative=false, and OOPIFs stay on CDP", async () => {
     const sock = await startControlSocket((method, params) => {
       if (method === "methods") return { result: [{ name: "tabs.diagnostics" }, { name: "tabs.input" }] };

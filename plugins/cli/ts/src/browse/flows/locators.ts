@@ -3,7 +3,7 @@ import { codePoints } from "../../util/codepoints.ts";
 export const CANDIDATE_KINDS = ["role", "aria-label", "placeholder", "name", "testid", "text", "css", "xpath"] as const;
 export type CandidateKind = (typeof CANDIDATE_KINDS)[number];
 export type Candidate = { by: CandidateKind; value: string; tag?: string; name?: string };
-export type Fingerprint = { role: string; name: string };
+export type Fingerprint = { role: string; name: string; exact?: true };
 export type Descriptor = {
   tag?: string | null;
   role?: string | null;

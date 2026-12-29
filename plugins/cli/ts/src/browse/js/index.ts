@@ -20,7 +20,7 @@ import ACTIONS_HOLDS_TEXT from "./actions.holds-text.js.txt" with { type: "text"
 import ACTIONS_INPUT_WATCH from "./actions.input-watch.js.txt" with { type: "text" };
 import ACTIONS_FOCUSED_FIELD from "./actions.focused-field.js.txt" with { type: "text" };
 import ACTIONS_SCROLL_LOCK from "./actions.scroll-lock.js.txt" with { type: "text" };
-import ACTIONS_DOM_CLICK from "./actions.dom-click.js.txt" with { type: "text" };
+import ACTIONS_DOM_CLICK_CHECKS from "./actions.dom-click-checks.js.txt" with { type: "text" };
 import ACTIONS_REPLACEMENT from "./actions.replacement.js.txt" with { type: "text" };
 import AUDIT_RUN from "./audit.run.js.txt" with { type: "text" };
 import CHANGES_TEXT_JS from "./changes.text-js.js.txt" with { type: "text" };
@@ -71,7 +71,7 @@ export {
   ACTIONS_INPUT_WATCH,
   ACTIONS_FOCUSED_FIELD,
   ACTIONS_SCROLL_LOCK,
-  ACTIONS_DOM_CLICK,
+  ACTIONS_DOM_CLICK_CHECKS,
   ACTIONS_REPLACEMENT,
   AUDIT_RUN,
   CHANGES_TEXT_JS,

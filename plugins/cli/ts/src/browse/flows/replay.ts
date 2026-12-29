@@ -1,6 +1,6 @@
 import { redact } from "../../redact.ts";
 import { ConnectionLost, BrowseError, OutcomeUnknown, Usage } from "../daemon-errors.ts";
-import { type Action, candidateArgv, fingerprintArgv, isElementAction, pageArgv, unfilled } from "./actions.ts";
+import { type Action, candidateArgv, fill, fingerprintArgv, isElementAction, pageArgv, unfilled } from "./actions.ts";
 import { type Candidate, selectorOf } from "./locators.ts";
 import { codePoints } from "../../util/codepoints.ts";
 
@@ -45,13 +45,17 @@ export function scrubbed<T>(value: T, secrets: readonly string[]): T {
 }
 
 export interface Driver {
-  run(argv: string[]): Promise<void>;
+  run(argv: string[], exactFingerprint?: boolean, recordedSelector?: string): Promise<void>;
   snapshot(): Promise<string>;
   url(): string;
   count(selector: string): Promise<number>;
 }
 
 export type ReplayStep = { seq: number; action: Action | null; command?: string[] | null };
+
+export function usesCapturedButton(step: ReplayStep | undefined): boolean {
+  return step?.action?.fingerprint?.exact === true;
+}
 
 function clip(text: string, limit: number): string {
   const points = codePoints(text);
@@ -68,9 +72,9 @@ class Fatal extends Error {
   }
 }
 
-async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[]): Promise<boolean> {
+async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[], exactFingerprint = false, recordedSelector?: string): Promise<boolean> {
   try {
-    await driver.run(argv);
+    await driver.run(argv, exactFingerprint, recordedSelector);
     tried.push({ tier, argv: shown(argv, secrets), ok: true });
     return true;
   } catch (error) {
@@ -124,6 +128,17 @@ export async function replayStep(
       const missing = unfilled(argv);
       if (missing.length > 0 || argv.includes(REDACTED)) return outcome(false, null, null, { fatal: `it needs ${missing.length > 0 ? missing.map((name) => `--param ${name}=…`).join(" ") : "a secret the flow never keeps"}` });
       return (await attempt(driver, "command", argv, secrets, tried)) ? outcome(true, "command") : outcome(false, null);
+    }
+    if (usesCapturedButton(step)) {
+      const argv = fingerprintArgv(action, action.fingerprint, values);
+      const command = step.command;
+      const recorded = action.recorded_selector ?? (command?.length === 2 && command[0] === "click" ? command[1] : undefined);
+      const selector = recorded === undefined ? undefined : fill(recorded, values);
+      if (selector !== undefined && (selector.includes(REDACTED) || unfilled([selector]).length > 0)) {
+        return outcome(false, null, null, { fatal: "the recorded CSS selector needs a value the flow does not have" });
+      }
+      return argv !== null && (await attempt(driver, "fingerprint", argv, secrets, tried, true, selector))
+        ? outcome(true, "fingerprint") : outcome(false, null);
     }
     const ladder = action.candidates.map((candidate) => candidateArgv(action, candidate, values));
     const missing = unfilled(ladder.flat());
@@ -181,6 +196,7 @@ export async function replay(
   const outcomes: StepOutcome[] = [];
   const episodes: Episode[] = [];
   for (const step of steps) {
+    const capturedButton = usesCapturedButton(step);
     const url = driver.url();
     const result = await replayStep(driver, step, values, secrets, options);
     const { candidate, ...kept } = result;
@@ -200,14 +216,18 @@ export async function replay(
       fingerprint: action?.fingerprint ?? null,
       tried: kept.attempts,
     };
-    if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command") episodes.push({ kind: "healed", ...base });
+    const primaryFingerprint = kept.tier === "fingerprint" && capturedButton;
+    if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command" && !primaryFingerprint) episodes.push({ kind: "healed", ...base });
     if (!kept.ok) {
       let snapshot = "";
-      try {
-        snapshot = clip(redact(await driver.snapshot()), SNAPSHOT_LIMIT);
-      } catch (error) {
-        if (error instanceof ConnectionLost) throw error;
-        if (!(error instanceof BrowseError)) throw error;
+      // A newly exposed accessible name can include a password the replay does not know.
+      if (!capturedButton) {
+        try {
+          snapshot = clip(redact(await driver.snapshot()), SNAPSHOT_LIMIT);
+        } catch (error) {
+          if (error instanceof ConnectionLost) throw error;
+          if (!(error instanceof BrowseError)) throw error;
+        }
       }
       for (const secret of secrets) if (secret) snapshot = snapshot.replaceAll(secret, REDACTED);
       episodes.push({ kind: "fallback", ...base, ...(kept.fatal ? { fatal: kept.fatal } : {}), snapshot });

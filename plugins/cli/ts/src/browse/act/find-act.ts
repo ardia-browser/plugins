@@ -8,12 +8,12 @@ import type { Element, Page } from "../state/page.ts";
 import { isSecret } from "../state/secrets.ts";
 import { expectInput } from "./common.ts";
 import { fill, setChecked, typeText } from "./fields.ts";
-import { click, hover } from "./pointer.ts";
+import { click, hover, type VerifiedClick } from "./pointer.ts";
 
-export async function findAct(ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean): Promise<Result> {
+export async function findAct(ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: VerifiedClick): Promise<Result> {
   const label = `@${ref}`;
   if (action === "click") {
-    const [, report] = await observe(ctx, page, () => click(page, element, humanize));
+    const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, "left", verify ?? null));
     return consentNote(ctx, attach(new Result({ clicked: label }), report));
   }
   if (action === "dblclick") {

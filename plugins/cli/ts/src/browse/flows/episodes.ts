@@ -1,6 +1,7 @@
 import { dumps, type Value } from "../../json.ts";
 import { codeOf } from "../../paths.ts";
 import { renameAt } from "../../libc.ts";
+import { joinedWords } from "../../util/space.ts";
 import { plainParams } from "../cdp/params.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { pyValue } from "../daemon/render.ts";
@@ -95,7 +96,7 @@ export function proposals(flow: Json, episodes: readonly Episode[]): Change[] {
     if (episode.kind !== "healed" || episode.flow !== flow["name"]) continue;
     const step = stepAt(flow, episode.seq);
     const action = step?.["action"] as Action | undefined;
-    if (!action) continue;
+    if (!action || action.fingerprint?.exact === true) continue;
     const current = changes.get(episode.seq)?.candidates ?? action.candidates;
     if (episode.tier === "fingerprint") {
       const fingerprint = episode.fingerprint;
@@ -172,6 +173,12 @@ export function parsePatch(raw: unknown): Patch {
   return raw as Patch;
 }
 
+function storedRoleName(name: string): string {
+  const normalized = joinedWords(name);
+  // A terminal ellipsis requests prefix matching, so trimming can change the locator.
+  return normalized.endsWith("…") && !name.endsWith("…") ? name : normalized;
+}
+
 export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[] = []): { flow: Json; changes: Change[]; rejected: Rejection[] } {
   const next = structuredClone(flow);
   const values = runValues(flow, episodes);
@@ -188,22 +195,26 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     const good: Candidate[] = [];
     let refused = false;
     for (const candidate of offered) {
-      const problem = candidateProblem(candidate, values);
+      const normalized = candidate.by === "role" && typeof candidate.name === "string"
+        ? { ...candidate, name: storedRoleName(candidate.name) } : candidate;
+      const problem = candidateProblem(candidate, values) ?? (normalized === candidate ? null : candidateProblem(normalized, values));
       if (problem) {
         rejected.push({ seq: item.seq, what: `${candidate.by} ${JSON.stringify(candidate.value)}`, why: problem });
         refused = true;
-      } else good.push(candidate);
+      } else good.push(normalized);
     }
     let fingerprint: Fingerprint | null | undefined;
     if (item.fingerprint !== undefined) {
       if (item.fingerprint === null) fingerprint = null;
       else {
-        const role: Candidate = { by: "role", value: String(item.fingerprint.role ?? ""), name: String(item.fingerprint.name ?? "") };
-        const problem = candidateProblem(role, values);
+        const rawName = String(item.fingerprint.name ?? "");
+        const role: Candidate = { by: "role", value: String(item.fingerprint.role ?? ""), name: rawName };
+        const name = storedRoleName(rawName);
+        const problem = candidateProblem(role, values) ?? candidateProblem({ ...role, name }, values);
         if (problem) {
           rejected.push({ seq: item.seq, what: `fingerprint ${role.value} "${role.name}"`, why: problem });
           refused = true;
-        } else fingerprint = { role: role.value, name: role.name as string };
+        } else fingerprint = { role: role.value, name };
       }
     }
     let intent: string | undefined;
@@ -215,8 +226,27 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
       } else intent = item.intent;
     }
     if (refused) continue;
-    const merged = sortCandidates([...good, ...action.candidates.filter((candidate) => !good.some((given) => same(given, candidate)))]);
-    const promoted = [...good, ...merged.filter((candidate) => !good.some((given) => same(given, candidate)))].slice(0, MAX_CANDIDATES);
+    const captured = action.fingerprint?.exact === true ? action.fingerprint : null;
+    const capturedName = captured === null ? null : joinedWords(captured.name);
+    const replacements = captured === null ? good : good.filter((candidate) =>
+      candidate.by !== "role" || candidate.value !== captured.role || joinedWords(candidate.name ?? "") !== capturedName);
+    // An older episode can propose a loose candidate for this same exact identity.
+    if (captured !== null && fingerprint?.role === captured.role && joinedWords(fingerprint.name) === capturedName) fingerprint = undefined;
+    const retargeting = captured !== null && (replacements.length > 0 || fingerprint !== undefined);
+    if (retargeting && fingerprint === undefined) fingerprint = null;
+    if (captured !== null && !retargeting && (intent === undefined || offered.length > 0 || item.fingerprint !== undefined)) {
+      rejected.push({ seq: item.seq, what: "the locator", why: "it uses the same captured role and name; choose a different locator" });
+      continue;
+    }
+    let promoted = action.candidates;
+    if (retargeting) {
+      promoted = replacements.slice(0, MAX_CANDIDATES);
+      delete action.recorded_selector;
+    }
+    else if (captured === null) {
+      const kept = sortCandidates(action.candidates.filter((candidate) => !good.some((given) => same(given, candidate))));
+      promoted = [...good, ...kept].slice(0, MAX_CANDIDATES);
+    }
     action.candidates = promoted;
     if (fingerprint !== undefined) action.fingerprint = fingerprint;
     if (intent !== undefined) action.intent = intent;

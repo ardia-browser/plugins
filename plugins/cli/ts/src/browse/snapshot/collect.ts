@@ -12,7 +12,7 @@ import type { State } from "../state/state.ts";
 import { SNAPSHOT_FROM, snapshotBackends, snapshotRefused } from "./domsnapshot.ts";
 import { Prober, pruneHidden } from "./probe.ts";
 import { axReader, maskSensitive } from "./mask.ts";
-import { ancestryOf, buildTree, CHILD_FRAME, clipped, FRAME_HANDLE, FRAME_SRC, INTERACTIVE, isAxList, MAX_SCOPES, Node, REF_ROLES, walk, walkInContext } from "./tree.ts";
+import { ancestryOf, type AxNode, buildTree, CHILD_FRAME, clipped, FRAME_HANDLE, FRAME_SRC, INTERACTIVE, isAxList, MAX_SCOPES, Node, REF_ROLES, walk, walkInContext } from "./tree.ts";
 
 export const CLICKABLES = `() => {
   if (!globalThis.ardiaBrowseBackends) Object.defineProperty(globalThis, "ardiaBrowseBackends", { value: new WeakMap() });
@@ -168,10 +168,11 @@ export async function linkUrls(page: Page, nodes: readonly Node[], frame: string
   }
 }
 
-export type CollectOptions = { modal?: boolean; visible?: boolean; cached?: boolean };
+export type OnAxTree = (frame: string, nodes: readonly AxNode[]) => void;
+export type CollectOptions = { modal?: boolean; visible?: boolean; cached?: boolean; onAxTree?: OnAxTree };
 export type Collected = { modal: Node | null; hiddenDropped: number; closedRoots: number; oopifFrames: number };
 export const collectedInfo = new WeakMap<Node[], Collected>();
-type CollectSink = { loaders: Map<string, string | null>; identity: Identity; tally: { dropped: number } | null };
+type CollectSink = { loaders: Map<string, string | null>; identity: Identity; tally: { dropped: number } | null; onAxTree?: OnAxTree };
 
 const SNAPSHOT_CACHE_TTL_MS = 5000;
 const SNAPSHOT_CACHE_MAX = 4;
@@ -469,6 +470,7 @@ function buildFrameNodes(
   for (const node of walk(nodes)) node.frame = frame;
   sink?.loaders.set(frame, ax.read.loader);
   sink?.identity.set(frame, ax.read);
+  sink?.onAxTree?.(frame, raw);
   return nodes;
 }
 
@@ -687,7 +689,7 @@ export async function collect(state: State, page: Page, selector: string | null 
   const loaders = new Map<string, string | null>();
   const identity: Identity = new Map();
   const shaping = Boolean(options.visible || options.modal);
-  const sink: CollectSink = { loaders, identity, tally: shaping ? { dropped: 0 } : null };
+  const sink: CollectSink = { loaders, identity, tally: shaping ? { dropped: 0 } : null, ...(options.onAxTree ? { onAxTree: options.onAxTree } : {}) };
   const nodes = await collectInto(state, page, selector, cursor, sink, shaping ? options : options.cached ? { cached: true } : {});
   collectedIdentity.set(nodes, identity);
   return nodes;

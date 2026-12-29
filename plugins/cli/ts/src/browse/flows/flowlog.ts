@@ -2,18 +2,25 @@ import { type Value } from "../../json.ts";
 import { redact } from "../../redact.ts";
 import { pyLoads } from "../cdp/params.ts";
 import { Cancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
+import type { OnBeforeAxTree } from "../changes/observe.ts";
 import type { Ctx } from "../commands/ctx.ts";
+import { roleCandidates } from "../commands/find.ts";
 import { hooks } from "../commands/index.ts";
 import { type Flags, leadingSelector, parse, SELECTOR_ALIAS, withSelector } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
 import { FLOWLOG_FIELD } from "../js/index.ts";
-import type { Page } from "../state/page.ts";
-import { isSensitiveHeader } from "../state/records.ts";
+import { OBSCURED } from "../snapshot/mask.ts";
+import { axValue, walk } from "../snapshot/tree.ts";
+import type { Element, Page } from "../state/page.ts";
+import { candidatesFromSelector } from "./actions.ts";
+import { type Fingerprint, fingerprintOf } from "./locators.ts";
+import { isSensitiveHeader, record } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
 import { codePoints } from "../../util/codepoints.ts";
+import { joinedWords } from "../../util/space.ts";
 import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
@@ -77,6 +84,7 @@ export type Step = {
   typed?: Typed;
   why?: string;
   probeAfter?: boolean;
+  buttonFingerprint?: Fingerprint;
   outer?: Step | null;
 };
 
@@ -419,6 +427,57 @@ export async function begin(ctx: Ctx, name: string, argv: string[]): Promise<Ste
   step.outer = SINKS.get(state) ?? null;
   SINKS.set(state, step);
   return step;
+}
+
+async function passwordFreeDocument(page: Page): Promise<boolean> {
+  const { root } = await page.send("DOM.getDocument", { depth: -1, pierce: true });
+  const document = record(root);
+  if (document["nodeType"] !== 9) return false;
+  const pending = [document];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const tag = String(node["nodeName"]).toUpperCase();
+    const attributes = node["attributes"];
+    if (tag === "INPUT" && Array.isArray(attributes) && attributes.some((key, index) =>
+      index % 2 === 0 && key === "type" && String(attributes[index + 1]).toLowerCase() === "password")) return false;
+    const childDocument = node["contentDocument"];
+    if (["IFRAME", "FRAME", "FENCEDFRAME", "PORTAL"].includes(tag) && !childDocument) return false;
+    if (childDocument) pending.push(record(childDocument));
+    const children = Array.isArray(node["children"]) ? node["children"] : [];
+    if (typeof node["childNodeCount"] === "number" && node["childNodeCount"] > children.length) return false;
+    if (Array.isArray(node["shadowRoots"])) pending.push(...node["shadowRoots"].map(record));
+    pending.push(...children.map(record));
+  }
+  return true;
+}
+
+export function buttonClickRecorder(state: State, page: Page, element: Element): OnBeforeAxTree | undefined {
+  const step = SINKS.get(state);
+  const argv = step?.replay;
+  if (!step || argv?.length !== 2 || argv[0] !== "click" || candidatesFromSelector(argv[1] as string)[0]?.by !== "css") return;
+  if (element.frame !== page.mainFrame) return;
+  const frame = element.frame;
+  const loader = page.loader(frame);
+  return {
+    // A password may disappear before the second probe, so check both sides of the AX read.
+    eligible: async () => (await within(PROBE_BUDGET, () => passwordFreeDocument(page))) === true
+      && frame === page.mainFrame && page.loader(frame) === loader,
+    capture(trees, maskedNodes) {
+      if (trees.some(([, nodes]) => nodes.some((node) =>
+        axValue(node["role"]) === "textbox" && OBSCURED.test(axValue(node["value"]))))) return;
+      const main = trees.find(([id]) => id === frame);
+      if (!main) return;
+      const [buttons] = roleCandidates(main[1], "button", null, false);
+      const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
+      if (!picked) return;
+      const name = picked[1];
+      const identity = fingerprintOf({ role: "button", name });
+      if (identity?.name !== name || name.includes("{{") || redact(name) !== name) return;
+      const masked = [...walk(maskedNodes)].find((node) => node.frame === frame && node.backend === element.backendId && node.role === "button");
+      if (masked && joinedWords(masked.name) === name && buttons.filter(([, other]) => other === name).length === 1) {
+        step.buttonFingerprint = { ...identity, exact: true };
+      }
+    },
+  };
 }
 
 export function abandon(ctx: Ctx, step: Step | null): void {
