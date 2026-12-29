@@ -36,7 +36,7 @@ export const RULES: Record<string, string> = {
   "events-closed":
     "`ardia events` says that Ardia closed the connection when that happens after it subscribed, where the capture said Ardia isn't running (src/automation-cli.ts)",
   "skills-targets":
-    "skills install now accepts additional coding-agent targets (t3-code, hermes, openclaw, herdr, orca); its --target help lines, folder rows, --auto list and invalid-choice list read as the captured five targets (src/skills.ts)",
+    "skills install now accepts additional coding-agent targets (t3-code, hermes, openclaw, herdr, orca, antigravity); its --target help lines, folder rows, --auto list and invalid-choice list read as the captured five targets (src/skills.ts)",
   "linux-config-dir":
     "on Linux, config, theme, and plugins now default to ${XDG_CONFIG_HOME:-~/.config}/ardia rather than ${ARDIA_CONFIG_HOME:-${XDG_CONFIG_HOME:-~/.config}}/ardia/config; Linux help text and references/config.md read as the captured legacy path (src/config-files.ts, src/argparse-specs.json)",
 };
@@ -122,18 +122,18 @@ const STALE_SCHEMA_CEILING_NOW = "  manifest 9 needs a newer Ardia (this one rea
 const STALE_SCHEMA_CEILING_THEN = "  manifest 9 needs a newer Ardia (this one reads up to 1)\n";
 const SKILLS_TARGET_HELP_80_NOW =
   "  --target TARGET  general, codex, claude-code, cursor, opencode, t3-code,\n" +
-  "                   hermes, openclaw, herdr or orca; repeat for several\n" +
-  "                   (default: general)";
+  "                   hermes, openclaw, herdr, orca or antigravity; repeat for\n" +
+  "                   several (default: general)";
 const SKILLS_TARGET_HELP_80_THEN =
   "  --target TARGET  general, codex, claude-code, cursor or opencode; repeat for\n" +
   "                   several (default: general)";
 const SKILLS_TARGET_HELP_100_NOW =
-  "  --target TARGET  general, codex, claude-code, cursor, opencode, t3-code, hermes, openclaw, herdr\n" +
-  "                   or orca; repeat for several (default: general)";
+  "  --target TARGET  general, codex, claude-code, cursor, opencode, t3-code, hermes, openclaw,\n" +
+  "                   herdr, orca or antigravity; repeat for several (default: general)";
 const SKILLS_TARGET_HELP_100_THEN =
   "  --target TARGET  general, codex, claude-code, cursor or opencode; repeat for several (default:\n" +
   "                   general)";
-const SKILLS_TARGET_CHOICES_NOW = "(choose from 'claude-code', 'codex', 'cursor', 'general', 'herdr', 'hermes', 'openclaw', 'opencode', 'orca', 't3-code')";
+const SKILLS_TARGET_CHOICES_NOW = "(choose from 'antigravity', 'claude-code', 'codex', 'cursor', 'general', 'herdr', 'hermes', 'openclaw', 'opencode', 'orca', 't3-code')";
 const SKILLS_TARGET_CHOICES_THEN = "(choose from 'claude-code', 'codex', 'cursor', 'general', 'opencode')";
 
 const SKILLS_TARGET_ROWS_NOW =
@@ -141,10 +141,11 @@ const SKILLS_TARGET_ROWS_NOW =
   "  hermes        ~/.hermes/skills            ./.hermes/skills\n" +
   "  openclaw      ~/.openclaw/skills          ./.openclaw/skills\n" +
   "  herdr         ~/.herdr/skills             ./.herdr/skills\n" +
-  "  orca          ~/.orca/skills              ./.orca/skills\n";
+  "  orca          ~/.orca/skills              ./.orca/skills\n" +
+  "  antigravity   ~/.gemini/config/skills     ./.agents/skills\n";
 const SKILLS_AUTO_NOW =
-  "(Claude Code, Codex, Cursor, opencode, T3 Code, Hermes, OpenClaw, Herdr, Orca; general when none is), never over a\n" +
-  "folder ardia didn't write, and not again where the user removed it.\n";
+  "(Claude Code, Codex, Cursor, opencode, T3 Code, Hermes, OpenClaw, Herdr, Orca, Antigravity; general when none is), never\n" +
+  "over a folder ardia didn't write, and not again where the user removed it.\n";
 const SKILLS_AUTO_THEN =
   "(Claude Code, Codex, Cursor, opencode; general when none is), never over a folder ardia didn't write, and not again where\n" +
   "the user removed it.\n";

@@ -26,6 +26,7 @@ export const TARGETS: Readonly<Record<string, [string, string]>> = {
   openclaw: [".openclaw/skills", ".openclaw/skills"],
   herdr: [".herdr/skills", ".herdr/skills"],
   orca: [".orca/skills", ".orca/skills"],
+  antigravity: [".gemini/config/skills", ".agents/skills"],
 };
 const AGENT_HOMES: [string, string][] = [
   ["claude-code", ".claude"],
@@ -37,6 +38,7 @@ const AGENT_HOMES: [string, string][] = [
   ["openclaw", ".openclaw"],
   ["herdr", ".herdr"],
   ["orca", ".orca"],
+  ["antigravity", ".gemini/config"],
 ];
 
 export type Lines = { status: number; out: string[]; outputChars?: number; counts?: [string, number][] };

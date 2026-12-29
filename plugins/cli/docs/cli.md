@@ -59,14 +59,14 @@ that is CPython 3.13 behaviour the program reproduces on purpose, in the shared 
 - `ardia notes [get|set|append|list|rm] [SITE] [TEXT|-]` keeps plain-text notes per site for the user's own agent
   (see Site notes). It runs its arguments as `ardia browse notes …` (`ts/src/notes.ts`), with the shared options
   given before `notes` put first.
-- `ardia skills install --target general|codex|claude-code|cursor|opencode|t3-code|hermes|openclaw|herdr|orca [--target …] [--project]` installs the
+- `ardia skills install --target general|codex|claude-code|cursor|opencode|t3-code|hermes|openclaw|herdr|orca|antigravity [--target …] [--project]` installs the
   agent skill (`ts/assets/skill`: a `SKILL.md` of about 5K characters with the fast paths (read, batch, select,
   script, notes), plus `references/troubleshooting.md`, `script.md`, `flows.md`, `userscripts.md`, `config.md`,
   `automation.md` and `daily-reports.md` read only when a task needs them) into `~/.agents/skills` (general, codex),
   `~/.claude/skills`, `~/.cursor/skills`, `~/.config/opencode/skills`, `~/.t3/skills`, `~/.hermes/skills`,
-  `~/.openclaw/skills`, `~/.herdr/skills` or `~/.orca/skills`; with `--project`, into the same folders under `./`
-  (`./.opencode/skills` for opencode). It writes each file it ships in place (temp file,
-  then rename, so a linked file is replaced, never written through) plus a `.ardia-skill` marker (vendor, version,
+  `~/.openclaw/skills`, `~/.herdr/skills`, `~/.orca/skills` or `~/.gemini/config/skills` (antigravity); with
+  `--project`, into the same folders under `./` (`./.opencode/skills` for opencode, `./.agents/skills` for antigravity).
+  It writes each file it ships in place (temp file, then rename, so a linked file is replaced, never written through) plus a `.ardia-skill` marker (vendor, version,
   `hash`, the SHA-256 of every file it wrote (each path, its length and its bytes, in path order), and the files), removes only files an earlier marker listed that it no longer ships, and leaves every other
   file alone. A folder counts as ours only when it isn't a link and its marker is a plain file naming vendor
   `ardia`. `install` also adopts a copy from before the marker, but only when its files, none of them links, have

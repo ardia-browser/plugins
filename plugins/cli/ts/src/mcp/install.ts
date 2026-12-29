@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type Client = "claude" | "codex" | "cursor";
-export const CLIENTS: readonly Client[] = ["claude", "codex", "cursor"];
+export type Client = "claude" | "codex" | "cursor" | "antigravity";
+export const CLIENTS: readonly Client[] = ["claude", "codex", "cursor", "antigravity"];
 export const SERVER_NAME = "ardia";
-export const CLIENT_NAMES: Readonly<Record<Client, string>> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
+export const CLIENT_NAMES: Readonly<Record<Client, string>> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", antigravity: "Antigravity" };
 
 export type ServerEntry = { command: string; args: string[] };
 export type Action = "install" | "uninstall" | "status";
@@ -16,15 +16,17 @@ export type ManageArgs = { action: Action; clients: Client[] | null; dryRun: boo
 
 export class ConfigError extends Error {}
 
-export const MCP_MANAGE_HELP = `Usage: ardia mcp install|uninstall [--client claude|codex|cursor|all] [--command PATH] [--dry-run] [--json]
+export const MCP_MANAGE_HELP = `Usage: ardia mcp install|uninstall [--client claude|codex|cursor|antigravity|all] [--command PATH] [--dry-run] [--json]
        ardia mcp status [--client ...] [--json]
 
 install adds the ardia MCP server (\`ardia mcp\`) to each client's config, keeping every other server and
-setting as it was: Claude Code (~/.claude.json), Codex (~/.codex/config.toml) and Cursor (~/.cursor/mcp.json).
+setting as it was: Claude Code (~/.claude.json), Codex (~/.codex/config.toml), Cursor (~/.cursor/mcp.json) and
+Antigravity (~/.gemini/config/mcp_config.json, with the full path of the installed ardia command).
 Without --client it sets up the clients whose config already exists. Running it again changes nothing.
 uninstall removes only the ardia entry; status shows where it is set up.
 
-ARDIA_MCP_CLAUDE_CONFIG, ARDIA_MCP_CODEX_CONFIG and ARDIA_MCP_CURSOR_CONFIG point at other config files.
+ARDIA_MCP_CLAUDE_CONFIG, ARDIA_MCP_CODEX_CONFIG, ARDIA_MCP_CURSOR_CONFIG and ARDIA_MCP_ANTIGRAVITY_CONFIG point at
+other config files.
 `;
 
 export function configPaths(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): Record<Client, string> {
@@ -33,6 +35,7 @@ export function configPaths(env: NodeJS.ProcessEnv = process.env, home: string =
     claude: env["ARDIA_MCP_CLAUDE_CONFIG"] || path.join(home, ".claude.json"),
     codex: env["ARDIA_MCP_CODEX_CONFIG"] || path.join(codexHome, "config.toml"),
     cursor: env["ARDIA_MCP_CURSOR_CONFIG"] || path.join(home, ".cursor", "mcp.json"),
+    antigravity: env["ARDIA_MCP_ANTIGRAVITY_CONFIG"] || path.join(home, ".gemini", "config", "mcp_config.json"),
   };
 }
 
@@ -59,12 +62,12 @@ export function parseManage(argv: readonly string[]): ManageArgs | { error: stri
     else if (name === "--help" || name === "-h") out.help = true;
     else if (name === "--client") {
       const given = value();
-      if (given === null) return { error: "--client needs claude, codex, cursor or all" };
+      if (given === null) return { error: "--client needs claude, codex, cursor, antigravity or all" };
       const picked: Client[] = [];
       for (const part of given.split(",").map((item) => item.trim().toLowerCase())) {
         if (part === "all") picked.push(...CLIENTS);
         else if ((CLIENTS as readonly string[]).includes(part)) picked.push(part as Client);
-        else return { error: `--client takes claude, codex, cursor or all, not ${part}` };
+        else return { error: `--client takes claude, codex, cursor, antigravity or all, not ${part}` };
       }
       out.clients = [...new Set([...(out.clients ?? []), ...picked])];
     } else if (name === "--command" && action !== "status") {
@@ -682,16 +685,24 @@ export function present(paths: Record<Client, string>): Client[] {
   return CLIENTS.filter((client) => fs.existsSync(paths[client]) || (client !== "claude" && fs.existsSync(path.dirname(paths[client]))));
 }
 
-export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths()): Outcome[] {
-  const wanted = serverEntry(args.command);
+function isAntigravityFile(target: string, paths: Record<Client, string>): boolean {
+  try {
+    return resolveTarget(paths.antigravity) === target;
+  } catch {
+    return false;
+  }
+}
+
+export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths(), launcher: string | null = null): Outcome[] {
   const clients = args.clients ?? (args.action === "status" ? [...CLIENTS] : present(paths));
   const targetFormats = new Map<string, { client: Client; format: "toml" | "json" }>();
   const initialText = new Map<string, string | null>();
   const targetText = new Map<string, string | null>();
-  const planned: { client: Client; file: string; target: string; edited: { text: string | null; change: Change; entry: ServerEntry | null }; willWrite: boolean }[] = [];
+  const planned: { client: Client; file: string; target: string; wanted: ServerEntry; edited: { text: string | null; change: Change; entry: ServerEntry | null }; willWrite: boolean }[] = [];
   for (const client of clients) {
     const file = paths[client];
     const target = resolveTarget(file);
+    const wanted = serverEntry(args.command ?? (launcher !== null && isAntigravityFile(target, paths) ? path.resolve(launcher) : null));
     const format = client === "codex" ? "toml" : "json";
     const prior = targetFormats.get(target);
     if (prior !== undefined && prior.format !== format) {
@@ -703,7 +714,7 @@ export function manage(args: ManageArgs, paths: Record<Client, string> = configP
     const edited = client === "codex" ? editToml(text, args.action, wanted) : editJson(file, text, args.action, wanted, client);
     const willWrite = edited.text !== null && !args.dryRun && args.action !== "status";
     targetText.set(target, edited.text ?? text);
-    planned.push({ client, file, target, edited, willWrite });
+    planned.push({ client, file, target, wanted, edited, willWrite });
   }
   const latestWrite = new Map<string, number>();
   planned.forEach((item, index) => {
@@ -730,7 +741,7 @@ export function manage(args: ManageArgs, paths: Record<Client, string> = configP
         throw new ConfigError(`Failed writing ${CLIENT_NAMES[item.client]} (${item.file}): ${reason}${suffix}`);
       }
     }
-    outcomes.push({ client: item.client, name: CLIENT_NAMES[item.client], path: item.file, change: item.edited.change, written: item.willWrite, entry: item.edited.entry, matches: item.edited.entry !== null && sameEntry(item.edited.entry, wanted) });
+    outcomes.push({ client: item.client, name: CLIENT_NAMES[item.client], path: item.file, change: item.edited.change, written: item.willWrite, entry: item.edited.entry, matches: item.edited.entry !== null && sameEntry(item.edited.entry, item.wanted) });
   }
   return outcomes;
 }
@@ -757,21 +768,21 @@ export function outcomeLine(outcome: Outcome, action: Action, dryRun: boolean): 
   return `${mark} ${outcome.name}: ${verb[outcome.change]} ${where}`;
 }
 
-export function manageMain(args: ManageArgs, write: (text: string) => void, paths: Record<Client, string> = configPaths()): number {
+export function manageMain(args: ManageArgs, write: (text: string) => void, paths: Record<Client, string> = configPaths(), launcher: string | null = null): number {
   if (args.help) {
     write(MCP_MANAGE_HELP);
     return 0;
   }
   let outcomes: Outcome[];
   try {
-    outcomes = manage(args, paths);
+    outcomes = manage(args, paths, launcher);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     write(args.json ? `${JSON.stringify({ success: false, error: message })}\n` : `✗ ${message}\n`);
     return 1;
   }
   if (outcomes.length === 0) {
-    const message = "No Claude Code, Codex or Cursor config found; pick one with --client claude|codex|cursor";
+    const message = "No Claude Code, Codex, Cursor or Antigravity config found; pick one with --client claude|codex|cursor|antigravity";
     write(args.json ? `${JSON.stringify({ success: false, error: message })}\n` : `✗ ${message}\n`);
     return 1;
   }

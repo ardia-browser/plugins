@@ -72,7 +72,7 @@ function skillsSaid(lines: Lines, call: Call): Said {
 
 export const SKILLS_INSTALL_SPEC: CommandSpec = {
   options: [
-    { name: "--target", dest: "target", kind: "append", choices: ["claude-code", "codex", "cursor", "general", "opencode"] },
+    { name: "--target", dest: "target", kind: "append", choices: ["antigravity", "claude-code", "codex", "cursor", "general", "herdr", "hermes", "openclaw", "opencode", "orca", "t3-code"] },
     { name: "--project", dest: "project", kind: "flag" },
     { name: "--no-cua", dest: "no_cua", kind: "flag" },
     { name: "--replace", dest: "replace", kind: "flag" },

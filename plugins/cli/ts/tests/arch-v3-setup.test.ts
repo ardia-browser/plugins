@@ -17,11 +17,11 @@ function sandbox(): Record<Client, string> {
   counter += 1;
   const home = path.join(root, `home-${counter}`);
   fs.mkdirSync(home, { recursive: true });
-  return configPaths({ ARDIA_MCP_CLAUDE_CONFIG: path.join(home, "claude.json"), ARDIA_MCP_CODEX_CONFIG: path.join(home, "codex", "config.toml"), ARDIA_MCP_CURSOR_CONFIG: path.join(home, "cursor", "mcp.json") }, home);
+  return configPaths({ ARDIA_MCP_CLAUDE_CONFIG: path.join(home, "claude.json"), ARDIA_MCP_CODEX_CONFIG: path.join(home, "codex", "config.toml"), ARDIA_MCP_CURSOR_CONFIG: path.join(home, "cursor", "mcp.json"), ARDIA_MCP_ANTIGRAVITY_CONFIG: path.join(home, "antigravity", "mcp_config.json") }, home);
 }
 
 function args(action: ManageArgs["action"], extra: Partial<ManageArgs> = {}): ManageArgs {
-  return { action, clients: ["claude", "codex", "cursor"], dryRun: false, json: false, command: null, help: false, ...extra };
+  return { action, clients: ["claude", "codex", "cursor", "antigravity"], dryRun: false, json: false, command: null, help: false, ...extra };
 }
 
 const CODEX = `model = "gpt-5"
@@ -38,21 +38,22 @@ model = "mini"
 describe("ardia mcp install / uninstall / status", () => {
   test("env vars point every client at its own file", () => {
     const paths = configPaths({ ARDIA_MCP_CLAUDE_CONFIG: "/x/c.json", CODEX_HOME: "/codex" }, "/home/me");
-    expect(paths).toEqual({ claude: "/x/c.json", codex: "/codex/config.toml", cursor: "/home/me/.cursor/mcp.json" });
+    expect(paths).toEqual({ claude: "/x/c.json", codex: "/codex/config.toml", cursor: "/home/me/.cursor/mcp.json", antigravity: "/home/me/.gemini/config/mcp_config.json" });
+    expect(configPaths({ ARDIA_MCP_ANTIGRAVITY_CONFIG: "/x/a.json" }, "/home/me").antigravity).toBe("/x/a.json");
   });
 
-  test("install adds the entry to all three, keeping every other server and setting", () => {
+  test("install adds the entry to every client, keeping every other server and setting", () => {
     const paths = sandbox();
     fs.writeFileSync(paths.claude, JSON.stringify({ numStartups: 4, mcpServers: { github: { type: "stdio", command: "gh-mcp", args: [] } } }, null, 2));
     fs.mkdirSync(path.dirname(paths.codex), { recursive: true });
     fs.writeFileSync(paths.codex, CODEX);
     const outcomes = manage(args("install"), paths);
-    expect(outcomes.map((outcome) => [outcome.client, outcome.change, outcome.written])).toEqual([["claude", "added", true], ["codex", "added", true], ["cursor", "added", true]]);
+    expect(outcomes.map((outcome) => [outcome.client, outcome.change, outcome.written])).toEqual([["claude", "added", true], ["codex", "added", true], ["cursor", "added", true], ["antigravity", "added", true]]);
     const claude = JSON.parse(fs.readFileSync(paths.claude, "utf8"));
     expect(claude.numStartups).toBe(4);
     expect(claude.mcpServers.github).toEqual({ type: "stdio", command: "gh-mcp", args: [] });
     expect(claude.mcpServers.ardia).toEqual({ type: "stdio", command: "ardia", args: ["mcp"], env: {} });
-    expect(JSON.parse(fs.readFileSync(paths.cursor, "utf8"))).toEqual({ mcpServers: { ardia: { command: "ardia", args: ["mcp"] } } });
+    for (const file of [paths.cursor, paths.antigravity]) expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ mcpServers: { ardia: { command: "ardia", args: ["mcp"] } } });
     const codex = fs.readFileSync(paths.codex, "utf8");
     expect(codex.startsWith(CODEX.trimEnd())).toBe(true);
     expect(codex.endsWith('[mcp_servers.ardia]\ncommand = "ardia"\nargs = ["mcp"]\n')).toBe(true);
@@ -71,7 +72,7 @@ describe("ardia mcp install / uninstall / status", () => {
   test("--dry-run reports and writes nothing", () => {
     const paths = sandbox();
     const outcomes = manage(args("install", { dryRun: true }), paths);
-    expect(outcomes.map((outcome) => outcome.change)).toEqual(["added", "added", "added"]);
+    expect(outcomes.map((outcome) => outcome.change)).toEqual(["added", "added", "added", "added"]);
     for (const file of Object.values(paths)) expect(fs.existsSync(file)).toBe(false);
   });
 
@@ -94,17 +95,17 @@ describe("ardia mcp install / uninstall / status", () => {
     manage(args("install"), paths);
     fs.appendFileSync(paths.codex, `\n[mcp_servers.ardia.env]\nTOKEN = "x"\n`);
     const removed = manage(args("uninstall"), paths);
-    expect(removed.map((outcome) => outcome.change)).toEqual(["removed", "removed", "removed"]);
+    expect(removed.map((outcome) => outcome.change)).toEqual(["removed", "removed", "removed", "removed"]);
     expect(fs.readFileSync(paths.codex, "utf8")).toBe(CODEX);
     expect(JSON.parse(fs.readFileSync(paths.claude, "utf8"))).toEqual({ x: 1, mcpServers: { github: { command: "gh" } } });
-    expect(manage(args("uninstall"), paths).map((outcome) => [outcome.change, outcome.written])).toEqual([["absent", false], ["absent", false], ["absent", false]]);
+    expect(manage(args("uninstall"), paths).map((outcome) => [outcome.change, outcome.written])).toEqual([["absent", false], ["absent", false], ["absent", false], ["absent", false]]);
   });
 
   test("status shows where it is set up, and matches the wanted command", () => {
     const paths = sandbox();
     manage(args("install", { clients: ["cursor"] }), paths);
     const status = manage(args("status"), paths);
-    expect(status.map((outcome) => [outcome.client, outcome.entry?.command ?? null, outcome.matches])).toEqual([["claude", null, false], ["codex", null, false], ["cursor", "ardia", true]]);
+    expect(status.map((outcome) => [outcome.client, outcome.entry?.command ?? null, outcome.matches])).toEqual([["claude", null, false], ["codex", null, false], ["cursor", "ardia", true], ["antigravity", null, false]]);
   });
 
   test("broken JSON is left alone with a clear error", () => {
@@ -200,7 +201,7 @@ describe("ardia mcp install / uninstall / status", () => {
   test("--json reports a failure when no client config is found", () => {
     let printed = "";
     expect(manageMain({ ...args("install", { json: true }), clients: null }, (text) => (printed += text), sandbox())).toBe(1);
-    expect(JSON.parse(printed)).toEqual({ success: false, error: "No Claude Code, Codex or Cursor config found; pick one with --client claude|codex|cursor" });
+    expect(JSON.parse(printed)).toEqual({ success: false, error: "No Claude Code, Codex, Cursor or Antigravity config found; pick one with --client claude|codex|cursor|antigravity" });
   });
 
   test("--command doesn't swallow the next option", () => {
@@ -224,12 +225,67 @@ describe("ardia mcp install / uninstall / status", () => {
     expect(printed).toContain("--client");
   });
 
+  test("Antigravity gets the installed launcher's full path; --command wins and the other clients keep the bare name", () => {
+    const paths = sandbox();
+    const launcher = "/Users/me/Library/Application Support/Ardia/CLI/current/bin/ardia";
+    const both = args("install", { clients: ["cursor", "antigravity"] });
+    const command = (client: Client) => JSON.parse(fs.readFileSync(paths[client], "utf8")).mcpServers.ardia.command;
+    manage(both, paths, launcher);
+    expect([command("cursor"), command("antigravity")]).toEqual(["ardia", launcher]);
+    expect(manage(both, paths, launcher).map((outcome) => outcome.change)).toEqual(["unchanged", "unchanged"]);
+    expect(manage(args("status", { clients: ["antigravity"] }), paths, launcher).map((outcome) => outcome.matches)).toEqual([true]);
+    manage({ ...both, command: "/opt/ardia" }, paths, launcher);
+    expect([command("cursor"), command("antigravity")]).toEqual(["/opt/ardia", "/opt/ardia"]);
+  });
+
+  test("a file Antigravity shares with another client gets the full path once, in any order", () => {
+    const launcher = "/opt/cli/current/bin/ardia";
+    for (const clients of [["cursor", "antigravity"], ["antigravity", "cursor"]] as Client[][]) {
+      const own = sandbox();
+      const paths = { ...own, cursor: own.antigravity };
+      expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.entry?.command)).toEqual([launcher, launcher]);
+      expect(JSON.parse(fs.readFileSync(own.antigravity, "utf8")).mcpServers.ardia.command).toBe(launcher);
+      expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.change)).toEqual(["unchanged", "unchanged"]);
+      expect(manage(args("install", { clients: ["cursor"] }), paths, launcher).map((outcome) => [outcome.change, outcome.matches])).toEqual([["unchanged", true]]);
+    }
+  });
+
+  test("a launcher found by a relative path is stored as a full one", () => {
+    const paths = sandbox();
+    manage(args("install", { clients: ["antigravity"] }), paths, "cli/current/bin/ardia");
+    expect(JSON.parse(fs.readFileSync(paths.antigravity, "utf8")).mcpServers.ardia.command).toBe(path.resolve("cli/current/bin/ardia"));
+  });
+
+  test("a broken Antigravity link doesn't stop another client's install", () => {
+    const paths = sandbox();
+    fs.mkdirSync(path.dirname(paths.antigravity), { recursive: true });
+    fs.symlinkSync(paths.antigravity, paths.antigravity);
+    expect(manage(args("install", { clients: ["cursor"] }), paths, "/opt/ardia").map((outcome) => outcome.entry?.command)).toEqual(["ardia"]);
+    expect(() => manage(args("install", { clients: ["antigravity"] }), paths, "/opt/ardia")).toThrow("symlink loop");
+  });
+
+  test("Antigravity is found by its config folder, not by .gemini alone, and its empty file and other servers are kept", () => {
+    const home = path.dirname(sandbox().claude);
+    const paths = configPaths({}, home);
+    const found = { ...args("install"), clients: null };
+    fs.mkdirSync(path.join(home, ".gemini"));
+    expect(manage(found, paths)).toEqual([]);
+    fs.mkdirSync(path.dirname(paths.antigravity));
+    expect(manage({ ...found, dryRun: true }, paths).map((outcome) => outcome.client)).toEqual(["antigravity"]);
+    fs.writeFileSync(paths.antigravity, "");
+    expect(manage(found, paths).map((outcome) => [outcome.client, outcome.change])).toEqual([["antigravity", "added"]]);
+    const remote = { serverUrl: "https://example.com/mcp" };
+    fs.writeFileSync(paths.antigravity, JSON.stringify({ mcpServers: { remote, ardia: { serverUrl: "https://example.com/ardia" } } }));
+    expect(manage(found, paths).map((outcome) => outcome.change)).toEqual(["updated"]);
+    expect(JSON.parse(fs.readFileSync(paths.antigravity, "utf8"))).toEqual({ mcpServers: { remote, ardia: { command: "ardia", args: ["mcp"] } } });
+  });
+
   test("argv: ardia [globals] mcp install|uninstall|status [flags]", () => {
     expect(mcpManageArgv(["--port", "9333", "mcp", "install", "--client", "codex,cursor", "--dry-run", "--json"])).toEqual({
       manage: { action: "install", clients: ["codex", "cursor"], dryRun: true, json: true, command: null, help: false },
     });
-    expect(mcpManageArgv(["mcp", "status", "--client=all"])).toMatchObject({ manage: { action: "status", clients: ["claude", "codex", "cursor"] } });
-    expect(mcpManageArgv(["mcp", "uninstall", "--client", "vim"])).toEqual({ error: "--client takes claude, codex, cursor or all, not vim" });
+    expect(mcpManageArgv(["mcp", "status", "--client=all"])).toMatchObject({ manage: { action: "status", clients: ["claude", "codex", "cursor", "antigravity"] } });
+    expect(mcpManageArgv(["mcp", "uninstall", "--client", "vim"])).toEqual({ error: "--client takes claude, codex, cursor, antigravity or all, not vim" });
     expect(parseManage(["status", "--command", "x"])).toEqual({ error: "ardia mcp status doesn't take --command" });
     expect(mcpManageArgv(["mcp"])).toBeUndefined();
     expect(mcpManageArgv(["mcp", "--session", "s"])).toBeUndefined();

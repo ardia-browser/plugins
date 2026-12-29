@@ -114,3 +114,19 @@ test("automatic setup discovers agents together and respects removed and custom 
   assert.equal(fs.existsSync(folder()), false);
   assert.equal(fs.readFileSync(custom, "utf8"), "mine");
 });
+
+test("Antigravity gets its own real copy, found by its config folder and not by .gemini alone", async () => {
+  fs.mkdirSync(path.join(home, ".codex"));
+  fs.mkdirSync(path.join(home, ".gemini"));
+  assert.deepEqual((await installDetected(false)).out, [`codex: ${folder()}`]);
+  fs.mkdirSync(path.join(home, ".gemini", "config"));
+  const copy = path.join(home, ".gemini", "config", "skills", "ardia");
+  const second = await installDetected(false);
+  assert.equal(second.status, 0);
+  assert.ok(second.out.includes(`antigravity: ${copy}`), second.out.join("\n"));
+  assert.equal(fs.realpathSync(copy), copy);
+  assert.deepEqual(tree(copy), tree(folder()));
+  fs.writeFileSync(path.join(copy, "SKILL.md"), "stale\n");
+  assert.equal((await refresh()).status, 0);
+  assert.equal(fs.readFileSync(path.join(copy, "SKILL.md"), "utf8"), SKILL_FILES[0]?.[1]);
+});

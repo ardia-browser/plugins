@@ -301,7 +301,7 @@ async function main(argv: string[]): Promise<number> {
   if (argv.includes("mcp")) {
     const mcp = await import("./mcp/index.ts");
     const managed = mcp.mcpManageArgv(argv);
-    if (managed !== undefined) process.exit(mcp.mcpManageMain(managed));
+    if (managed !== undefined) process.exit(await mcp.mcpManageMain(managed));
     const parsed = mcp.mcpArgv(argv);
     if (parsed !== undefined) {
       if (!("error" in parsed) && !parsed.help) {

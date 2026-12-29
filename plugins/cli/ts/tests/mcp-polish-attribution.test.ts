@@ -6,6 +6,8 @@ import { lifecycleLog, mcpArgv } from "../src/mcp/index.ts";
 import { McpServer } from "../src/mcp/server.ts";
 import { type Daemon, type DaemonAnswer, type DaemonRequest, type ProfileSummary, READ_ONLY_TOOLS, readCall, TOOLS } from "../src/mcp/tools.ts";
 import { pairByTarget } from "../src/browse/state/apptabs.ts";
+import specsText from "../src/argparse-specs.json" with { type: "text" };
+import { SKILLS_INSTALL_SPEC } from "../src/commands-e.ts";
 import { TARGETS } from "../src/skills.ts";
 
 class StubDaemon implements Daemon {
@@ -316,9 +318,16 @@ describe("caller attribution and broader skills targets", () => {
     });
   });
 
-  test("skills TARGETS includes t3-code, hermes, openclaw, herdr, and orca", () => {
-    for (const target of ["t3-code", "hermes", "openclaw", "herdr", "orca"]) {
+  test("skills TARGETS includes t3-code, hermes, openclaw, herdr, orca, and antigravity", () => {
+    for (const target of ["t3-code", "hermes", "openclaw", "herdr", "orca", "antigravity"]) {
       expect(Object.hasOwn(TARGETS, target)).toBe(true);
     }
+  });
+
+  test("skills install takes every target in TARGETS, and its help lists the same ones", () => {
+    const targets = Object.keys(TARGETS).sort();
+    const help = JSON.parse(specsText).parsers.common["ardia skills install"].actions.find((action: { dest: string }) => action.dest === "target");
+    expect(help.choices).toEqual(targets);
+    expect(SKILLS_INSTALL_SPEC.options.find((option) => option.dest === "target")?.choices).toEqual(targets);
   });
 });
