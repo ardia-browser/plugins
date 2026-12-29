@@ -486,6 +486,36 @@ test("display on needs sway and a user systemd, and says how to get them", async
   assert.match(lines(b.err)[0] as string, /^ardia computer: couldn't run .*not-executable: .*Permission denied/);
 }, SLOW_MS);
 
+test("setup, display on and display status say typing needs wtype when it's missing, and only then", async () => {
+  const b = box();
+  const advice = "advice: wtype isn't installed here, so ardia computer can't type text or press keys; install wtype";
+  const warnings = async (argv: string[]) => {
+    assert.equal(await run(b, argv), 0, b.err.join(""));
+    return lines(b.out).filter((line) => line === advice).length;
+  };
+  const agentDisplay = [["setup"], ["setup"], ["display", "on"], ["display", "status"]];
+
+  linuxTools.wtype = path.join(b.root, "nowhere", "wtype");
+  for (const argv of agentDisplay) assert.equal(await warnings(argv), 1, argv.join(" "));
+
+  linuxTools.wtype = path.join(b.root, "tools", "wtype");
+  for (const argv of agentDisplay) assert.equal(await warnings(argv), 0, argv.join(" "));
+
+  linuxTools.wtype = path.join(b.root, "nowhere", "wtype");
+  assert.equal(await warnings(["display", "off"]), 0);
+  assert.equal(await warnings(["display", "status"]), 0, "status without an agent display");
+  process.env.WAYLAND_DISPLAY = "wayland-1";
+  process.env.XDG_SESSION_TYPE = "wayland";
+  for (const [desktop, expected] of [["sway", 1], ["Hyprland", 1], ["niri", 0]] as const) {
+    process.env.XDG_CURRENT_DESKTOP = desktop;
+    assert.equal(await warnings(["setup"]), expected, `setup on a ${desktop} desktop`);
+  }
+  delete process.env.WAYLAND_DISPLAY;
+  process.env.XDG_SESSION_TYPE = "x11";
+  process.env.DISPLAY = ":0";
+  assert.equal(await warnings(["setup"]), 0, "setup on an X11 desktop");
+}, SLOW_MS);
+
 test("display on with a size, status, and argument errors", async () => {
   const b = box();
   assert.equal(await run(b, ["display", "on", "--size", "1280x800"]), 0, b.err.join(""));

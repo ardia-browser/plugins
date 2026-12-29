@@ -2933,6 +2933,11 @@ helper's files are checked again right before `install.sh` runs.
 - GNOME 50 and later (cua's helper stops at 49 and upstream refuses newer shells after crashes, so ardia never installs
   it there), KDE Plasma, any other Wayland desktop, or no graphical session: `agent-display`.
 
+On the agent display and on a wlroots desktop other than niri, cua-driver needs `wtype` to type text and press keys;
+without it, it falls back to the desktop portal, which a headless display doesn't have. When `wtype` isn't on `PATH`,
+`setup` and `display on` (and `display status`, while the agent display is installed) still succeed and print
+`advice: wtype isn't installed here, …`. ardia never installs it.
+
 Detection reads this process's environment first; when it has neither `WAYLAND_DISPLAY` nor `DISPLAY` (an ssh
 session), it reads `systemctl --user show-environment`, which holds the graphical session's. systemd writes values
 that need quoting as `$'…'`; ardia decodes those escapes (`\n`, `\t`, `\\`, `\'`, `\xHH`, octal) as data and never

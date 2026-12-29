@@ -232,6 +232,7 @@ exit 1
   linuxTools.gnomeShell = script(path.join(bin, "gnome-shell"), `#!/bin/sh\necho "GNOME Shell \${FAKE_GNOME:-50.1}"\n`);
   linuxTools.loginctl = script(path.join(bin, "loginctl"), `#!/bin/sh\necho "\${FAKE_LINGER:-yes}"\n`);
   linuxTools.sway = script(path.join(bin, "sway"), "#!/bin/sh\n");
+  linuxTools.wtype = script(path.join(bin, "wtype"), "#!/bin/sh\n");
   daemonTools.identify = (socket) => {
     try {
       const who = JSON.parse(fs.readFileSync(`${socket}.who`, "utf8")) as { pid: number; env: Record<string, string> };
