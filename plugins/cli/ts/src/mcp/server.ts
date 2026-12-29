@@ -392,21 +392,21 @@ export class McpServer {
     const containerSwitched =
       call.container !== undefined && (this.activeContainer !== undefined ? call.container !== this.activeContainer : hadScope);
     const effective = this.resetOwed || idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
-    const run = (argv: string[], stdin: string) =>
+    const run = (argv: string[], stdin: string, maxOutput: number | null = effective.full ? 0 : null) =>
       this.daemon.run(
         {
           argv,
           stdin,
           json: false,
           full: effective.full,
-          maxOutput: effective.full ? 0 : null,
+          maxOutput,
           ...(caller !== undefined ? { caller } : {}),
         },
         signal,
       );
     let switched: DaemonAnswer | null = null;
     if (call.profile !== undefined || call.container !== undefined) {
-      switched = await run(replArgv(call, false), switchSource(call.profile, call.container));
+      switched = await run(replArgv(call, false), switchSource(call.profile, call.container), 0);
       if (switched.exit !== 0) return switched;
       this.activeProfile = call.profile ?? this.activeProfile;
       this.activeContainer = call.container ?? this.activeContainer;
