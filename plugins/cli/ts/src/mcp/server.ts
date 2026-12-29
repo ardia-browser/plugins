@@ -21,6 +21,7 @@ import {
   validId,
 } from "./protocol.ts";
 import { imageSize } from "../browse/media/marks.ts";
+import { untilCancelled } from "../browse/cdp/cancel.ts";
 import { tempRoot } from "../browse/daemon/render.ts";
 import { uid } from "../paths.ts";
 import {
@@ -159,6 +160,13 @@ function retargeted(request: DaemonRequest, command: string, tabId: string | nul
 }
 
 const OLDER_DAEMON = "This browse daemon is from an older ardia, which can't choose a tab by profile. Start it again with this version, or leave out profile";
+const SWITCHED_TAB = /ardia-switched-(tab|new-tab):([\w.-]{1,128})/u;
+
+function switchSource(profile: string | undefined, container: string | undefined): string {
+  const named = profile !== undefined ? JSON.stringify({ profile }) : "";
+  const wantC = container !== undefined ? JSON.stringify(container.toLowerCase()) : "null";
+  return `{ ${named === "" ? "" : `if (listTabs.length === 0) throw new Error(${JSON.stringify(OLDER_DAEMON)}); `}const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { const _id = String(_match.targetId ?? _match.tabId ?? _match.id); await browse("tab", _id); return "ardia-switched-tab:" + _id; } if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(container ?? "")}); } return "ardia-switched-new-tab:" + (await openTab(null, ${JSON.stringify({ profile, activate: true })})).targetId; }`;
+}
 
 export class McpServer {
   readonly daemon: Daemon;
@@ -175,6 +183,8 @@ export class McpServer {
   private activeProfile: string | undefined;
   private activeContainer: string | undefined;
   private lastReplAt: number | null = null;
+  private switching: Promise<void> = Promise.resolve();
+  private resetOwed = false;
   private readonly now: () => number;
   private readonly onCaller: (next: { agent?: string | undefined; title?: string | undefined }) => void;
   private readonly inFlight = new Map<string, AbortController>();
@@ -293,6 +303,13 @@ export class McpServer {
     if (typeof name !== "string" || !allowed.has(name)) {
       throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     }
+    const ahead = this.switching;
+    const result = untilCancelled(ahead, signal).then(() => this.runTool(name, args, signal));
+    if (name === REPL_TOOL && (args["profile"] ?? args["container"]) !== undefined) this.switching = Promise.allSettled([ahead, result]).then(() => undefined);
+    return result;
+  }
+
+  private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const nonce = freshNonce();
     let answer: DaemonAnswer;
     let screenshot = false;
@@ -374,26 +391,12 @@ export class McpServer {
       call.profile !== undefined && (this.activeProfile !== undefined ? call.profile !== this.activeProfile : hadScope);
     const containerSwitched =
       call.container !== undefined && (this.activeContainer !== undefined ? call.container !== this.activeContainer : hadScope);
-    const effective = idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
-    const preambleLines: string[] = [];
-    const tabProfile = effective.profile ?? this.activeProfile;
-    const tabContainer = effective.container ?? this.activeContainer;
-    if (tabProfile !== undefined || tabContainer !== undefined) {
-      preambleLines.push(`globalThis.__ardiaTabDefaults__?.(${JSON.stringify(tabProfile ?? null)}, ${JSON.stringify(tabContainer ?? null)});`);
-    }
-    if (effective.profile !== undefined || effective.container !== undefined) {
-      const named = effective.profile !== undefined ? JSON.stringify({ profile: effective.profile }) : "";
-      const wantC = effective.container !== undefined ? JSON.stringify(effective.container.toLowerCase()) : "null";
-      preambleLines.push(
-        `{ ${named === "" ? "" : `if (listTabs.length === 0) throw new Error(${JSON.stringify(OLDER_DAEMON)}); `}const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.targetId ?? _match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } ${named === "" ? "" : `else { await openTab(null, ${named}); } `}}`,
-      );
-    }
-    const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
-    const send = (repl: boolean) =>
+    const effective = this.resetOwed || idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
+    const run = (argv: string[], stdin: string) =>
       this.daemon.run(
         {
-          argv: replArgv(effective, repl),
-          stdin: source,
+          argv,
+          stdin,
           json: false,
           full: effective.full,
           maxOutput: effective.full ? 0 : null,
@@ -401,6 +404,22 @@ export class McpServer {
         },
         signal,
       );
+    let switched: DaemonAnswer | null = null;
+    if (call.profile !== undefined || call.container !== undefined) {
+      switched = await run(replArgv(call, false), switchSource(call.profile, call.container));
+      if (switched.exit !== 0) return switched;
+      this.activeProfile = call.profile ?? this.activeProfile;
+      this.activeContainer = call.container ?? this.activeContainer;
+      this.resetOwed = effective.reset;
+    }
+    const preambleLines: string[] = [];
+    if (this.activeProfile !== undefined || this.activeContainer !== undefined) {
+      preambleLines.push(`globalThis.__ardiaTabDefaults__?.(${JSON.stringify(this.activeProfile ?? null)}, ${JSON.stringify(this.activeContainer ?? null)});`);
+    }
+    const [, kind, tab] = SWITCHED_TAB.exec(switched?.out ?? "") ?? [];
+    if (tab !== undefined) preambleLines.push(`await browse("tab", ${JSON.stringify(tab)});${kind === "new-tab" ? ` await attachTab(${JSON.stringify(tab)});` : ""}`);
+    const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
+    const send = (repl: boolean) => run(replArgv(effective, repl), source);
     let answer: DaemonAnswer;
     if (!this.replSupported) {
       answer = await send(false);
@@ -417,8 +436,8 @@ export class McpServer {
       }
     }
     this.lastReplAt = this.now();
-    if (call.profile !== undefined) this.activeProfile = call.profile;
-    if (call.container !== undefined) this.activeContainer = call.container;
+    if (answer.code === null || !TRANSPORT_ERRORS.has(answer.code)) this.resetOwed = false;
+    if (switched !== null && switched.err !== "") answer = { ...answer, err: `${switched.err.replace(/\n?$/u, "\n")}${answer.err}` };
     if (idleExpired) {
       const note = "note: idle REPL session expired; started a fresh scope";
       answer = { ...answer, err: answer.err === "" ? `${note}\n` : `${note}\n${answer.err}` };
