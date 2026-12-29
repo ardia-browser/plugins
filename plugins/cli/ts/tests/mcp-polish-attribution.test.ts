@@ -138,19 +138,20 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
       arguments: { code: "return 1;", profile: "p-default", container: "c-bank", agent: "codex", title: "Billing audit" },
     });
     expect(callers).toEqual([{ agent: "codex", title: "Billing audit" }]);
-    const first = daemon.requests.find((r) => r.argv[0] === "script")!;
+    const [switching, first] = daemon.requests.filter((r) => r.argv[0] === "script") as [DaemonRequest, DaemonRequest];
+    expect(switching.argv).toEqual(["script", "-"]);
+    expect(switching.stdin).toContain('await listTabs({"profile":"p-default"})');
+    expect(switching.stdin).toContain('await openTab(null, {"profile":"p-default","activate":true})');
     expect(first.argv).not.toContain("--reset");
     expect(first.stdin).toContain('__ardiaTabDefaults__?.("p-default", "c-bank");');
     expect(first.stdin).not.toMatch(/\bstate\./u);
-    expect(first.stdin).toContain('await listTabs({"profile":"p-default"})');
-    expect(first.stdin).toContain('await openTab(null, {"profile":"p-default"})');
 
     clock += 1000;
     await rpc(server, "tools/call", {
       name: "browser_repl",
       arguments: { code: "return 2;", profile: "p-work" },
     });
-    const second = daemon.requests.filter((r) => r.argv[0] === "script")[1]!;
+    const second = daemon.requests.filter((r) => r.argv[0] === "script")[3]!;
     expect(second.argv).toContain("--reset");
 
     clock += 10_000;
@@ -158,7 +159,7 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
       name: "browser_repl",
       arguments: { code: "return 3;" },
     }))["result"] as { content: Array<{ text: string }> };
-    const third = daemon.requests.filter((r) => r.argv[0] === "script")[2]!;
+    const third = daemon.requests.filter((r) => r.argv[0] === "script")[4]!;
     expect(third.argv).toContain("--reset");
     expect(expired.content[0]!.text).toContain("idle REPL session expired");
     expect(third.stdin).toContain('__ardiaTabDefaults__?.("p-work", "c-bank");');
@@ -169,7 +170,7 @@ describe("MCP read-only mode, profiles, annotations, and idle reset", () => {
     await rpc(freshServer, "tools/call", { name: "browser_repl", arguments: { code: "const x = 2;", profile: "p-work" } });
     const freshScripts = freshDaemon.requests.filter((r) => r.argv[0] === "script");
     expect(freshScripts[0]!.argv).not.toContain("--reset");
-    expect(freshScripts[1]!.argv).toContain("--reset");
+    expect(freshScripts[2]!.argv).toContain("--reset");
   });
 
   test("browser_repl switches to the tab it found by its target, which no label can stand in for", async () => {
