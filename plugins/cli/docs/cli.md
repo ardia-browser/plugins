@@ -759,7 +759,8 @@ as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and M
 `profile` is an id. A `browser_repl` call that names a profile or container switches to it before its code runs, and
 `ardia mcp` remembers it only when the switch worked: after a failed one the session keeps its profile, container, tab
 and variables, while code that fails after the switch leaves it in place. Its other `browser_repl` and `browser_act`
-calls wait for such a call to end. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+calls wait for such a call to end, except `close` and the reads that run beside a script (`console`, `errors`,
+listening `cdp`). `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same

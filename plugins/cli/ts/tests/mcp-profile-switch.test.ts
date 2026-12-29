@@ -201,6 +201,37 @@ describe("browser_repl counts a profile or container switch only once it happene
     expect(answers.map((answer) => answer.text)).toEqual(["https://work.example/", "https://side.example/", "https://side.example/"]);
   });
 
+  test("what the daemon runs beside a script, close included, is not held behind a switch", async () => {
+    const { daemon, server, repl } = session();
+    const seen: string[] = [];
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    const run = daemon.run.bind(daemon);
+    daemon.run = async (request) => {
+      if (request.argv[0] !== "script") {
+        seen.push(request.argv.join(" "));
+        return { exit: 0, out: "ok\n", err: "", code: null, activeTab: null };
+      }
+      if (request.argv.includes("--repl")) await finished;
+      return run(request);
+    };
+    const act = (command: string) => server.handle({ jsonrpc: "2.0", id: command, method: "tools/call", params: { name: "browser_act", arguments: { command } } });
+
+    const switching = repl({ code: "return 1;", profile: "Work" });
+    const held = act("snapshot -i");
+    await Promise.all(["close", "console", "errors", "cdp events"].map(act));
+    expect(seen).toEqual(["close", "console", "errors", "cdp events"]);
+
+    finish();
+    await switching;
+    await held;
+    expect(seen.at(-1)).toBe("snapshot -i");
+
+    seen.length = 0;
+    await Promise.all(["click @e1", "close"].map(act));
+    expect(seen).toEqual(["click @e1", "close"]);
+  });
+
   test("a call cancelled while it waits for a switch never runs", async () => {
     const { daemon, server, repl } = session();
     const switching = repl({ code: "return 1;", profile: "Work" });

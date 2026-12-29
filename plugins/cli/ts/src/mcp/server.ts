@@ -22,6 +22,7 @@ import {
 } from "./protocol.ts";
 import { imageSize } from "../browse/media/marks.ts";
 import { untilCancelled } from "../browse/cdp/cancel.ts";
+import { listensOnly } from "../browse/commands/cdp-args.ts";
 import { tempRoot } from "../browse/daemon/render.ts";
 import { uid } from "../paths.ts";
 import {
@@ -160,7 +161,8 @@ function retargeted(request: DaemonRequest, command: string, tabId: string | nul
 }
 
 const OLDER_DAEMON = "This browse daemon is from an older ardia, which can't choose a tab by profile. Start it again with this version, or leave out profile";
-const SWITCHED_TAB = /ardia-switched-(tab|new-tab):([\w.-]{1,128})/u;
+const SWITCHED_TAB = /^ardia-switched-(tab|new-tab):([\w.-]{1,128})$/mu;
+const BESIDE_A_SCRIPT: ReadonlySet<string> = new Set(["close", "console", "errors"]);
 
 function switchSource(profile: string | undefined, container: string | undefined): string {
   const named = profile !== undefined ? JSON.stringify({ profile }) : "";
@@ -304,12 +306,12 @@ export class McpServer {
       throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     }
     const ahead = this.switching;
-    const result = untilCancelled(ahead, signal).then(() => this.runTool(name, args, signal));
+    const result = this.runTool(name, args, signal, ahead);
     if (name === REPL_TOOL && (args["profile"] ?? args["container"]) !== undefined) this.switching = Promise.allSettled([ahead, result]).then(() => undefined);
     return result;
   }
 
-  private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+  private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal, ahead: Promise<void>): Promise<ToolResult> {
     const nonce = freshNonce();
     let answer: DaemonAnswer;
     let screenshot = false;
@@ -317,6 +319,7 @@ export class McpServer {
       if (name === REPL_TOOL) {
         this.forgetPick();
         try {
+          await untilCancelled(ahead, signal);
           answer = await this.runRepl(args, signal);
         } finally {
           this.forgetPick();
@@ -330,6 +333,8 @@ export class McpServer {
         const picks = mayPickTab(call.command, call.args, call.stdin);
         if (picks) this.forgetPick();
         try {
+          const beside = BESIDE_A_SCRIPT.has(call.command) || (call.command === "cdp" && listensOnly(call.args));
+          await untilCancelled(beside ? Promise.resolve() : ahead, signal);
           const generation = this.pickGeneration;
           screenshot = SCREENSHOT_COMMANDS.has(call.command);
           const request: DaemonRequest = {
