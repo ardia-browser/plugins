@@ -17,7 +17,7 @@ import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
 import { autoSessionsOn, claimAutoSession } from "../browse/serve.ts";
 import { Call } from "../telemetry.ts";
-import { type ManageArgs, manageMain, MCP_MANAGE_HELP, parseManage } from "./install.ts";
+import { configPaths, type ManageArgs, manageMain, MCP_MANAGE_HELP, parseManage } from "./install.ts";
 import { type DisplayRef, MAX_DISPLAY_IMAGES, type ProfileSummary, type TabInfo } from "./tools.ts";
 import { checkSocket, deriveAutoSession, NoDaemon, openBrowseDir } from "../browse/session.ts";
 import { stripLoneSurrogates } from "../browse/untrusted.ts";
@@ -49,7 +49,7 @@ Runs a Model Context Protocol server on stdin/stdout (newline-delimited JSON-RPC
 that drives the Ardia browser through the browse daemon, with browser_profiles, browser_repl and browser_act
 (or browser_profiles and browser_read with --read-only).
 
-  ardia mcp install            (adds it to Claude Code, Codex and Cursor; see ardia mcp install --help)
+  ardia mcp install            (adds it to Claude Code, Codex, Cursor and Antigravity; see ardia mcp install --help)
   claude mcp add ardia -- ardia mcp
   codex mcp add ardia -- ardia mcp
 
@@ -870,7 +870,7 @@ function stderr(text: string): void {
   } catch {}
 }
 
-export function mcpManageMain(parsed: ManageCall | { error: string }): number {
+export async function mcpManageMain(parsed: ManageCall | { error: string }): Promise<number> {
   if ("error" in parsed) {
     stderr(`ardia: ${parsed.error}\n\n${MCP_MANAGE_HELP}`);
     return USAGE_STATUS;
@@ -879,7 +879,8 @@ export function mcpManageMain(parsed: ManageCall | { error: string }): number {
     stderr("ardia: mcp isn't available to plugins\n");
     return PLUGIN_REFUSED;
   }
-  return manageMain(parsed.manage, (text) => process.stdout.write(text));
+  const { trustedLauncher } = await import("../computer/apps.ts");
+  return manageMain(parsed.manage, (text) => process.stdout.write(text), configPaths(), trustedLauncher());
 }
 
 export function lifecycleLog(event: "startup" | "shutdown", fields: Record<string, unknown>): string {
