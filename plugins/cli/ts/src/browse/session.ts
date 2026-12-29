@@ -58,6 +58,7 @@ export function openBrowseDir(root: string): Dir {
       if (codeOf(error) === "ENOENT") throw new BrowseError(`${root} doesn't exist`, 1, undefined, "unsafe_path");
       throw osFailure(error);
     }
+    if (WINDOWS) throw new BrowseError(error.message, 1, undefined, "unsafe_path");
     throw rootRefusal(root) ?? browseRefusal(root) ?? new BrowseError(`${root} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
   }
 }

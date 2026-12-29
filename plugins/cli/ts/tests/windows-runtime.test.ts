@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { browseDir, closeFd, openPrivateFile, O_TRUNC, O_WRONLY } from "../src/browse/paths.ts";
+import { openBrowseDir } from "../src/browse/session.ts";
 import { endpointKey } from "../src/browse/request.ts";
 import { expect, test } from "bun:test";
 import { constants, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -199,7 +200,8 @@ windows("private files reject shared ACLs before truncating and private folders 
       closeFd(dir);
     }
     share(join(root, "Browse"));
-    expect(() => browseDir(root)).toThrow();
+    expect(() => browseDir(root)).toThrow("private folder");
+    expect(() => openBrowseDir(root)).toThrow("private folder");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
