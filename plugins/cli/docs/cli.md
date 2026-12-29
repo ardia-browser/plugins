@@ -994,7 +994,7 @@ POST http://127.0.0.1:8792/api/events → 200
   after an `eval`, a `set`, a `cdp` call or a dialog, with a frame, with an animation or a player with controls
   running, or with a closed shadow root, which the observer can't see into (found by the same script a snapshot
   uses, run without the probe's check for a likely host; one on a `div`-like element that shows its own content through the default slot is missed, and a change
-  inside it alone is listed with the next action). A change none of these see (an ARIA state a custom element sets through `ElementInternals`) is listed with
+  inside it alone is listed with the next action). A change none of these see (styles behind a media query other than colour scheme and print, such as `prefers-reduced-motion`, starting to apply) is listed with
   the next action.
 - **URL and title** of the session's tab, when they changed. The URLs keep their path and query, but the values of
   keys that look like credentials (`code`, `token`, `pass`, `secret`, `key`, `sig`, `auth`, `session`, `state`,
