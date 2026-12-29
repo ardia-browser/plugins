@@ -11,6 +11,7 @@ import { captureOf, rememberShotBytes, shotBytesOf } from "../src/browse/capture
 import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { encodePng } from "../src/browse/media/png.ts";
 import { closedMenu, mouseClickBatch, mouseStroke } from "../src/browse/act/pointer.ts";
+import { dispatch } from "../src/browse/commands/all.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { ConnectionLost as LinkLost } from "../src/browse/cdp/link.ts";
@@ -18,6 +19,8 @@ import { BrowseError, ConnectionLost, OutcomeUnknown, PageBusy } from "../src/br
 import { Input, installInput } from "../src/browse/input/input.ts";
 import { PAGE_DRAWS } from "../src/browse/js/index.ts";
 import { answerFields, begin } from "../src/browse/metrics.ts";
+import { browseDir, closeFd, takeLock } from "../src/browse/paths.ts";
+import { FRONT_LOCK } from "../src/browse/state/front.ts";
 import { Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 import { canUseNativeClickBatch, nativeKey, nativeMouseClick, nativeMouseClickBatch, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
@@ -91,6 +94,40 @@ function makeFakePage(dir: string | null, opts: { hidden?: boolean } = {}) {
   state.hadTab = true;
   return { state, page, cdpCalls };
 }
+
+describe("commands that move a tab to the front by themselves", () => {
+  for (const [name, moves] of [["tab focus", "tabs.focus"], ["tab clone --foreground", "tabs.clone"]] as const) {
+    test(`${name} waits until another session's input has landed`, async () => {
+      const sock = await startControlSocket((method) => {
+        if (method === "windows") return { result: [{ id: "win-1", tabs: [{ id: "tab-1", targetId: "T1", title: "Example" }, { id: "tab-2", targetId: "T2", title: "Copy" }] }] };
+        if (method === "tabs.focus") return { result: { focused: true, window: "win-1" } };
+        if (method === "tabs.clone") return { result: { tabId: "tab-2", sourceTabId: "tab-1", background: false, preserved: true, url: "https://example.test/" } };
+        return { result: [] };
+      });
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-turn-"));
+      const dir = browseDir(root);
+      try {
+        const { state } = makeFakePage(sock.dir);
+        Object.assign(state.config, { browseFd: dir });
+        state.connect = async () => {};
+        state.registry.noteOpened = () => {};
+        state.targetInfos.set("T2", { targetId: "T2", type: "page", url: "https://example.test/", title: "Copy" });
+        state.refreshTargets = async () => [];
+        const lock = takeLock(FRONT_LOCK, dir) as number;
+        const running = dispatch(new Ctx(state, {}, "/", {}, null, "tab"), "tab", name === "tab focus" ? ["focus"] : ["clone", "--foreground"]);
+        await Bun.sleep(300);
+        const early = sock.calls.map((call) => call.method).includes(moves);
+        closeFd(lock);
+        await running;
+        expect([early, sock.calls.map((call) => call.method).includes(moves)]).toEqual([false, true]);
+      } finally {
+        closeFd(dir);
+        fs.rmSync(root, { recursive: true, force: true });
+        await sock.close();
+      }
+    });
+  }
+});
 
 describe("tabs.diagnostics CLI integration", () => {
   test("console and network requests page through more:true, preserve durationMs/cached, stay cleared after runtimeOn, and pass daemon telemetry allowlist", async () => {

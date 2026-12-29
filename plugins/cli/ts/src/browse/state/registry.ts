@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { dumps, Float, type JsonObject, type Value } from "../../json.ts";
 import { BrowseError } from "../daemon-errors.ts";
-import { closeFd, entryInfo, listNames, lockWithin, lockHeld, openPrivateFile, PathError, readPrivateJson, unlinkQuietly, writePrivateJson } from "../paths.ts";
+import { closeFd, entryInfo, listNames, LOCK_WAIT, lockWithin, lockHeld, openPrivateFile, PathError, readPrivateJson, unlinkQuietly, writePrivateJson } from "../paths.ts";
 import { tokenHex, wallSeconds } from "../tokens.ts";
 import { strOf } from "../../util/repr.ts";
 import { truthy } from "../../util/values.ts";
@@ -127,6 +127,14 @@ export type SessionTab = { run: string; target: string; at: number };
 type Handoff = { target: string; to: string };
 type NextOwner = { key: string; session: string; owner: string };
 
+type Owed = { instance: Instance; write: (data: Data) => void };
+const REPAY_FIRST_MS = 500;
+const REPAY_MAX_MS = 30_000;
+
+export function lockBusy(error: unknown): boolean {
+  return error instanceof BrowseError && error.code === "lock_busy";
+}
+
 export class Registry {
   readonly run: string;
   readonly instances = new Set<Instance>();
@@ -155,11 +163,38 @@ export class Registry {
   }
 
   private handoffs: Handoff[] | null = null;
+  private readonly owed = new Map<string, Owed>();
+  lockSeconds = LOCK_WAIT;
+  private repaying: ReturnType<typeof setTimeout> | null = null;
 
-  private locked<T>(use: () => T): T {
+  private owe(name: string, instance: Instance, write: (data: Data) => void): void {
+    this.owed.delete(name);
+    try {
+      this.open(instance, write);
+    } catch (error) {
+      if (!lockBusy(error)) throw error;
+      this.owed.set(name, { instance, write });
+      this.repayIn(REPAY_FIRST_MS);
+    }
+  }
+
+  private repayIn(delayMs: number): void {
+    if (this.repaying !== null) return;
+    this.repaying = setTimeout(() => {
+      this.repaying = null;
+      try {
+        for (const instance of new Set([...this.owed.values()].map((one) => one.instance))) this.locked(() => this.openLocked(instance, () => undefined), 0);
+      } catch {
+        this.repayIn(Math.min(delayMs * 2, REPAY_MAX_MS));
+      }
+    }, delayMs);
+    this.repaying.unref();
+  }
+
+  private locked<T>(use: () => T, seconds = this.lockSeconds): T {
     const lock = openPrivateFile(LOCK, this.browseFd as number);
     try {
-      lockWithin(lock, "The tab registry");
+      lockWithin(lock, "The tab registry", seconds);
       return use();
     } finally {
       closeFd(lock);
@@ -182,6 +217,7 @@ export class Registry {
     }
     if (handoffs.length > 0) this.sessionTabsHeld((sessions) => moveSessionTabs(sessions, handoffs));
     result[1]?.();
+    for (const [name, one] of [...this.owed]) if (one.instance === instance) this.owed.delete(name);
     return result[0];
   }
 
@@ -203,6 +239,7 @@ export class Registry {
         data = fresh(instance);
       }
       const before = dumps(data, "compact");
+      for (const one of this.owed.values()) if (one.instance === instance) one.write(data);
       const result = use(data);
       if (dumps(data, "compact") === before) return [result, null];
       this.compact(data);
@@ -566,6 +603,23 @@ export class Registry {
     });
   }
 
+  leaveToNextSession(instance: Instance, targets: readonly string[]): void {
+    if (this.browseFd === null || targets.length === 0) return;
+    this.owe("temporaries", instance, (data) => {
+      const opened = table(data, "opened");
+      for (const target of targets) {
+        const next = this.nextOwner(data, target, this.key);
+        if (next !== null) {
+          const holder = opened.get(target);
+          if (holder === undefined || map(holder).get("key") === this.key) this.handOff(data, target, next);
+          continue;
+        }
+        const others = [...opened].filter(([other, owner]) => other !== target && truthy(map(owner).get("temporary")));
+        if (others.length < MAX_TEMPORARIES) opened.set(target, this.temporaryRecord());
+      }
+    });
+  }
+
   temporaries(instance: Instance): string[] {
     if (this.browseFd === null) return [];
     return this.open(instance, (data) =>
@@ -635,6 +689,14 @@ export class Registry {
       const why = this.refusal(data, target);
       if (why) throw new BrowseError(`That tab can't be used: ${why}`, { targetId: target }, "tab_closing");
       table(data, "using").set(this.key, new Map<string, Value>([["session", this.session], ["owner", this.owner], ["target", target]]));
+    });
+  }
+
+  noteUsingSurely(instance: Instance, target: string | null): void {
+    if (this.browseFd === null) return;
+    this.owe("using", instance, (data) => {
+      if (target === null || this.refusal(data, target)) table(data, "using").delete(this.key);
+      else table(data, "using").set(this.key, new Map<string, Value>([["session", this.session], ["owner", this.owner], ["target", target]]));
     });
   }
 
@@ -756,7 +818,7 @@ export class Registry {
 
   releaseClose(instance: Instance, target: string): void {
     if (this.browseFd === null) return;
-    this.open(instance, (data) => {
+    this.owe(`close ${target}`, instance, (data) => {
       if (map(table(data, "closing").get(target)).get("key") === this.key) table(data, "closing").delete(target);
       const owner = table(data, "opened").get(target);
       if (owner instanceof Map && owner.size > 0 && truthy(owner.get("temporary")) && owner.get("key") === this.key) owner.set("run", null);
@@ -765,7 +827,7 @@ export class Registry {
 
   finishClose(instance: Instance, target: string): void {
     if (this.browseFd === null) return;
-    this.open(instance, (data) => {
+    this.owe(`close ${target}`, instance, (data) => {
       const wasClosing = map(table(data, "closing").get(target)).get("key") === this.key;
       if (wasClosing) table(data, "closing").delete(target);
       const owner = table(data, "opened").get(target);

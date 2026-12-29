@@ -8,13 +8,14 @@ import { Result } from "../daemon/render.ts";
 import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { flag } from "../metrics.ts";
 import { detachedError, type Page, quiet } from "../state/page.ts";
-import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state/apptabs.ts";
+import { appTabError, appTabTarget, closeAppTab, isErrorPageUrl, openProfileTab } from "../state/apptabs.ts";
 import { type State, targetScope } from "../state/state.ts";
+import { Front, keepShown, whileInFront } from "../state/front.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
 import { activeWatch, arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
-import { Ctx } from "./ctx.ts";
+import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
 import { noteLanded, OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
@@ -95,6 +96,43 @@ async function showsContent(page: Page, loader: string): Promise<boolean> {
     throw error;
   }
   return page.loader(page.mainFrame) === loader && Array.isArray(ready) && ["interactive", "complete"].includes(ready[0]) && Number(ready[1]) > 0;
+}
+
+function stillLoadingNote(timeout: number): string {
+  return (
+    `The page hadn't finished loading after ${formatG(timeout)} s (something on it is still loading); ` +
+    "its content so far is here, and `wait --load load` waits for the rest"
+  );
+}
+
+export async function firstPageOf(page: Page, left: number, timeout: number): Promise<string | null> {
+  const blank = () => page.url === "" || page.url === "about:blank";
+  const loaded = async (): Promise<boolean> => {
+    try {
+      await page.refreshFrames(true);
+    } catch (error) {
+      if (!quiet(error) || (error as BrowseError).code !== "tab_detached") throw error;
+      await page.state.reattach(page);
+      return false;
+    }
+    if (blank()) return false;
+    if (isErrorPageUrl(page.url)) throw new BrowseError("The page failed to load", null, "navigation_failed");
+    const loader = page.loader(page.mainFrame);
+    try {
+      const state = await page.call("() => document.readyState", [], { frame: page.mainFrame, read: true });
+      return state === "complete" && page.loader(page.mainFrame) === loader;
+    } catch (error) {
+      if (!quiet(error)) throw error;
+      return false;
+    }
+  };
+  try {
+    await waitPageEvents(page, LOAD_EVENTS, loaded, left, 0.25, "the first page");
+    return null;
+  } catch (error) {
+    if (!(error instanceof BrowseError) || error.code !== "timeout" || blank() || !(await showsContent(page, page.loader(page.mainFrame) ?? ""))) throw error;
+    return stillLoadingNote(timeout);
+  }
 }
 
 export const AD_BLOCKER_NOTE =
@@ -290,9 +328,7 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
       } catch (error) {
         if (!(error instanceof BrowseError) || error.code !== "timeout" || until !== "load" || !(await showsContent(page, loader))) throw error;
         flag("open_still_loading", true);
-        ctx.state.loadNote =
-          `The page hadn't finished loading after ${formatG(ctx.timeout)} s (something on it is still loading); ` +
-          "its content so far is here, and `wait --load load` waits for the rest";
+        ctx.state.loadNote = stillLoadingNote(ctx.timeout);
       }
     }
     await ctx.state.reattach(page, url);
@@ -311,8 +347,19 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
   }
 }
 
-export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
-  return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
+export async function showInPlace(ctx: Ctx, page: Page): Promise<void> {
+  if (!(await engineOffscreen(ctx.state, page.targetId))) await showTab(ctx, page, false);
+}
+
+async function putInFront(ctx: Ctx, page: Page): Promise<void> {
+  if (await engineOffscreen(ctx.state, page.targetId)) return;
+  const inFront = (await page.hidden()) ? false : await tabShown(ctx.state, page);
+  if (inFront === null) await (ctx.state.browser as Browser).send("Target.activateTarget", { targetId: page.targetId });
+  else if (!inFront) await bringForward(ctx, page);
+}
+
+export function frontFor(ctx: Ctx): Front {
+  return new Front(wantsShow(ctx, {}), ctx.state.config.browseFd, (page) => putInFront(ctx, page));
 }
 
 async function createProfileTarget(state: State, profile: string): Promise<{ targetId: string; appTabId: string }> {
@@ -376,19 +423,15 @@ export async function newTab(
     const params: Record<string, unknown> = { url: "about:blank", background: true };
     if (window) params["newWindow"] = true;
     let result: Record<string, unknown>;
+    const late = async (made: Record<string, unknown> | null) => {
+      if (typeof made?.["targetId"] === "string") await temptabs.mustClose(state, made["targetId"], true);
+    };
     try {
-      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal() });
+      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal(), late });
       try {
         result = await untilCancelled(creating);
       } catch (error) {
-        if (error instanceof Cancelled) {
-          creating.then(
-            (late) => {
-              if (typeof late["targetId"] === "string") temptabs.mustClose(state, late["targetId"], true);
-            },
-            () => {},
-          );
-        }
+        if (error instanceof Cancelled) creating.then(late, () => {});
         throw error;
       }
     } catch (error) {
@@ -547,6 +590,12 @@ export async function showTab(ctx: Ctx, given: Page, handOff = true): Promise<Pa
     if (!handOff) throw new Usage(OPEN_HERE_OFFSCREEN);
     page = await leaveOffscreen(ctx, page);
   }
+  keepShown(page);
+  return whileInFront(ctx.state.config.browseFd, () => bringForward(ctx, page));
+}
+
+async function bringForward(ctx: Ctx, page: Page): Promise<Page> {
+  page.shownAt = 0;
   const now = () => performance.now() / 1000;
   const deadline = now() + 5;
   let nudge = 0;

@@ -42,10 +42,10 @@ const NAVIGATIONS: Record<string, string[]> = {
 };
 const AT_LOAD = "diff url --wait-until load";
 
-function arrives(traffic: Traffic, lostSession = false): { state: State; browser: FakeBrowser; notes: string[]; watching: () => number } {
+function arrives(traffic: Traffic, losing: { on: string; times: number } | null = null): { state: State; browser: FakeBrowser; notes: string[]; watching: () => number } {
   const notes: string[] = [];
   let loads = 0;
-  let lose = lostSession;
+  let left = losing?.times ?? 0;
   let state: State;
   const arrive = (session: string | null, url: string) => {
     const page = [...state.pages.values()].find((one) => one.session === session);
@@ -64,8 +64,8 @@ function arrives(traffic: Traffic, lostSession = false): { state: State; browser
   const browser = new FakeBrowser((method, params, session) => {
     if (method === "Target.createTarget") return { targetId: "MADE" };
     if (method === "Page.getNavigationHistory") return { currentIndex: 1, entries: [{ url: PAGE }, { url: PAGE }, { url: PAGE }] };
-    if (method === "Page.navigate" && lose) {
-      lose = false;
+    if (method === losing?.on && left > 0) {
+      left -= 1;
       return cdpError(method, "Session with given id not found.");
     }
     if (method === "Page.navigate") return { loaderId: arrive(session, String(params["url"])) };
@@ -118,13 +118,76 @@ describe("a navigation in a script returns once the page it reached has settled"
   });
 
   test("a navigation sent again on a new session is watched there from its start", async () => {
-    const { state, browser, notes } = arrives(lateFetch, true);
+    const { state, browser, notes } = arrives(lateFetch, { on: "Page.navigate", times: 1 });
     await run(state, "open");
     expect(notes).toEqual(["answered"]);
     const sent = browser.sent.filter((one) => ["Network.enable", "Page.navigate"].includes(one.method));
     expect(sent.map((one) => one.method)).toEqual(["Network.enable", "Page.navigate", "Network.enable", "Page.navigate"]);
     expect(sent[2]?.session).toBe(sent[3]?.session as string);
     expect(sent[3]?.session).not.toBe(sent[1]?.session as string);
+  });
+
+  const watched = (browser: FakeBrowser) => browser.sent.filter((one) => ["Network.enable", "Page.navigate"].includes(one.method));
+
+  for (const name of ["open", "tab new", "window new", "a11y", "diff url"]) {
+    test(`${name} still waits when the session is lost while the watch is switched on`, async () => {
+      const { state, browser, notes, watching } = arrives(lateFetch, { on: "Network.enable", times: 1 });
+      const before = watching();
+      await run(state, name);
+      expect(notes).toEqual(name === "diff url" ? ["answered", "answered"] : ["answered"]);
+      expect(watching()).toBe(before);
+      const sent = watched(browser).slice(0, 3);
+      expect(sent.map((one) => one.method)).toEqual(["Network.enable", "Network.enable", "Page.navigate"]);
+      expect(sent[1]?.session).toBe(sent[2]?.session as string);
+      expect(sent[1]?.session).not.toBe(sent[0]?.session as string);
+    });
+  }
+
+  test("a session lost twice while the watch is switched on is watched on the third", async () => {
+    const { state, browser, notes } = arrives(lateFetch, { on: "Network.enable", times: 2 });
+    await run(state, "open");
+    expect(notes).toEqual(["answered"]);
+    expect(watched(browser).map((one) => one.method)).toEqual(["Network.enable", "Network.enable", "Network.enable", "Page.navigate"]);
+  });
+
+  test("a watch that lost its session counts requests when a capture turned the new session's network on", async () => {
+    const { state, browser, notes } = arrives(lateFetch, { on: "Network.enable", times: 1 });
+    const page = await state.page("TARGET");
+    const attach = page.attach.bind(page);
+    page.attach = async (...given) => {
+      await attach(...given);
+      page.networkOn = true;
+    };
+    await run(state, "open");
+    expect(notes).toEqual(["answered"]);
+    expect(watched(browser).map((one) => one.method)).toEqual(["Network.enable", "Page.navigate"]);
+  });
+
+  test.each([1, 2])("a page that is busy after its session was lost is waited for once, and still opens (navigation sent %i times)", async (sends) => {
+    const { state, browser, notes, watching } = arrives(lateFetch, { on: "Network.enable", times: 1 });
+    const page = await state.page("TARGET");
+    const send = browser.send.bind(browser);
+    const before = watching();
+    const waits: unknown[] = [];
+    let navigations = 0;
+    browser.send = async (method, params, options = {}) => {
+      if (method === "Network.enable") {
+        waits.push(options.timeout);
+        if (waits.length > 1) throw timeout(method, options.timeout ?? 30);
+      }
+      if (method === "Page.navigate") {
+        navigations += 1;
+        if (navigations < sends) throw cdpError(method, "Session with given id not found.");
+      }
+      return send(method, params, options);
+    };
+    await run(state, "open");
+    expect(waits).toEqual([1, 1]);
+    expect(navigations).toBe(sends);
+    expect(page.unansweredAt).toBe(0);
+    expect(browser.methods()).not.toContain("Network.disable");
+    expect(watching()).toBe(before);
+    expect(notes).toEqual([]);
   });
 
   test.each(["TARGET", "OWN"])("a step someone else makes in a borrowed tab during the wait isn't taken for the session's own (session on %s)", async (current) => {
@@ -182,8 +245,7 @@ describe("a navigation in a script returns once the page it reached has settled"
       throw timeout(method, options.timeout ?? 30);
     };
     await run(state, "open");
-    expect(waits.length).toBeGreaterThan(0);
-    for (const wait of waits) expect(wait).toBeLessThanOrEqual(1);
+    expect(waits).toEqual([1]);
     expect(page.unansweredAt).toBe(0);
     expect(browser.methods()).toContain("Page.navigate");
     expect(browser.methods()).not.toContain("Network.disable");
@@ -314,7 +376,7 @@ describe.skipIf(chrome === undefined)("against a real browser", () => {
         stream: await withTab(at + '/live?d=250', count),
       };`;
     const answer = await rig.run(PROGRAM, ["browse", "--port", String(place.port), "--session", "arrival", "script", "--close", "--json"], place, source);
-    expect({ exit: answer.exit, err: answer.err }).toEqual({ exit: 0, err: "" });
+    expect(answer).toEqual({ exit: 0, err: "", out: expect.any(String) });
     expect(JSON.parse(answer.out).data.value).toEqual({ withTab: 1, withTabs: [1, 1], goto: 1, reload: 1, history: [1, 1], click: 1, stream: 1 });
   });
 });

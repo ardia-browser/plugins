@@ -1,6 +1,7 @@
 import { Cancelled, later, shield, sleep, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { firstFrame } from "../state/frames-drawn.ts";
+import { comeForward, notePressing } from "../state/front.ts";
 import { Page, type PageInput, type Viewport, type Element } from "../state/page.ts";
 import { nativeKey } from "../state/tabtools.ts";
 import { roundCoordinate } from "./human.ts";
@@ -151,10 +152,22 @@ export class Input implements PageInput {
   }
 
   async gesture<T>(action: string, run: () => Promise<T>, options: GestureOptions = {}): Promise<T> {
-    if (!this.holding) {
-      if (!options.allowHidden) await this.page.requireVisible();
+    const forwardFirst = async () => {
+      await comeForward(this.page);
+      return run();
+    };
+    try {
+      if (this.holding) return await this.perform(action, forwardFirst, options);
+      const shown = await comeForward(this.page);
+      if (!options.allowHidden && !shown) await this.page.requireVisible();
       await firstFrame(this.page, !options.allowHidden);
+      return await this.perform(action, run, options);
+    } finally {
+      notePressing(this.page, this.holding);
     }
+  }
+
+  private async perform<T>(action: string, run: () => Promise<T>, options: GestureOptions): Promise<T> {
     let result: T;
     try {
       result = await run();

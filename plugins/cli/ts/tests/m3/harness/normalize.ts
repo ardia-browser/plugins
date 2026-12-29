@@ -31,6 +31,7 @@ const TEMP_TAB = "about:blank#ardia-temp-";
 const ERROR_TAG = /^(✗ [^\n]*(?:\n(?!✗ |  remedy: )[^\n]*)*?) \(([a-z][a-z0-9_]*)\)(?:\n  remedy: [^\n]*)?(?=\n|$)/gm;
 const REMEDY_LINE = /\n {2}remedy: ardia [^\n]*(?=\n|$)/gu;
 const UNCODED_FAILURE = "command_failed";
+const FRONT_LOCK = ".front.lock";
 export const RECORDED_FIXTURE = 9419;
 const DAEMON_METRIC_SETS = ["FLAGS", "READ_FLAGS", "ACT_FLAGS", "CHANGE_FLAGS", "FLOW_FLAGS", "SAFETY_FLAGS", "COUNTS", "ACT_COUNTS", "CHANGE_COUNTS", "FLOW_COUNTS"];
 
@@ -44,6 +45,7 @@ export const RULES: Record<string, string> = {
   "ids-in-answers": "browser string IDs (8+ chars) seen in the transcript become their placeholder inside answer text",
   "session-key": "24-hex session keys in file names and answers become <KEY:session>",
   "tabs-file": "the tab registry's file name hash becomes tabs-<HASH>",
+  "front-lock": "the empty `.front.lock`, which the TypeScript daemon makes the first time a tab is shown (ardia#18962), is left out",
   "file-times": "`pid`, `started`, `at` and any float over 1e9 (epoch seconds) inside the session folder's JSON files become <PID> and <TIME>",
   "read-stamp": "the wall-clock time in `read`'s `[read YYYY-MM-DD HH:MM:SS UTC]` line, and in a page header's `(HTTP 200, read YYYY-MM-DD HH:MM:SS UTC)`, becomes <TIME>",
   "console-detectable": "the `console` capture notice Python ends with `until the session ends)` reads `until the session ends; the page can detect this)`, the TypeScript wording (designed divergence `console-detectable`, row 8)",
@@ -384,6 +386,7 @@ export function fileValue(value: unknown, key?: string): unknown {
 export function files(found: JsonRecord, subs: Subs, ids: Ids, keys: Map<string, string>): JsonRecord {
   const shaped: JsonRecord = {};
   for (const [name, raw] of Object.entries(found)) {
+    if (name === FRONT_LOCK) continue;
     const entry = (isRecord(raw) ? raw : {}) as JsonRecord;
     const clean = keyed(name, keys).replace(TABS_FILE, "tabs-<HASH>");
     const item: JsonRecord = { mode: entry["mode"] ?? null, kind: entry["kind"] ?? null };

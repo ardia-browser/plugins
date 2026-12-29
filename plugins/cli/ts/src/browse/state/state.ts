@@ -465,7 +465,7 @@ export class State extends Refs implements temptabs.TempTabState {
     const caller = this.caller;
     if (caller === null || sameCaller(caller, this.announced) || endpoint === null || endpoint.explicit) return;
     const socket = pairedSocket(endpoint);
-    if (socket !== null && (await announce(socket, caller, undefined, currentSignal()))) this.announced = caller;
+    if (socket !== null && (await announce(socket, caller, endpoint.servedBy ?? null, undefined, currentSignal()))) this.announced = caller;
   }
 
   async disconnect(): Promise<void> {
@@ -476,9 +476,9 @@ export class State extends Refs implements temptabs.TempTabState {
     if (browser !== null) await browser.close();
   }
 
-  async refreshTargets(): Promise<Json[]> {
+  async refreshTargets(timeout?: number): Promise<Json[]> {
     const takenAt = wallSeconds();
-    const raw = (await (this.browser as Browser).send("Target.getTargets"))["targetInfos"];
+    const raw = (await (this.browser as Browser).send("Target.getTargets", null, timeout === undefined ? {} : { timeout }))["targetInfos"];
     const infos = (Array.isArray(raw) ? raw : []).map(record);
     const known = this.targetInfos;
     const pages = infos.flatMap((info) => {
@@ -504,6 +504,8 @@ export class State extends Refs implements temptabs.TempTabState {
     for (const listener of [...this.onNavigated]) listener(targetId, url);
   }
 
+  readonly remembered = new Set<{ target: string; lost: LostTab }>();
+
   asLost(targetId: string): LostTab {
     return {
       target: targetId,
@@ -518,18 +520,19 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   backTo(targetId: string | null): void {
-    try {
-      this.current = targetId;
-    } catch (error) {
-      if (!(error instanceof BrowseError)) throw error;
-      this.currentTarget = targetId;
-    }
+    if (targetId !== this.currentTarget) this.registry.noteUsingSurely(this.instance, targetId);
+    this.currentTarget = targetId;
   }
 
   forgetTarget(targetId: string): void {
     this.usedAt.delete(targetId);
     const page = this.pages.get(targetId);
     const lost = this.asLost(targetId);
+    for (const one of [...this.remembered]) {
+      if (one.target !== targetId) continue;
+      one.lost = lost;
+      this.remembered.delete(one);
+    }
     this.tabWindows.delete(targetId);
     this.pages.delete(targetId);
     if (![...this.pages.values()].some((other) => other.overrides?.has("Ardia.setLeanMode"))) {
@@ -1075,6 +1078,10 @@ export class State extends Refs implements temptabs.TempTabState {
       if (this.pages.get(page.targetId) !== page || !this.targetInfos.has(page.targetId)) throw detachedError(page.url);
       try {
         await page.attach(this.browser as Browser);
+        if (this.pages.get(page.targetId) !== page) {
+          page.dropSession();
+          throw detachedError(page.url);
+        }
         return attempt > 1;
       } catch (error) {
         const ended = error instanceof CdpError && envelopeGone(error);
@@ -1439,12 +1446,12 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   async findTab(ref: string): Promise<string> {
+    if (this.targetInfos.has(ref)) return ref;
     const labelled = this.labels.get(ref);
     if (labelled !== undefined) return labelled;
     for (const [targetId, tab] of this.tabIds) if (tab === ref && this.targetInfos.has(targetId)) return targetId;
     const shared = this.registry.targetOf(this.instance, ref);
     if (shared !== null && this.targetInfos.has(shared)) return shared;
-    if (this.targetInfos.has(ref)) return ref;
     const prefixed = targetByPrefix(this.targetInfos.keys(), ref);
     if (prefixed !== null) return prefixed;
     if (/^[0-9]+$/u.test(ref)) throw new Usage(`Tab ids look like t${ref}, not ${ref}; run \`ardia browse tab\` to list open tabs`, null, "tab_not_found");

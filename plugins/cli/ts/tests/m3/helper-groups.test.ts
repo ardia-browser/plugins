@@ -33,7 +33,7 @@ function helperUnderWatchdog(kind: "encoder" | "group", exit: "watchdog" | "exit
   const start =
     kind === "encoder"
       ? `const { spawnEncoder } = await import(${JSON.stringify(path.join(SOURCE, "browse/capture/record.ts"))}); await spawnEncoder(${JSON.stringify(fake)}, ${JSON.stringify(path.join(dir, "out.webm"))});`
-      : `const { spawnGroup } = await import(${JSON.stringify(path.join(SOURCE, "proc/group.ts"))}); await spawnGroup([${JSON.stringify(fake)}], { stdin: "pipe", stdout: "pipe" });`;
+      : `const { spawnGroup } = await import(${JSON.stringify(path.join(SOURCE, "proc/group.ts"))}); await spawnGroup([${JSON.stringify(fake)}], { stdin: "pipe", stdout: "pipe" }, () => {});`;
   const script = path.join(dir, "daemon.ts");
   fs.writeFileSync(
     script,

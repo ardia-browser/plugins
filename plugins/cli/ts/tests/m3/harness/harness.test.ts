@@ -159,9 +159,22 @@ describe("normalize", () => {
   });
 
   test("every rule is named", () => {
-    for (const rule of ["browser-ids", "message-id", "concurrency", "scratch", "ports", "ids-in-answers", "session-key", "tabs-file", "file-times", "read-stamp", "metrics", "racy-steps",
+    for (const rule of ["browser-ids", "message-id", "concurrency", "scratch", "ports", "ids-in-answers", "session-key", "tabs-file", "front-lock", "file-times", "read-stamp", "metrics", "racy-steps",
       "request-rows", "divergences", "secrets", "error-remedy", "json-error-code", "open-moved-tab"]) {
       expect(Object.keys(RULES)).toContain(rule);
+    }
+  });
+
+  test("the front lock is left out of a run's files and nothing else is", () => {
+    const folder = scratch();
+    try {
+      const empty = path.join(folder, "empty.jsonl");
+      writeFileSync(empty, "");
+      const file = { kind: "file", mode: "0o600" };
+      const found = run({ root: "/tmp/none", transcript: empty, steps: [], files: { ".front.lock": file, "other.lock": file }, subs: {} });
+      expect(found.files).toEqual({ "other.lock": file });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 

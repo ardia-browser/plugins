@@ -51,7 +51,7 @@ test("one control link carries several calls on one connection and says when it 
     return [JSON.stringify({ id, error: { code: "unknown_method", message: "unknown method" } })];
   });
   try {
-    const link = await ControlLink.open(file, null);
+    const link = await ControlLink.open(file, null, null);
     assert.deepEqual(await link.call("devtools.logpoint", { tab: "tab-1" }, 5), { id: "lp-7", label: "[logpoint lp-7]", matchedScript: "https://site/app.js" });
     await assert.rejects(link.call("devtools.clearLogpoint", { id: "lp-7" }, 5), (error: Error) => error instanceof MethodUnknown);
     await assert.rejects(link.call("devtools.styles", {}, 5), (error: Error) => inspectionUnavailable(error));
@@ -194,7 +194,7 @@ test("a control socket that isn't Ardia's fails the link's open instead of hangi
   const file = path.join(root, "ArdiaControl.sock");
   const { server } = await serve(file, (request) => [JSON.stringify({ id: request["id"], result: { app: "Something else" } })]);
   try {
-    await assert.rejects(ControlLink.open(file, null, 2), (error: Error) => error instanceof ControlRefused && error.code === "unreachable");
+    await assert.rejects(ControlLink.open(file, null, null, 2), (error: Error) => error instanceof ControlRefused && error.code === "unreachable");
   } finally {
     server.close();
     rmSync(root, { recursive: true, force: true });

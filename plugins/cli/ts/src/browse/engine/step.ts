@@ -1,9 +1,10 @@
 import { mayRetry, noteReadRetry } from "../act/retry.ts";
-import { Ctx } from "../commands/ctx.ts";
+import { Ctx, wantsShow } from "../commands/ctx.ts";
 import { asksHelp, dispatch } from "../commands/index.ts";
 import { parse } from "../commands/parse.ts";
 import { BrowseError, commandFailure, ConnectionLost, StaleRef, SUPERSEDED } from "../daemon-errors.ts";
 import type { Options, Result } from "../daemon/render.ts";
+import { currentFront, withFront } from "../state/front.ts";
 import type { Ref } from "../state/refs.ts";
 import { withTarget } from "../state/state.ts";
 import { canonical } from "./command.ts";
@@ -30,6 +31,18 @@ async function nestedScriptSource(ctx: Ctx, args: string[]): Promise<string> {
   return (await import("../local.ts")).scriptSource(args, ctx.cwd, (file: string) => ctx.path(file));
 }
 
+async function inTurn<T>(ctx: Ctx, work: () => Promise<T>): Promise<T> {
+  const running = currentFront();
+  if (running !== null) return withFront(running, work);
+  if (!wantsShow(ctx, {})) return work();
+  const front = (await import("../commands/core.ts")).frontFor(ctx);
+  try {
+    return await withFront(front, work);
+  } finally {
+    front.close();
+  }
+}
+
 export async function runCommand(ctx: Ctx, name: string, words: string[], ready: () => Promise<void> = async () => {}): Promise<Ran> {
   try {
     await ready();
@@ -38,7 +51,7 @@ export async function runCommand(ctx: Ctx, name: string, words: string[], ready:
     throw error;
   }
   try {
-    return [await dispatch(ctx, name, words), null];
+    return [await inTurn(ctx, () => dispatch(ctx, name, words)), null];
   } catch (error) {
     const failure = commandFailure(error);
     if (failure) return [null, failure];

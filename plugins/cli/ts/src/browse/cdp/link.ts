@@ -12,6 +12,7 @@ export type EventCallback = (method: string, params: unknown, session: unknown) 
 const OPEN = 1;
 const CLOSE_WAIT = 3;
 export const MAX_IN_FLIGHT = 256;
+export const lateAnswers = { waitSeconds: 300 };
 
 export const linkLog: { problem(what: string, error: unknown): void } = { problem() {} };
 
@@ -184,11 +185,14 @@ function nameOnly(error: unknown): Error {
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 type Pending = { settle(reply: Message): void; fail(error: Error): void };
+type LateHandler = (reply: Message) => void | Promise<void>;
+type Late = { settle: LateHandler; stop(): void; answered: boolean };
 type State = "idle" | "connecting" | "open" | "closing" | "closed";
 
 export class CdpLink {
   readonly pending = new Map<number, Pending>();
   private readonly unanswered = new Set<number>();
+  private readonly late = new Map<number, Late>();
   private readonly backlog: { id: number; start: () => void; lost: () => void }[] = [];
   readonly attaching = new Set<number>();
   private readonly unsent = new Set<number>();
@@ -224,6 +228,10 @@ export class CdpLink {
 
   get endpoint(): string {
     return safeEndpoint(this.url);
+  }
+
+  get awaitsLate(): boolean {
+    return this.late.size > 0;
   }
 
   whenLost(): Promise<void> {
@@ -316,7 +324,7 @@ export class CdpLink {
     return ident;
   }
 
-  async execute(command: Command, timeout: number | null = 60, ident?: number, signal: AbortSignal | null = currentSignal(), untilSent: AbortSignal | null = null): Promise<Message> {
+  async execute(command: Command, timeout: number | null = 60, ident?: number, signal: AbortSignal | null = currentSignal(), untilSent: AbortSignal | null = null, late: LateHandler | null = null): Promise<Message> {
     let consumed = false;
     let id = 0;
     let text: string;
@@ -374,7 +382,12 @@ export class CdpLink {
       signal?.addEventListener("abort", stop, { once: true });
       untilSent?.addEventListener("abort", stop, { once: true });
       const ms = timerMs(timeout);
-      if (ms !== null) stopTimer = later(ms, () => fail(new CommandTimeout(method, timeout as number, sent)));
+      if (ms !== null) {
+        stopTimer = later(ms, () => {
+          if (sent && late !== null) this.awaitLate(id, late);
+          fail(new CommandTimeout(method, timeout as number, sent));
+        });
+      }
       const start = () => {
         if (!this.pending.has(id)) return;
         if (socket.readyState !== OPEN || this.state !== "open") {
@@ -395,6 +408,24 @@ export class CdpLink {
       if (this.hasRoom()) start();
       else this.backlog.push({ id, start, lost: () => {} });
     });
+  }
+
+  private awaitLate(id: number, settle: LateHandler): void {
+    this.late.set(id, { settle, answered: false, stop: later(lateAnswers.waitSeconds * 1000, () => this.late.delete(id)) });
+  }
+
+  private async settleLate(id: number, reply: Message): Promise<void> {
+    const late = this.late.get(id);
+    if (late === undefined || late.answered) return;
+    late.answered = true;
+    try {
+      await late.settle(reply);
+    } catch (error) {
+      report("handling a late CDP answer failed", error);
+    } finally {
+      late.stop();
+      this.late.delete(id);
+    }
   }
 
   withdraw(id: number, error: Error): boolean {
@@ -518,6 +549,7 @@ export class CdpLink {
       const waiting = this.pending.get(id);
       this.pending.delete(id);
       waiting?.settle(message);
+      void this.settleLate(id, message);
       if (this.unanswered.delete(id)) this.pump();
     } else if (typeof message["method"] === "string") {
       this.dispatch(message["method"], message);
@@ -558,6 +590,8 @@ export class CdpLink {
     const waiting = [...this.pending.values()];
     const queued = this.backlog.splice(0);
     this.unanswered.clear();
+    for (const one of this.late.values()) one.stop();
+    this.late.clear();
     for (const one of waiting) one.fail(new ConnectionLost());
     for (const entry of queued) entry.lost();
     this.pending.clear();

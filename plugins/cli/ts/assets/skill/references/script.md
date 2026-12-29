@@ -45,7 +45,7 @@ return await withTabs([
 EOF
 ```
 
-- `openTab(url?, { label?, background? })` -> target-bound `Page` handle (`owned: true`).
+- `openTab(url?, { label?, background?, show? })` -> target-bound `Page` handle (`owned: true`). When a click or key fails with `tab_hidden`, run the script with `--show` (every tab it opens or attaches comes to the front before each input, also with parallel sessions) or pass `show: true` for one tab.
 - `openTabs(urls, opts?)` -> opens all URLs in parallel background tabs and returns `Page[]`.
 - `withTab(url, async (p) => ..., opts?)` -> opens one tab, runs callback, closes tab in `finally`.
 - `withTabs(urls, async (pages) => ..., opts?)` -> opens tabs in parallel, runs callback, closes all in `finally`.

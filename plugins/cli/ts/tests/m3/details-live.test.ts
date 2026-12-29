@@ -47,7 +47,7 @@ describe.skipIf(!CHROME)("read on a page with collapsed <details> against headle
     root = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-details-"));
     fs.mkdirSync(path.join(root, "home"));
     fs.mkdirSync(path.join(root, "data"), { mode: 0o700 });
-    chrome = spawn(CHROME as string, ["--headless", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
+    chrome = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
       stdio: "ignore",
       detached: true,
     });

@@ -189,7 +189,7 @@ export class GroupChild {
   }
 }
 
-export function spawnGroup(argv: readonly string[], options: SpawnOptions = {}): Promise<GroupChild> {
+export function spawnGroup(argv: readonly string[], options: SpawnOptions, listen: (group: GroupChild) => void): Promise<GroupChild> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
     try {
@@ -215,6 +215,7 @@ export function spawnGroup(argv: readonly string[], options: SpawnOptions = {}):
       reject(new HelperUntracked());
       return;
     }
+    listen(group);
     resolve(group);
   });
 }
@@ -236,14 +237,17 @@ export function run(argv: readonly string[], options: RunOptions): Promise<Ran> 
   if (signal?.aborted) return Promise.reject(new RunCancelled());
   const limit = options.limit ?? 64 * 1024 * 1024;
   const grace = (options.grace ?? KILL_GRACE) * 1000;
-  const started = spawnGroup(argv, {
+  const spawning: SpawnOptions = {
     stdin: options.input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-  });
-  return started.then((group) => collect(group, options, limit, grace, signal));
+  };
+  let ran: Promise<Ran>;
+  return spawnGroup(argv, spawning, (group) => {
+    ran = collect(group, options, limit, grace, signal);
+  }).then(() => ran);
 }
 
 function collect(group: GroupChild, options: RunOptions, limit: number, grace: number, signal: AbortSignal | undefined): Promise<Ran> {

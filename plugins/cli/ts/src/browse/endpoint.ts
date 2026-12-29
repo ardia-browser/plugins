@@ -45,6 +45,7 @@ export type Endpoint = {
   readonly active: string | null;
   readonly instance: string | null;
   readonly control?: string | null;
+  readonly servedBy?: number;
 };
 
 export type EndpointConfig = { ws?: unknown; port?: unknown; data_dir?: unknown };
@@ -295,6 +296,7 @@ function endpointOf(record: ControlRecord, port: bigint, token: string, control:
     active: `http://127.0.0.1:${port}/ardia/active?${query}`,
     instance: `${record.pid}:${record.generation ?? 0n}:${record.browser}`,
     control,
+    servedBy: Number(record.pid),
   };
 }
 

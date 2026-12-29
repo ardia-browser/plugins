@@ -132,8 +132,11 @@ export class Decider {
     const bytes = Buffer.from(`${dumps(payload, "spaced")}\n`, "utf8");
     const argv = programArgv(hook.program);
     let child: GroupChild;
+    let answered: Promise<Buffer>;
     try {
-      child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) });
+      child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) }, (started) => {
+        answered = this.output(started);
+      });
     } catch (error) {
       this.log.write(`hook ${hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
       return;
@@ -142,13 +145,14 @@ export class Decider {
       await this.kill(child);
       return;
     }
+    child.child.stdin?.end(bytes);
     const outcome = await new Promise<{ kind: "output"; output: Buffer } | { kind: "timeout" } | { kind: "cancelled" }>((resolve) => {
       const timer = setTimeout(() => resolve({ kind: "timeout" }), Math.max(seconds - MARGIN, 0.01) * 1000);
       controller.stop = () => {
         clearTimeout(timer);
         resolve({ kind: "cancelled" });
       };
-      void this.exchange(child, bytes).then((output) => {
+      void answered.then((output) => {
         clearTimeout(timer);
         resolve({ kind: "output", output });
       });
@@ -164,13 +168,9 @@ export class Decider {
     if (await connection.answer(ident, answer === undefined ? null : answer)) this.answered += 1;
   }
 
-  private exchange(child: GroupChild, payload: Buffer): Promise<Buffer> {
+  private output(child: GroupChild): Promise<Buffer> {
     return new Promise((resolve) => {
-      const stdin = child.child.stdin;
-      if (stdin !== null) {
-        stdin.on("error", () => {});
-        stdin.end(payload);
-      }
+      child.child.stdin?.on("error", () => {});
       const chunks: Buffer[] = [];
       let size = 0;
       let over = false;

@@ -17,6 +17,7 @@ import { controlSocket, socketProblem } from "../state/apptabs.ts";
 import { Element, type Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
 import { Refs } from "../state/refs.ts";
+import { passFront } from "../state/front.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
@@ -122,6 +123,10 @@ type RequestRecord = {
 
 function dict(value: unknown): Json {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+}
+
+function lostSession(error: unknown): boolean {
+  return error instanceof BrowseError && error.code === "tab_detached";
 }
 
 export const activeWatch = new WeakMap<Page, NetworkWatch>();
@@ -274,6 +279,7 @@ export class NetworkWatch {
       }
     } catch (error) {
       if (timeout !== null || error instanceof CdpError || error instanceof Gated) this.enabledHere = false;
+      if (timeout !== null && lostSession(error)) return;
       await this.stop();
       if (error instanceof BrowseError && !(error instanceof ConnectionLost)) return;
       throw error;
@@ -286,10 +292,18 @@ export class NetworkWatch {
   }
 
   async resume(): Promise<void> {
-    if (!this.watching || this.page.networkOn || this.page.networkWatched) return;
-    await this.enable(ARRIVAL_WATCH_TIMEOUT);
-    this.page.networkWatched = true;
-    this.enabledHere = false;
+    if (!this.watching) return;
+    if (!this.page.networkOn && !this.page.networkWatched) {
+      this.enabledHere = false;
+      try {
+        await this.enable(ARRIVAL_WATCH_TIMEOUT);
+      } catch (error) {
+        if (!lostSession(error)) await this.stop();
+        throw error;
+      }
+      this.page.networkWatched = true;
+    }
+    this.counting = true;
   }
 
   busy(): boolean {
@@ -961,6 +975,8 @@ export async function guarded<T>(ctx: Ctx, page: Page, run: () => Promise<T>): P
   } catch (error) {
     if (error instanceof BrowseError) throw refusedRetry(ctx.command, error);
     throw error;
+  } finally {
+    passFront();
   }
 }
 

@@ -325,7 +325,8 @@ mouse position, so a humanized path starts where the last one ended. `ardia brow
   `--session <name>` for independent work. A `read` of named URLs (or URLs on stdin) doesn't queue: it uses its own
   background tabs, so when the session is busy it runs at once in a sibling session `<session>-side`. Coding agents
   ran a long `script` and a `read` in parallel and lost the read after 30 s.
-- **Idle disconnect.** After 30 s with no admitted or queued command, no held key or button and no capture lease
+- **Idle disconnect.** After 30 s with no admitted or queued command, no held key or button, no new tab that Ardia
+  still owes an answer for (up to 5 minutes, so a tab made that late is closed again) and no capture lease
   (console or errors, network log, HAR, route, trace, record, stream, init scripts, emulation; an action's own network
   watch, see Changes after actions, ends with the action and never counts), the daemon drops the
   CDP connection so the control pill goes away, but keeps its state. The next command reconnects: it re-reads and
@@ -663,7 +664,16 @@ without waiting). A hidden tab fails with `code: "tab_hidden"` and the exact
 fix, `[t2] is a background tab, … use: ardia browse tab t2 --show (or open <url> --show)` (`data.use` carries the
 command). `open --show`, `tab new --show`, `tab <id> --show` or `AGENT_BROWSER_SHOW_TAB=1` show the tab
 (`Target.activateTarget`, retried until the page reports visible and the tab target's `embedderData.tabActive` has
-held for 0.3 s, since the app could switch back right after). `scroll` on a hidden tab keeps the
+held for 0.3 s, since the app could switch back right after). A window shows one tab at a time, so with `--show`
+`script`, `repl`, `batch` and single commands also bring their tab to the front right before each input
+(`state/front.ts`). Ardia's own word counts there (`embedderData.tabActive`): a tab it keeps live calls itself
+visible while another one is in front. `tab focus` and `tab clone --foreground` wait for their turn too. Sessions
+take turns through `.front.lock` in the browse folder: a command holds the front until its input is delivered, a held
+key or button keeps it until it is let go, its tab closes or the run ends, and one that waited 15 s goes ahead without
+its turn. A script's `openTab`, `openTabs`, `withTab`, `withTabs` and `attachTab` show each tab too, and
+`{ show: true }` does it for one tab without `--show`. A tab with an emulated viewport is the exception: attached, or
+about to get input, it stays off-screen, because showing it would reload the page. Between inputs another session's
+tab can be in front, so a script that reads `document.visibilityState` may see `hidden`. `scroll` on a hidden tab keeps the
 humanized timing but applies each step with `scrollBy` in the isolated world; `record` and `stream` refuse a hidden
 tab (it paints no frames). The tab probe that picks the active tab on `--port`/`--ws` reads visibility straight after
 attaching, before an engine that keeps attached tabs live has made them visible.
@@ -744,14 +754,22 @@ deliver input there…`. Telemetry: `error_code` `no_session_tab` counts agents 
 picking a tab (it should fall as the skill's `batch "tab active" "snapshot -i"` start spreads), and `tab` commands with
 no error count the picks. `close` and `tab close` close only tabs this session opened, and not one another live session
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
-socket. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+socket. `tab list --profile <name or id>` keeps one profile's tabs; the name is looked up
+as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and MCP's `browser_repl` use it, because a row's
+`profile` is an id. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
 profile, container and cookies, the page's history, session storage and scroll, and the user's tab and window stay as
 they were. The session switches to the copy and owns it, so `tab close` closes it and never the source; a private tab
 is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refused` unless `--fresh` opens the same
-address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
+address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. A copy that has to load its page (`--fresh`,
+or a source still loading its first page) gets as long as `open` gives a page, 25 s unless `AGENT_BROWSER_DEFAULT_TIMEOUT`
+says otherwise, while Ardia lists it without one; any other gets 3 s. That limit includes the time Ardia takes to answer,
+plus at most 1 s for a last look at a page that shows something but keeps loading, and an unanswered look-up doesn't end the wait for a copy last seen loading. If Ardia ends the session's connection to the
+copy meanwhile, the session attaches again. The answer names the address the copy ended on, with `redirected` and
+`requestedUrl` as `open` does. When its page doesn't come, or the clone is
+interrupted, Ardia is asked to close the copy; the answer, or the next command's after an interruption, says if it stays. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
 `tab_asleep`). When a tab's page is replaced, the session follows it only where the app's `targetId` says it went,
 keeping whether it borrowed or opened the tab; otherwise it's `tab_gone` and the agent re-picks. `alert` and `beforeunload`
 dialogs are accepted, as in agent-browser, unless `--no-auto-dialog`. `get cdp-url` refuses any URL that carries a
@@ -2484,6 +2502,10 @@ Ardia).
    socket before greeting it and passes over one served by another process than the control file's `pid` (another Ardia
    with its own profile), so it never pairs one Ardia's DevTools with another's tabs; when only such a socket is there,
    it uses the file's token and drives no app tabs.
+   Every later control call of the session checks the serving process the same way before it says `hello` (`servedBy` in
+   `ts/src/browse/daemon/announce.ts`), also when the token came from the file. If another Ardia answers there, nothing is
+   sent to it. `open --profile` and `tab clone` then fail and say so; a call that only adds detail, such as the app tab ids
+   in `tab list`, leaves it out without a word. `ardia scripts test` checks before it announces itself, too. With `--port` or `--ws` no process is known, so only the user is checked.
    The socket answers `hello` only once it has admitted the program. One it doesn't know, which on Linux is the `ardia`
    command (nothing signs it there), waits unread at Ardia's "A program wants to control Ardia" prompt for up to 60 s.
    The socket commands (`ts/src/control.ts`) wait 70 s for the `hello` answer, so the command doesn't leave (and take the
@@ -3645,6 +3667,8 @@ Its page core (slice D3: `browse/state/page.ts`, `state.ts`, `refs.ts`, `apptabs
   leaves it open. `tab new`, `window new`, `click --new-tab`
   and a script's tab helpers also close the tab they made when its page doesn't load or the command is interrupted, and
   leave the session on the tab it was on. A failed `open` keeps its tab, which is then the session's.
+  When another process keeps the tab registry locked for over 5 s, the session's tab and the end of a close are written
+  down as soon as the lock is free, before any later write of the session (`Registry.owe`).
 - `tab new` and `window new` with global page setup (`--enable`, `--init-script`, `--capture-console`) answer
   `unsupported` until the init-script slice lands, as `open` does.
 - Three more TypeScript-only metric flags, `tab_close_interrupted`, `dialog_dismissed_after_failure` and
@@ -4071,10 +4095,9 @@ The same CLI, with these differences:
   Linux (the Mac's `Chromium/..` parent would be `~/.config` here). The Linux host reads, watches and reports the
   folder with the same contract as the Mac (`ac_linux_user_scripts*.cc`, see [linux-port.md](linux-port.md) › "The
   `ardia` command"); one regular window applies the scripts, and another takes over when it closes.
-- `ardia browse` runs on Linux for opening, reading, snapshots and screenshots, with two gaps. `open --show` and
-  `tab <id> --show` switch Ardia to the tab, but a tab it opened in the background stays hidden to the page, so `click`
-  and typing refuse it with the hidden-tab error. `auth` stores passwords through `/usr/bin/security`, the macOS
-  Keychain tool, which Linux doesn't have.
+- `ardia browse` runs on Linux with one gap: `auth` stores passwords through `/usr/bin/security`, the macOS Keychain
+  tool, which Linux doesn't have. A background tab stays hidden to the page there, so `click` and typing need
+  `--show`, which brings the tab to the front.
 - `ardia computer` runs on x86_64 (Computer use › [On Linux](#on-linux)): no TCC step, a pinned Linux driver, and a
   route to the desktop or to a headless sway agent display (`ardia computer display`). Linux arm64 isn't supported:
   `setup` and every passthrough print `ardia computer: computer use through cua-driver needs macOS or Linux on x86_64
