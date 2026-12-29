@@ -238,11 +238,26 @@ describe("ardia mcp install / uninstall / status", () => {
     expect([command("cursor"), command("antigravity")]).toEqual(["/opt/ardia", "/opt/ardia"]);
   });
 
-  test("Antigravity is found by its config folder, and its empty file and other servers are kept", () => {
-    const paths = sandbox();
-    fs.mkdirSync(path.dirname(paths.antigravity), { recursive: true });
-    fs.writeFileSync(paths.antigravity, "");
+  test("a file Antigravity shares with another client gets the full path once, in any order", () => {
+    const launcher = "/opt/cli/current/bin/ardia";
+    for (const clients of [["cursor", "antigravity"], ["antigravity", "cursor"]] as Client[][]) {
+      const own = sandbox();
+      const paths = { ...own, cursor: own.antigravity };
+      expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.entry?.command)).toEqual([launcher, launcher]);
+      expect(JSON.parse(fs.readFileSync(own.antigravity, "utf8")).mcpServers.ardia.command).toBe(launcher);
+      expect(manage(args("install", { clients }), paths, launcher).map((outcome) => outcome.change)).toEqual(["unchanged", "unchanged"]);
+    }
+  });
+
+  test("Antigravity is found by its config folder, not by .gemini alone, and its empty file and other servers are kept", () => {
+    const home = path.dirname(sandbox().claude);
+    const paths = configPaths({}, home);
     const found = { ...args("install"), clients: null };
+    fs.mkdirSync(path.join(home, ".gemini"));
+    expect(manage(found, paths)).toEqual([]);
+    fs.mkdirSync(path.dirname(paths.antigravity));
+    expect(manage({ ...found, dryRun: true }, paths).map((outcome) => outcome.client)).toEqual(["antigravity"]);
+    fs.writeFileSync(paths.antigravity, "");
     expect(manage(found, paths).map((outcome) => [outcome.client, outcome.change])).toEqual([["antigravity", "added"]]);
     const remote = { serverUrl: "https://example.com/mcp" };
     fs.writeFileSync(paths.antigravity, JSON.stringify({ mcpServers: { remote, ardia: { serverUrl: "https://example.com/ardia" } } }));

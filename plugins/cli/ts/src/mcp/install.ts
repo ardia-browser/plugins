@@ -687,14 +687,15 @@ export function present(paths: Record<Client, string>): Client[] {
 
 export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths(), launcher: string | null = null): Outcome[] {
   const clients = args.clients ?? (args.action === "status" ? [...CLIENTS] : present(paths));
+  const fullPathTarget = clients.includes("antigravity") ? resolveTarget(paths.antigravity) : null;
   const targetFormats = new Map<string, { client: Client; format: "toml" | "json" }>();
   const initialText = new Map<string, string | null>();
   const targetText = new Map<string, string | null>();
   const planned: { client: Client; file: string; target: string; wanted: ServerEntry; edited: { text: string | null; change: Change; entry: ServerEntry | null }; willWrite: boolean }[] = [];
   for (const client of clients) {
     const file = paths[client];
-    const wanted = serverEntry(args.command ?? (client === "antigravity" ? launcher : null));
     const target = resolveTarget(file);
+    const wanted = serverEntry(args.command ?? (target === fullPathTarget ? launcher : null));
     const format = client === "codex" ? "toml" : "json";
     const prior = targetFormats.get(target);
     if (prior !== undefined && prior.format !== format) {
