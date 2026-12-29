@@ -163,22 +163,30 @@ describe("a navigation in a script returns once the page it reached has settled"
     expect(watched(browser).map((one) => one.method)).toEqual(["Network.enable", "Page.navigate"]);
   });
 
-  test("a page that is busy after its session was lost is waited for once, and still opens", async () => {
-    const { state, browser, notes } = arrives(lateFetch, { on: "Network.enable", times: 1 });
+  test.each([1, 2])("a page that is busy after its session was lost is waited for once, and still opens (navigation sent %i times)", async (sends) => {
+    const { state, browser, notes, watching } = arrives(lateFetch, { on: "Network.enable", times: 1 });
     const page = await state.page("TARGET");
     const send = browser.send.bind(browser);
+    const before = watching();
     const waits: unknown[] = [];
+    let navigations = 0;
     browser.send = async (method, params, options = {}) => {
       if (method === "Network.enable") {
         waits.push(options.timeout);
         if (waits.length > 1) throw timeout(method, options.timeout ?? 30);
       }
+      if (method === "Page.navigate") {
+        navigations += 1;
+        if (navigations < sends) throw cdpError(method, "Session with given id not found.");
+      }
       return send(method, params, options);
     };
     await run(state, "open");
     expect(waits).toEqual([1, 1]);
+    expect(navigations).toBe(sends);
     expect(page.unansweredAt).toBe(0);
-    expect(browser.methods()).toContain("Page.navigate");
+    expect(browser.methods()).not.toContain("Network.disable");
+    expect(watching()).toBe(before);
     expect(notes).toEqual([]);
   });
 
