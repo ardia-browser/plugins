@@ -5,12 +5,13 @@ import { connectLocal, controlPipePaths, isWindowsPipe, PipeSocket, type LocalSo
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
+import { hungUp, onceThereIsRoom, saysFull, SOCKET_FULL } from "./full-socket.ts";
 import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid, WINDOWS } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
 import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
-import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir, windowsDataDir } from "./socket-folder.ts";
+import { controlFilePath, firstAccepting, gpuiDataDir, isWindowsInstall, socketOrder, webuiDataDir, windowsDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -35,7 +36,7 @@ const EPERM = 1;
 const EACCES = 13;
 
 export type Failure =
-  | { kind: "unreachable"; message: string; sent: boolean; missing?: true }
+  | { kind: "unreachable"; message: string; sent: boolean; missing?: true; full?: true }
   | { kind: "incompatible"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "method"; code: string; message: string }
@@ -68,6 +69,14 @@ function unreachable(detail?: string): ControlFailure {
   return new ControlFailure({ kind: "unreachable", message: detail === undefined ? NOT_REACHABLE : `${NOT_REACHABLE} (${detail})`, sent: false });
 }
 
+function fullSocket(): ControlFailure {
+  return new ControlFailure({ kind: "unreachable", message: SOCKET_FULL, sent: false, full: true });
+}
+
+function foundFull(error: unknown): boolean {
+  return error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.full === true;
+}
+
 function marked(error: unknown, sent: boolean): unknown {
   if (error instanceof ControlFailure && error.failure.kind === "unreachable") return new ControlFailure({ ...error.failure, sent });
   return error;
@@ -97,6 +106,24 @@ export function dataTarget(dataDir: string | undefined): ControlTarget {
 
 export function targetControlFile(target: ControlTarget): string {
   return controlFilePath(target.root, LINUX, !target.isDefault, WINDOWS, target.fromEnv);
+}
+
+// The installed and environment-selected profiles can share a pipe prefix.
+export async function targetPid(dataDir: string | undefined): Promise<number | null> {
+  if (!WINDOWS) return null;
+  const target = dataTarget(dataDir);
+  if (!isWindowsInstall(target.root)) return null;
+  const { readControlFile, ControlMissing } = await import("./browse/endpoint.ts");
+  try {
+    return Number(readControlFile(targetControlFile(target), undefined, false, target.root).pid);
+  } catch (error) {
+    if (error instanceof ControlMissing) throw new ControlFailure({ kind: "unreachable", message: error.message, sent: false, missing: true });
+    throw unreachable("cannot verify the selected Windows profile");
+  }
+}
+
+export function matchesTarget(socket: LocalSocket, pid: number | null): boolean {
+  return pid === null || (socket instanceof PipeSocket && socket.serverPid === pid);
 }
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
@@ -212,7 +239,8 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       clearTimeout(timer);
       const errno = errnoOf(error);
       socket.destroy();
-      if (isWindowsPipe(path)) reject(errno === ENOENT ? new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${error.message})`, sent: false, missing: true }) : unreachable(error.message));
+      if (hungUp(error)) reject(fullSocket());
+      else if (isWindowsPipe(path)) reject(errno === ENOENT ? new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${error.message})`, sent: false, missing: true }) : unreachable(error.message));
       else if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
       else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
@@ -266,6 +294,7 @@ async function callOn(connection: Connection, method: string, params: Value | un
     if (!(error instanceof Stop)) throw error;
     if (error.kind === "interrupted") throw new ControlFailure({ kind: "interrupted" });
     if (error.kind === "too_long") throw new ControlFailure({ kind: "method", code: "bad_request", message: error.reason });
+    if (error.kind === "turned_away" && saysFull(error.reason)) throw fullSocket();
     if (error.kind === "turned_away") throw new ControlFailure({ kind: "unreachable", message: turnedAwayText(error.code, error.reason), sent: false });
     throw new ControlFailure({ kind: "unreachable", message: `${NOT_REACHABLE} (${error.reason})`, sent: error.kind !== "closed" });
   }
@@ -279,6 +308,7 @@ async function callOn(connection: Connection, method: string, params: Value | un
 }
 
 export function turnedAwayText(code: string, message: string): string {
+  if (saysFull(message)) return SOCKET_FULL;
   return code === "refused" ? `Ardia didn't let this program control it (${message})` : `${NOT_REACHABLE} (${message})`;
 }
 
@@ -403,15 +433,33 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
       remote?.close();
     }
   }
+  let working = false;
+  return onceThereIsRoom(
+    () =>
+      localSession(dataDir, wait, watch, (session) => {
+        working = true;
+        return work(session);
+      }),
+    (error) => !working && foundFull(error),
+  );
+}
+
+async function localSession<T>(dataDir: string | undefined, wait: HelloWait, watch: StartupWatch, work: (session: Session) => Promise<T>): Promise<T> {
   const { path, socket } = await whileStarting(
-    (seen) => {
+    async (seen) => {
       if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      const pid = await targetPid(dataDir);
       const candidates = socketFiles(dataDir);
       return firstAccepting(
         candidates,
         async (path) => {
           checkSocket(path, candidates, seen);
-          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen) };
+          const socket = await connectSocket(path, CONNECT_TIMEOUT, candidates, seen);
+          if (!matchesTarget(socket, pid)) {
+            socket.destroy();
+            throw unreachable("another Windows profile answered");
+          }
+          return { path, socket };
         },
         (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
       );

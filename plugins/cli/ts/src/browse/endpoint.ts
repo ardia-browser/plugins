@@ -9,7 +9,7 @@ import { codeOf, errnoOf, LINUX, uid, WINDOWS } from "../paths.ts";
 import { addSecret, redact } from "../redact.ts";
 import { connectAt, openPath, peerPid, peerUid, socketInfoAt, strerror } from "../libc.ts";
 import { announcePath, announcePaths, SOCKET_FILE } from "./daemon/announce.ts";
-import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
+import { ControlRefused, controlGrant, MethodUnknown, NotConnected, OtherInstance, releaseControlGrant, SocketFull, socketProblem, UnsafeSocket } from "./state/apptabs.ts";
 import { closeFd, readFdUpTo } from "./paths.ts";
 import { Cancelled, checkCancelled, currentSignal } from "./cdp/cancel.ts";
 import { CONTROL_FILE, controlFilePath, firstAccepting } from "../socket-folder.ts";
@@ -47,6 +47,7 @@ export type Endpoint = {
   readonly active: string | null;
   readonly instance: string | null;
   readonly control?: string | null;
+  readonly servedBy?: number;
 };
 
 export type EndpointConfig = { ws?: unknown; port?: unknown; data_dir?: unknown };
@@ -298,6 +299,7 @@ function endpointOf(record: ControlRecord, port: bigint, token: string, control:
     active: `http://127.0.0.1:${port}/ardia/active?${query}`,
     instance: `${record.pid}:${record.generation ?? 0n}:${record.browser}`,
     control,
+    servedBy: Number(record.pid),
   };
 }
 
@@ -327,8 +329,12 @@ function grantedEndpoint(answer: unknown): { port: bigint; token: string; genera
   return { port, token, generation };
 }
 
+function neverConnected(error: unknown): boolean {
+  return error instanceof NotConnected && !(error instanceof SocketFull && error.afterBreak);
+}
+
 function passedOver(error: unknown): boolean {
-  return error instanceof NotConnected || error instanceof UnsafeSocket;
+  return neverConnected(error) || error instanceof UnsafeSocket;
 }
 
 export async function fromControl(
@@ -366,14 +372,15 @@ export async function fromControl(
       passedOver,
     );
   } catch (thrown) {
-    const error = thrown instanceof NotConnected && used.unsafe !== null ? used.unsafe : thrown;
+    const error = neverConnected(thrown) && used.unsafe !== null ? used.unsafe : thrown;
     if (error instanceof Cancelled) throw error;
     if (!(error instanceof ControlRefused)) throw error;
-    if (error instanceof MethodUnknown || (!WINDOWS && error instanceof NotConnected && record.token !== null)) {
+    if (error instanceof MethodUnknown || (!WINDOWS && neverConnected(error) && record.token !== null)) {
       if (record.token === null) throw new EndpointError(`${NOT_REACHABLE} (${record.label} has no valid token)`);
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
-    if (error instanceof NotConnected && candidates.every((candidate) => (isWindowsPipe(candidate) ? missing.has(candidate) : socketProblem(candidate) === "missing"))) {
+    if (error instanceof SocketFull) throw new EndpointError(error.message);
+    if (error instanceof NotConnected && candidates.every((candidate) => isWindowsPipe(candidate) ? missing.has(candidate) : socketProblem(candidate) === "missing")) {
       throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);

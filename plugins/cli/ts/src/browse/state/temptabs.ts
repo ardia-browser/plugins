@@ -3,7 +3,7 @@ import { Cancelled, currentSignal, sleep, untilCancelled, withSignal } from "../
 import { log } from "../daemon/log.ts";
 import { BrowseError, Gated, OutcomeUnknown } from "../daemon-errors.ts";
 import { tokenHex } from "../tokens.ts";
-import { type Instance, nonceOf, type Registry } from "./registry.ts";
+import { type Instance, lockBusy, nonceOf, type Registry } from "./registry.ts";
 import type { Listener } from "./state.ts";
 
 export const CLOSE_TIMEOUT = 3.0;
@@ -117,22 +117,25 @@ export async function create(state: TempTabState, owned: string[]): Promise<stri
   const nonce = slot === null ? tokenHex(14) : nonceOf(slot);
   return settleThenCancel(async () => {
     let result: Record<string, unknown>;
-    const sending = (state.browser as Browser).send("Target.createTarget", { url: markerUrl(nonce), background: true }, { signal: null });
+    const arrived = async (late: Record<string, unknown> | null) => {
+      if (late === null) {
+        giveBack(state, slot);
+        return;
+      }
+      counters.lateCreatesClosed += 1;
+      log.warning(`a temporary tab arrived after its command gave up; closing it (${counters.lateCreatesClosed} so far)`);
+      const closing = mustClose(state, String(late["targetId"]));
+      giveBack(state, slot);
+      await closing;
+    };
+    const sending = (state.browser as Browser).send("Target.createTarget", { url: markerUrl(nonce), background: true }, { signal: null, late: arrived });
     try {
       result = await untilCancelled(sending);
     } catch (error) {
       if (error instanceof Cancelled) {
-        sending.then(
-          (late) => {
-            counters.lateCreatesClosed += 1;
-            log.warning(`a temporary tab arrived after its command gave up; closing it (${counters.lateCreatesClosed} so far)`);
-            mustClose(state, String(late["targetId"]));
-            giveBack(state, slot);
-          },
-          (failure: unknown) => {
-            if (!(failure instanceof OutcomeUnknown)) giveBack(state, slot);
-          },
-        );
+        sending.then(arrived, (failure: unknown) => {
+          if (!(failure instanceof OutcomeUnknown)) giveBack(state, slot);
+        });
         throw error;
       }
       if (!(error instanceof OutcomeUnknown)) giveBack(state, slot);
@@ -210,20 +213,20 @@ async function closeQueued(state: TempTabState, targetId: string): Promise<boole
   return closed;
 }
 
-export function mustClose(state: TempTabState, targetId: string, reserved = false): void {
+export function mustClose(state: TempTabState, targetId: string, reserved = false): Promise<void> {
   if (reserved) state.reservedCloses?.add(targetId);
   state.mustClose.add(targetId);
   const task = state.mustCloseTask;
-  if (task === null || task.done) {
-    const stop = new AbortController();
-    const entry = { done: false, stop, finished: Promise.resolve() };
-    entry.finished = withSignal(stop.signal, () => retryCloses(state))
-      .catch(() => {})
-      .finally(() => {
-        entry.done = true;
-      });
-    state.mustCloseTask = entry;
-  }
+  if (task !== null && !task.done) return task.finished;
+  const stop = new AbortController();
+  const entry = { done: false, stop, finished: Promise.resolve() };
+  entry.finished = withSignal(stop.signal, () => retryCloses(state))
+    .catch(() => {})
+    .finally(() => {
+      entry.done = true;
+    });
+  state.mustCloseTask = entry;
+  return entry.finished;
 }
 
 export async function closeUntracked(state: TempTabState, targetId: string): Promise<boolean> {
@@ -240,12 +243,17 @@ export async function closeUntracked(state: TempTabState, targetId: string): Pro
   }
 }
 
+function openWhileLocked(error: unknown): false {
+  if (lockBusy(error)) return false;
+  throw error;
+}
+
 async function retryCloses(state: TempTabState): Promise<void> {
   const pending = state.mustClose;
   let delay = RETRY_FIRST;
   while (pending.size > 0) {
     for (const targetId of [...pending]) {
-      if (await closeQueued(state, targetId)) {
+      if (await closeQueued(state, targetId).catch(openWhileLocked)) {
         pending.delete(targetId);
         state.reservedCloses?.delete(targetId);
         state.forgetTarget(targetId);
@@ -280,17 +288,15 @@ export async function drain(state: TempTabState): Promise<void> {
       if (state.connected) await closeMarked(state, state.registry.nonces(state.instance), false);
     });
   } catch (error) {
-    if (!(error instanceof Cancelled)) throw error;
+    if (!(error instanceof Cancelled) && !lockBusy(error)) throw error;
   } finally {
     clearTimeout(timer);
   }
-  for (const targetId of [...pending]) {
-    try {
-      state.registry.noteTemporary(state.instance, targetId);
-    } catch {
-      continue;
-    }
-    pending.delete(targetId);
+  try {
+    state.registry.leaveToNextSession(state.instance, [...pending]);
+    pending.clear();
+  } catch (error) {
+    log.exception("recording the tabs left to close failed", error);
   }
 }
 

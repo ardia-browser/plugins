@@ -51,7 +51,7 @@ test("an error answer to hello rejects the open and closes the socket", async ()
   const file = path.join(root, "ArdiaControl.sock");
   const { server, closed } = await serve(file, (request, socket) => reply(socket, request["id"], { error: { code: "refused", message: "not you" } }));
   try {
-    await assert.rejects(ControlLink.open(file, null, 5), (error: Error) => error instanceof ControlRefused);
+    await assert.rejects(ControlLink.open(file, null, null, 5), (error: Error) => error instanceof ControlRefused);
     await until(() => closed() === 1);
   } finally {
     server.close();

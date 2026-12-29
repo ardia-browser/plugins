@@ -178,7 +178,7 @@ function running(pid: number): boolean {
 
 async function assertTreeStops(leaderExits: boolean, forgotten = false): Promise<void> {
   const code = `
-    for await (const start of process.stdin) break;
+
     const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
       stdio: ["ignore", "ignore", "ignore"],
       detached: true,
@@ -188,12 +188,11 @@ async function assertTreeStops(leaderExits: boolean, forgotten = false): Promise
     if (${leaderExits}) process.exit(0);
     setInterval(() => {}, 1000);
   `;
-  const group = await spawnGroup([process.execPath, "-e", code], { stdin: "pipe", stdout: "pipe" });
+  const group = await spawnGroup([process.execPath, "-e", code], { stdout: "pipe" }, () => {});
   const lines = createInterface({ input: group.child.stdout! });
   let descendant: number | undefined;
   try {
     const ready = once(lines, "line");
-    group.child.stdin!.end("start\n");
     const [line] = await ready;
     descendant = Number(line);
     expect(Number.isSafeInteger(descendant) && descendant > 0).toBe(true);
@@ -256,7 +255,7 @@ async function assertJobStaysOpenAfter(finish: () => Promise<void>): Promise<voi
 }
 
 async function finishEmptyHook(): Promise<void> {
-  const hook = await spawnGroup([process.execPath, "-e", ""]);
+  const hook = await spawnGroup([process.execPath, "-e", ""], {}, () => {});
   await hook.closed;
   hook.forget();
 }
@@ -276,10 +275,10 @@ windows("a job Windows can't count stays open until it can", async () => {
   });
 }, 10_000);
 
-windows("Windows taskkill fallback terminates the real tree when job assignment is denied", async () => {
+windows("Windows refuses to start the helper when job assignment is denied", async () => {
   const assign = spyOn(WindowsJob.prototype, "assign").mockImplementation(() => false);
   try {
-    await assertTreeStops(false);
+    await expect(finishEmptyHook()).rejects.toThrow("track");
   } finally {
     assign.mockRestore();
   }
@@ -651,7 +650,7 @@ windows("a control link notices when Ardia closes its pipe", async () => {
     });
   }, (error) => { throw error; });
   try {
-    const link = await ControlLink.open(pipe, null);
+    const link = await ControlLink.open(pipe, null, process.pid);
     const closed = new Promise<void>((done) => link.onClose(done));
     const waiting = link.call("ping", null, 60).catch((error: unknown) => error);
     await closed;

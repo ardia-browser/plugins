@@ -126,7 +126,7 @@ describe.skipIf(!CHROME)("snapshot shaping against headless Chrome", () => {
     fs.mkdirSync(path.join(root, "home"));
     fs.mkdirSync(path.join(root, "data"), { mode: 0o700 });
     pagePort = await serve();
-    chrome = spawn(CHROME as string, ["--headless", "--no-first-run", "--site-per-process", "--remote-debugging-port=0", `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
+    chrome = spawn(CHROME as string, ["--headless", "--disable-renderer-backgrounding", "--no-first-run", "--site-per-process", "--remote-debugging-port=0", `--user-data-dir=${path.join(root, "profile")}`, "about:blank"], {
       stdio: "ignore",
       detached: true,
     });

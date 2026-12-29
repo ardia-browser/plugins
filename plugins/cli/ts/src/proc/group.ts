@@ -2,6 +2,8 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import os from "node:os";
 import { registerGroup, strerror, unregisterGroup } from "../libc.ts";
+import { isCompiledPath } from "../install.ts";
+import { JOB_ARGUMENT } from "../flush-argument.ts";
 import { WindowsJob } from "../windows.ts";
 
 const WINDOWS = process.platform === "win32";
@@ -219,12 +221,16 @@ export class GroupChild {
   }
 }
 
-export function spawnGroup(argv: readonly string[], options: SpawnOptions = {}): Promise<GroupChild> {
+export function spawnGroup(argv: readonly string[], options: SpawnOptions, listen: (group: GroupChild) => void): Promise<GroupChild> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
     const job = WINDOWS ? WindowsJob.create() : undefined;
+    if (WINDOWS && !job) return reject(new HelperUntracked());
     try {
-      child = spawn(argv[0] as string, argv.slice(1), {
+      const entry = isCompiledPath(import.meta.path) ? [] : [join(import.meta.dir, "..", "main.ts")];
+      const command = job ? [process.execPath, ...entry, JOB_ARGUMENT, job.name, ...argv] : argv;
+      child = spawn(command[0] as string, command.slice(1), {
+        windowsHide: true,
         stdio: [options.stdin ?? "ignore", options.stdout ?? "ignore", options.stderr ?? "ignore"],
         env: options.env ?? process.env,
         shell: false,
@@ -242,14 +248,22 @@ export function spawnGroup(argv: readonly string[], options: SpawnOptions = {}):
       return;
     }
     child.on("error", () => {});
-    if (job?.assign(child.pid)) JOBS.set(child.pid, job);
-    else job?.close();
+    if (job) {
+      if (!job.assign(child.pid)) {
+        child.kill("SIGKILL");
+        job.close();
+        reject(new HelperUntracked());
+        return;
+      }
+      JOBS.set(child.pid, job);
+    }
     const group = new GroupChild(child, child.pid);
     if (!tracked(child.pid)) {
       group.untracked();
       reject(new HelperUntracked());
       return;
     }
+    listen(group);
     resolve(group);
   });
 }
@@ -271,14 +285,17 @@ export function run(argv: readonly string[], options: RunOptions): Promise<Ran> 
   if (signal?.aborted) return Promise.reject(new RunCancelled());
   const limit = options.limit ?? 64 * 1024 * 1024;
   const grace = (options.grace ?? KILL_GRACE) * 1000;
-  const started = spawnGroup(argv, {
+  const spawning: SpawnOptions = {
     stdin: options.input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-  });
-  return started.then((group) => collect(group, options, limit, grace, signal));
+  };
+  let ran: Promise<Ran>;
+  return spawnGroup(argv, spawning, (group) => {
+    ran = collect(group, options, limit, grace, signal);
+  }).then(() => ran);
 }
 
 function collect(group: GroupChild, options: RunOptions, limit: number, grace: number, signal: AbortSignal | undefined): Promise<Ran> {

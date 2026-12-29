@@ -147,6 +147,19 @@ pack() {
   printf '%s\n' "$out/$tarball"
 }
 
+check_windows_arch() {
+  [ -n "$suffix" ] || return 0
+  case $platform in
+    windows-arm64) machine=aa64 ;;
+    windows-x64) machine=8664 ;;
+  esac
+  for program in "$root/bin/ardia.exe" "$root/libexec/esbuild.exe"; do
+    pe=$(od -An -tu4 -j60 -N4 "$program")
+    actual=$(od -An -tx2 -j"$((pe + 4))" -N2 "$program" | tr -d '[:space:]')
+    [ "$actual" = "$machine" ] || { echo "build.sh: $program has PE machine $actual, expected $machine for $platform" >&2; exit 1; }
+  done
+}
+
 if [ -n "$from" ]; then
   from=$(cd "$from" && pwd)
   mkdir -p "$out"
@@ -157,6 +170,7 @@ if [ -n "$from" ]; then
   mkdir "$root"
   cp -pR "$from/bin" "$from/libexec" "$root/"
   mkdir "$root/.leases"
+  check_windows_arch
   check_pair "$root" "$from"
   [ "$("$root/libexec/esbuild$suffix" --version)" = "$esbuild_version" ] || { echo "build.sh: the esbuild in $from doesn't run" >&2; exit 1; }
   pack
@@ -198,17 +212,7 @@ chmod 755 "$root/libexec/esbuild$suffix"
 rm -rf "$work/esbuild"
 [ "$("$root/libexec/esbuild$suffix" --version)" = "$esbuild_version" ] || { echo "build.sh: the bundled esbuild doesn't run" >&2; exit 1; }
 
-if [ -n "$suffix" ]; then
-  case $platform in
-    windows-arm64) machine=aa64 ;;
-    windows-x64) machine=8664 ;;
-  esac
-  for program in "$root/bin/ardia.exe" "$root/libexec/esbuild.exe"; do
-    pe=$(od -An -tu4 -j60 -N4 "$program")
-    actual=$(od -An -tx2 -j"$((pe + 4))" -N2 "$program" | tr -d '[:space:]')
-    [ "$actual" = "$machine" ] || { echo "build.sh: $program has PE machine $actual, expected $machine for $platform" >&2; exit 1; }
-  done
-fi
+check_windows_arch
 
 probe=$work/probe.js
 printf 'process.stdout.write("runtime-switch-open")\n' >"$probe"

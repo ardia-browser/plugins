@@ -165,7 +165,7 @@ describe("registration needs the addon", () => {
     fs.writeFileSync(
       script,
       `const { spawnGroup, HelperUntracked } = await import(${JSON.stringify(path.join(SOURCE, "proc/group.ts"))});\n` +
-        `const outcome = await spawnGroup(["/bin/sh", "-c", "echo $$ > ${pidFile}; exec sleep 30"]).then(() => "spawned", (error) => (error instanceof HelperUntracked ? "untracked" : String(error)));\n` +
+        `const outcome = await spawnGroup(["/bin/sh", "-c", "echo $$ > ${pidFile}; exec sleep 30"], {}, () => {}).then(() => "spawned", (error) => (error instanceof HelperUntracked ? "untracked" : String(error)));\n` +
         `console.log(outcome);\nprocess.exit(0);\n`,
     );
     const done = spawnSync(process.execPath, [script], { encoding: "utf8", timeout: 20000 });

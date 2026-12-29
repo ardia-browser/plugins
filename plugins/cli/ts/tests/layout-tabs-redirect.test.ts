@@ -275,4 +275,53 @@ describe("REPL openOrAttachTab, focusTab, checkLayout, and redirect metadata", (
     });
     expect(requests.some((r) => Array.isArray(r["argv"]) && r["argv"][0] === "tab" && r["argv"][1] === "new" && r["argv"].includes("--profile"))).toBe(true);
   });
+
+  test("every way a script opens a tab passes the profile on", async () => {
+    const { requests, result } = await runMock(
+      `
+        const profile = 'Agents';
+        await openTab('https://example.com/1', { profile });
+        await openTabs(['https://example.com/2', 'https://example.com/3'], { profile });
+        await withTab('https://example.com/4', () => null, { profile });
+        await withTabs(['https://example.com/5'], () => null, { profile });
+        await openOrAttachTab('https://example.com/6', { profile });
+        await page.context().newPage('https://example.com/7', { profile });
+        return 'opened';
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "list") return { ok: true, text: "", data: { tabs: [] } };
+        if (argv[0] === "tab" && argv[1] === "new") {
+          const at = String(argv[2]).slice(-1);
+          return { ok: true, text: "", data: { tabId: `t${at}`, targetId: `T${at}`, url: argv[2], owned: true } };
+        }
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result).toMatchObject({ kind: "done", value: "opened" });
+    const opened = requests.map((request) => request["argv"] as string[]).filter((argv) => argv?.[0] === "tab" && argv[1] === "new");
+    expect(opened.map((argv) => argv[2]).sort()).toEqual([1, 2, 3, 4, 5, 6, 7].map((at) => `https://example.com/${at}`));
+    for (const argv of opened) expect(argv.slice(argv.indexOf("--profile"), argv.indexOf("--profile") + 2)).toEqual(["--profile", "Agents"]);
+  });
+
+  test("openOrAttachTab takes the open tab of a profile given by its name", async () => {
+    const rows = [
+      { tabId: "t1", targetId: "T1", url: "https://localhost:3000/app", title: "App", profile: "p-personal" },
+      { tabId: "t2", targetId: "T2", url: "https://localhost:3000/app", title: "App", profile: "p-work" },
+    ];
+    const { requests, result } = await runMock(
+      `
+        const work = await openOrAttachTab('https://localhost:3000/app', { profile: 'Work' });
+        const listed = await listTabs({ profile: 'Work' });
+        return { reused: work.reused, targetId: work.targetId, listed: listed.map((tab) => tab.tabId), all: (await listTabs()).length, takes: listTabs.length };
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "list") return { ok: true, text: "", data: { tabs: argv[2] === "--profile" && argv[3] === "Work" ? [rows[1]] : rows } };
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result).toMatchObject({ kind: "done", value: { reused: true, targetId: "T2", listed: ["t2"], all: 2, takes: 1 } });
+    expect(requests.some((request) => (request["argv"] as string[])?.[1] === "new")).toBe(false);
+  });
 });

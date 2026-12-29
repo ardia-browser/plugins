@@ -4,7 +4,7 @@ import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
 import { fstatSync } from "node:fs";
 import { dataRoot, installedDataDir } from "../control.ts";
-import { LINUX, WINDOWS } from "../paths.ts";
+import { LINUX, realpath, WINDOWS } from "../paths.ts";
 import { isWindowsInstall } from "../socket-folder.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
@@ -208,7 +208,10 @@ export function endpointKey(endpoint: Endpoint, root: string, environment: NodeJ
     if (!(error instanceof EndpointError)) throw error;
     return `port:${environment["ARDIA_PORT"]}`;
   }
-  if (found === null) return namesInstalledFolder(endpoint, root, environment) ? `token-named:${root}` : `token:${root}`;
+  if (found === null) {
+    const key = WINDOWS ? realpath(root).toLowerCase() : root;
+    return namesInstalledFolder(endpoint, root, environment) ? `token-named:${key}` : `token:${key}`;
+  }
   return found.kind === "ws" ? wsKey(found.url) : `port:${found.port}`;
 }
 

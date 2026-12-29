@@ -140,6 +140,7 @@ replays in any block.
 | `ids-in-answers` | browser string IDs (8+ characters) seen in the transcript become their placeholder inside answer text |
 | `session-key` | 24-hex session keys in file names and answers become `<KEY:session>` |
 | `tabs-file` | the tab registry's file name hash becomes `tabs-<HASH>` |
+| `front-lock` | the empty `.front.lock`, made the first time a tab is shown, is left out |
 | `file-times` | `pid`, `started`, `at` and epoch-second floats in the session folder's JSON files become `<PID>` and `<TIME>` |
 | `read-stamp` | the time in `read`'s `[read … UTC]` line and in a page header's `(HTTP 200, read …)` becomes `<TIME>` |
 | `console-detectable` | the recorded `console` notice reads with the TypeScript ending, `…; the page can detect this)` |
@@ -169,7 +170,7 @@ replays in any block.
 recorded, with the recorded form, the current one, why, and its ardia#2812 row or decision. `world-handle`,
 `oopif-auto-attach`, `temp-tab-marker` and `shadow-pierce` always apply; the rest (`busy-probe-isolated`,
 `console-detectable`, `eval-isolated`, `script-isolated`, `permission-overrides`, `error-remedy`, `json-error-code`, `open-moved-tab`,
-`editing-commands`) only when a scenario names them in `divergences`, and `busy-probe-isolated` also in a `drop` or
+`editing-commands`, `arrival-network`) only when a scenario names them in `divergences`, and `busy-probe-isolated` also in a `drop` or
 `stop` fault run. An unknown name fails the run.
 
 ## Replay

@@ -50,10 +50,12 @@ export function encoderArgv(ffmpeg: string, target: string): string[] {
 }
 
 export async function spawnEncoder(ffmpeg: string, target: string): Promise<Encoder> {
-  const group = await spawnGroup(encoderArgv(ffmpeg, target), { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
-  const encoder: Encoder = { group, stderr: [], status: null };
-  group.child.stdin?.on("error", () => {});
-  group.child.stderr?.on("data", (chunk: Buffer) => encoder.stderr.push(chunk));
+  const stderr: Buffer[] = [];
+  const group = await spawnGroup(encoderArgv(ffmpeg, target), { stdin: "pipe", stdout: "ignore", stderr: "pipe" }, ({ child }) => {
+    child.stdin?.on("error", () => {});
+    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+  });
+  const encoder: Encoder = { group, stderr, status: null };
   void group.closed.then((status) => {
     encoder.status = status;
     group.forget();

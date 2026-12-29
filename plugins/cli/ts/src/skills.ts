@@ -1,3 +1,4 @@
+import { withWindowsMutex } from "./windows.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, win32 } from "node:path";
@@ -318,31 +319,40 @@ function writePack(folder: string, previous: string[], pack: Map<string, Buffer>
   commitPack(folder, SKILL_DIRS, previous, files.map((name) => [name, pack.get(name) as Buffer]), MARKER, markerText(written), markerText(claim));
 }
 
+function withSkillLock(folder: string, write: () => void): void {
+  if (WINDOWS) withWindowsMutex(folder, write);
+  else write();
+}
+
 function installInto(folder: string, companions: Value | undefined, adopt = false, replace = false): void {
-  safeParent(folder, SKILL_DIRS, true);
-  let previous: string[] = [];
-  let chosen = companions;
-  const owned = present(folder) ? ownedFiles(folder, adopt) : undefined;
-  if (owned !== undefined) {
-    previous = owned;
-    if (chosen === undefined) chosen = readMarker(folder)?.get("companions");
-  } else if (present(folder) && !replace) {
-    throw new SkillError(`${folder} exists and isn't a copy ardia installed; move it away, or replace that folder with --replace`);
-  }
-  const marker: JsonObject = object([
-    ["vendor", "ardia"],
-    ["version", cliVersion()],
-    ["hash", packHash()],
-  ]);
-  if (Array.isArray(chosen)) marker.set("companions", chosen.filter((name) => typeof name === "string" && COMPANIONS.includes(name)));
-  writePack(folder, previous, shipped(), marker);
+  withSkillLock(folder, () => {
+    safeParent(folder, SKILL_DIRS, true);
+    let previous: string[] = [];
+    let chosen = companions;
+    const owned = present(folder) ? ownedFiles(folder, adopt) : undefined;
+    if (owned !== undefined) {
+      previous = owned;
+      if (chosen === undefined) chosen = readMarker(folder)?.get("companions");
+    } else if (present(folder) && !replace) {
+      throw new SkillError(`${folder} exists and isn't a copy ardia installed; move it away, or replace that folder with --replace`);
+    }
+    const marker: JsonObject = object([
+      ["vendor", "ardia"],
+      ["version", cliVersion()],
+      ["hash", packHash()],
+    ]);
+    if (Array.isArray(chosen)) marker.set("companions", chosen.filter((name) => typeof name === "string" && COMPANIONS.includes(name)));
+    writePack(folder, previous, shipped(), marker);
+  });
 }
 
 function noteCompanions(folder: string, names: string[]): void {
-  const data = readMarker(folder);
-  if (data === undefined) return;
-  data.set("companions", names);
-  replaceFile(folder, SKILL_DIRS, MARKER, markerText(data));
+  withSkillLock(folder, () => {
+    const data = readMarker(folder);
+    if (data === undefined) return;
+    data.set("companions", names);
+    replaceFile(folder, SKILL_DIRS, MARKER, markerText(data));
+  });
 }
 
 function companionFolder(folder: string): string {

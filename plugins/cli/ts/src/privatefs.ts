@@ -1,3 +1,4 @@
+import { privateWindows } from "./windows.ts";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { closePath, openPath, O_DIRECTORY, flock, listAt, mkdirAt, type Name, openAt, openFileAt, renameAt, sizeAt as statSizeAt, unlinkAt } from "./libc.ts";
@@ -48,6 +49,7 @@ function openDir(open: () => number, label: string): Dir {
 function checkPrivateDir(fd: number, label: string): void {
   const info = fs.fstatSync(fd);
   if (!info.isDirectory()) throw new PathError(`${label} isn't a folder`);
+  if (WINDOWS && !privateWindows(fd)) throw new PathError(`${label} must be a private folder of yours`);
   if (!WINDOWS && info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
   if (!WINDOWS && (info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
 }
@@ -91,7 +93,7 @@ export function openPrivate(root: string, parts: string[], create: boolean): Dir
 export function openChildDir(dir: Dir, name: string, checkMode: boolean): Dir {
   const child = openChild(dir, name, true);
   const info = fs.fstatSync(child.fd);
-  if (!info.isDirectory() || (!WINDOWS && (info.uid !== uid() || (checkMode && (info.mode & 0o022) !== 0)))) {
+  if (!info.isDirectory() || (WINDOWS ? !privateWindows(child.fd) : info.uid !== uid() || (checkMode && (info.mode & 0o022) !== 0))) {
     closeDir(child);
     throw new PathError(`${name} isn't a private folder of yours`);
   }

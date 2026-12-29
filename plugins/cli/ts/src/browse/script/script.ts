@@ -18,9 +18,11 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, re
 import { randomBytes } from "node:crypto";
 import nodePath from "node:path";
 import { defaultPath } from "../media/paths.ts";
-import { describeRedirect, newTab, pageTitle, PROFILE_NEEDS_NAME } from "../commands/core.ts";
+import { describeRedirect, frontFor, newTab, pageTitle, PROFILE_NEEDS_NAME, showInPlace } from "../commands/core.ts";
+import { openingTab } from "../commands/opening.ts";
 import { fillFormBatch } from "../commands/act.ts";
 import { closeTab } from "../commands/tabs.ts";
+import { type Front, withFront } from "../state/front.ts";
 import { record } from "../state/records.ts";
 import { type State, withTarget } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -433,6 +435,7 @@ class Regate extends Error {}
 
 export class ScriptRun {
   readonly gate = new Gate();
+  private ownFront: Front | null = null;
   readonly targetGates = new Map<string, Gate>();
   readonly runLimit = new RunSemaphore();
   readonly openedInRun = new Set<string>();
@@ -464,6 +467,11 @@ export class ScriptRun {
   private readonly adopting = new SharedWait(() => this.signal);
 
   constructor(readonly ctx: Ctx, readonly runner: Runner) {}
+
+  get front(): Front {
+    this.ownFront ??= frontFor(this.ctx);
+    return this.ownFront;
+  }
 
   async adoptActiveTab(): Promise<boolean> {
     if (!this.repl) return false;
@@ -715,7 +723,7 @@ function confirmedClosed(state: State): Map<string, ClosedTab> {
 }
 
 async function serveParallelOpenTab(run: ScriptRun, words: string[], index: number, activateRequested: boolean, keepBackground: boolean): Promise<Answer> {
-  const [options, args] = parse(words.slice(2), { "--label": "value", "--profile": "value", "--background": "bool", "--lean": "bool", "--instant-motion": "bool" });
+  const [options, args] = parse(words.slice(2), { "--label": "value", "--profile": "value", "--background": "bool", "--lean": "bool", "--instant-motion": "bool", "--show": "bool" });
   const label = (options["label"] as string | undefined) ?? null;
   const profile = (options["profile"] as string | undefined) ?? null;
   if (profile === "") throw new Usage(PROFILE_NEEDS_NAME);
@@ -728,30 +736,15 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
   const tabCtx = options["lean"] || options["instant_motion"] ? new Ctx(run.ctx.state, tabOptions, run.ctx.cwd, run.ctx.env, run.ctx.stdin, "tab") : run.ctx;
   const runOpen = async (activate: boolean): Promise<Answer> => {
     const state = run.ctx.state;
-    const prevCurrent = state.current;
-    const prevPinned = state.pinnedTarget;
-    const prevLostTab = state.lostTab;
-    let createdId: string | null = null;
     try {
-      const [page, title] = await run.runLimit.run(async () => {
-        const opened = await newTab(
-          tabCtx,
-          url,
-          label,
-          false,
-          false,
-          (late) => temptabs.mustClose(run.ctx.state, late, true),
-          (id) => {
-            createdId = id;
-            run.openedInRun.add(id);
-            state.tabOpening(id);
-          },
-          activate,
-          profile,
-        );
-        return [opened, await pageTitle(opened)] as const;
-      });
-      state.tabOpened(page.targetId);
+      const opening = { activate, created: (id: string) => void run.openedInRun.add(id), closed: (id: string) => void run.openedInRun.delete(id) };
+      const [page, title] = await openingTab(state, opening, (created) =>
+        run.runLimit.run(async () => {
+          const opened = await newTab(tabCtx, url, label, false, false, created, activate, profile);
+          if (run.front.all || options["show"]) await showInPlace(run.ctx, opened);
+          return [opened, await pageTitle(opened)] as const;
+        }),
+      );
       const tabId = run.ctx.state.tabId(page.targetId);
       const appTabId = run.ctx.state.appTabs.get(page.targetId) ?? null;
       const redirect = describeRedirect(requested, page.url);
@@ -774,26 +767,6 @@ async function serveParallelOpenTab(run: ScriptRun, words: string[], index: numb
         ...(activate ? { ranOn: page.targetId } : {}),
       };
     } catch (error) {
-      if (createdId !== null) {
-        const targetId = createdId;
-        await shield(async () => {
-          const app = state.appTabs.get(targetId);
-          const outcome = await temptabs.closeReserved(state, targetId);
-          if (outcome.closed) {
-            state.dropRecorded(app);
-            state.forgetTarget(targetId);
-            run.openedInRun.delete(targetId);
-          } else {
-            temptabs.mustClose(state, targetId, true);
-          }
-          if (activate) {
-            if (state.current === targetId || state.current === null) state.current = prevCurrent;
-            if (state.pinTab && (state.pinnedTarget === targetId || state.pinnedTarget === null)) state.pinnedTarget = prevPinned;
-          }
-          if (state.lostTab?.target === targetId) state.lostTab = prevLostTab;
-          state.tabOpenFailed(targetId);
-        });
-      }
       return pageFailure(error, index);
     }
   };
@@ -956,6 +929,36 @@ async function serveCall(run: ScriptRun, request: Request): Promise<Answer> {
   } finally {
     run.done.push(commandName(given));
     run.steps.push({ call: index, command: commandName(given), line: request["line"], ok });
+  }
+}
+
+async function serveShow(run: ScriptRun, request: Request): Promise<Answer> {
+  const target = String(request["target"] ?? "");
+  run.calls.push(["tab"]);
+  const index = run.calls.length;
+  run.inflight.set(request.id, { argv: ["tab", target, "--show"], call: index, line: request["line"], type: "call" });
+  let ok = false;
+  try {
+    const answer = await run.runGated(target, true, () =>
+      run.runLimit.run(() =>
+        run.admitted(() => {
+          run.started.add(request.id);
+          return withTargetHold(run, target, index, async (): Promise<Answer> => {
+            try {
+              await showInPlace(run.ctx, await run.ctx.state.page(target));
+              return { ok: true, text: "", data: {} };
+            } catch (error) {
+              return pageFailure(error, index);
+            }
+          });
+        }),
+      ),
+    );
+    ok = answer.ok;
+    return answer;
+  } finally {
+    run.done.push("tab");
+    run.steps.push({ call: index, command: "tab", line: request["line"], ok });
   }
 }
 
@@ -1337,7 +1340,11 @@ async function serveWaitEvent(run: ScriptRun, request: Request): Promise<Answer>
   }
 }
 
-async function serve(run: ScriptRun, request: Request): Promise<void> {
+function serve(run: ScriptRun, request: Request): Promise<void> {
+  return withFront(run.front, () => serveRequest(run, request));
+}
+
+async function serveRequest(run: ScriptRun, request: Request): Promise<void> {
   let answer: Answer;
   try {
     add("script_calls");
@@ -1348,6 +1355,7 @@ async function serve(run: ScriptRun, request: Request): Promise<void> {
       answer = { ok: true, text: "", data: {} };
     } else if (request.op === "call") answer = await serveCall(run, request);
     else if (request.op === "fillForm") answer = await serveFillForm(run, request);
+    else if (request.op === "show") answer = await serveShow(run, request);
     else if (["evaluate", "$eval", "$$eval", "frames"].includes(request.op)) answer = await servePage(run, request);
     else if (request.op === "display") answer = serveDisplay(run, request);
     else if (request.op === "keepTabs") answer = await serveKeepTabs(run, request);
@@ -1396,7 +1404,7 @@ function tooBusy(message: string): BrowseError {
 async function drive(run: ScriptRun, source: string): Promise<Message> {
   const runner = run.runner;
   runner.watchMemory();
-  const replFields = run.repl ? { repl: true, spill: run.spill } : {};
+  const replFields = { ...(run.repl ? { repl: true, spill: run.spill } : {}), ...(run.front.all ? { show: true } : {}) };
   if (!runner.send({ type: "start", source, state: run.ctx.state.scriptState, readBatch: READ_BATCH, stateLimit: STATE_LIMIT, ...replFields })) return crashed({ type: "exit", code: null, signal: null });
   const seen = new Set<number>();
   const outer = currentSignal();
@@ -1577,6 +1585,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
   let failedAutoClose: string[] = [];
   let trackCreated: ((targetId: string) => void) | null = null;
   let trackNavigated: ((targetId: string, url: string) => void) | null = null;
+  const letGo = (targetId: string): void => script?.front.letGo(targetId);
   try {
     const confined = await whenReady(runner);
     if (confined < 0) throw new BrowseError("The script didn't run: its runner couldn't sandbox itself", null, "script_failed");
@@ -1596,6 +1605,7 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
       };
       state.onNavigated.add(trackNavigated);
     }
+    state.onForget.push(letGo);
     activeScriptRuns.add(started);
     let outcome: { value: Message } | { timedOut: true };
     try {
@@ -1618,11 +1628,14 @@ export async function run(ctx: Ctx, source: string, seconds: number, mode: Scrip
     keep = repl;
   } finally {
     if (trackCreated !== null) state.onTabCreated.delete(trackCreated);
+    const letsGo = state.onForget.indexOf(letGo);
+    if (letsGo >= 0) state.onForget.splice(letsGo, 1);
     if (trackNavigated !== null) state.onNavigated.delete(trackNavigated);
     if (script !== null) activeScriptRuns.delete(script);
     if (!keep) runner.kill();
     if (script !== null) {
       await (script as ScriptRun).drain();
+      (script as ScriptRun).front.close();
       if (mode.autoClose) {
         flag("script_repl_autoclose", true);
         const cleaned = await (script as ScriptRun).closeOpenedInRun();

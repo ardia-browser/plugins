@@ -6,6 +6,7 @@ import { LIBRARY, PAGE_FOCUS_INSIDE } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { whereAppHas } from "./apptabs.ts";
 import { firstFrame } from "./frames-drawn.ts";
+import { comeForward } from "./front.ts";
 import * as oopif from "./oopif.ts";
 import { CONSOLE_LIMIT, consoleEntry, ERROR_LIMIT, errorEntry, type Json, NetworkLog, record, Ring } from "./records.ts";
 import type { State } from "./state.ts";
@@ -48,6 +49,7 @@ const NO_FRAME_WHY = (tab: string) =>
 const CRASH_SAFE = new Set(["Inspector.enable", "Page.reload", "Page.navigate"]);
 const BUSY_SAFE = new Set(["Page.handleJavaScriptDialog"]);
 const OTHER_WORLD = "same JavaScript world";
+const PSEUDO_CLASS = "CSSPseudoElement";
 const NO_SESSION = "Session with given id not found";
 export const FRAME_GONE = "That frame is gone. Run `ardia browse frame main` or snapshot again";
 const STALE_CONTEXT = ["Cannot find context", "Execution context was destroyed", "Cannot find default execution context", "Inspected target navigated", "Could not find object with given id"];
@@ -365,6 +367,7 @@ export class Page {
       } catch (error) {
         if (error instanceof Cancelled || error instanceof OutcomeUnknown || error instanceof CdpTimeout) {
           this.dropSession();
+          flag("setup_session_dropped", true);
           throw error;
         }
         if (!ignorable(error)) throw error;
@@ -443,7 +446,6 @@ export class Page {
     this.needsEnable = true;
     this.needsRestore = true;
     this.restoring = null;
-    flag("setup_session_dropped", true);
     if (session !== null && browser !== null) {
       browser.send("Target.detachFromTarget", { sessionId: session }, { timeout: DETACH_WAIT, signal: null }).catch(() => {});
     }
@@ -761,7 +763,10 @@ export class Page {
       throw error;
     }
     const remote = record(result["object"]);
-    return typeof remote["objectId"] === "string" ? new Element(frame, remote["objectId"], backendId, label) : null;
+    if (typeof remote["objectId"] !== "string") return null;
+    const element = new Element(frame, remote["objectId"], backendId, label);
+    if (remote["className"] !== PSEUDO_CLASS) return element;
+    return this.elementFrom(await this.call("(pseudo) => pseudo.element", [element], { frame, byValue: false, read: true }), frame, label);
   }
 
   async hidden(): Promise<boolean> {
@@ -793,12 +798,13 @@ export class Page {
   }
 
   async requireVisible(): Promise<void> {
-    if (await this.takesInput()) return;
+    if ((await comeForward(this)) || (await this.takesInput())) return;
     const tab = this.state.tabId(this.targetId);
     throw new BrowseError(this.showHint(), { tabId: tab, use: `ardia browse tab ${tab} --show` }, "tab_hidden");
   }
 
   async focusElement(element: Element): Promise<void> {
+    await comeForward(this);
     await firstFrame(this);
     try {
       await this.send("DOM.focus", { backendNodeId: element.backendId }, { session: this.sessionFor(element.frame) });

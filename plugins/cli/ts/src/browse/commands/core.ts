@@ -1,6 +1,6 @@
 import { redact } from "../../redact.ts";
 import { type Browser } from "../cdp/browser.ts";
-import { Cancelled, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
+import { Cancelled, currentSignal, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { BrowseError, CdpError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { envelopeGone } from "../cdp/raw.ts";
@@ -8,15 +8,16 @@ import { Result } from "../daemon/render.ts";
 import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { flag } from "../metrics.ts";
 import { detachedError, type Page, quiet } from "../state/page.ts";
-import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state/apptabs.ts";
+import { appTabError, appTabTarget, closeAppTab, isErrorPageUrl, openProfileTab } from "../state/apptabs.ts";
 import { type State, targetScope } from "../state/state.ts";
+import { Front, keepShown, whileInFront } from "../state/front.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
 import { afterSameDocument, beforeNavigating } from "../read/settle.ts";
-import { arrival, attach, settled } from "../changes/observe.ts";
+import { activeWatch, arrival, arriving, attach, settled } from "../changes/observe.ts";
 import type { View } from "../changes/report.ts";
-import { Ctx } from "./ctx.ts";
+import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
-import { OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
+import { noteLanded, OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
 import { applyOpenOptions, effectiveMediaFeatures, leanOffNotice, pageModes, setInstantMotion, setLeanMode, takeOpenOptions, withOpenModes } from "./setup.ts";
@@ -95,6 +96,43 @@ async function showsContent(page: Page, loader: string): Promise<boolean> {
     throw error;
   }
   return page.loader(page.mainFrame) === loader && Array.isArray(ready) && ["interactive", "complete"].includes(ready[0]) && Number(ready[1]) > 0;
+}
+
+function stillLoadingNote(timeout: number): string {
+  return (
+    `The page hadn't finished loading after ${formatG(timeout)} s (something on it is still loading); ` +
+    "its content so far is here, and `wait --load load` waits for the rest"
+  );
+}
+
+export async function firstPageOf(page: Page, left: number, timeout: number): Promise<string | null> {
+  const blank = () => page.url === "" || page.url === "about:blank";
+  const loaded = async (): Promise<boolean> => {
+    try {
+      await page.refreshFrames(true);
+    } catch (error) {
+      if (!quiet(error) || (error as BrowseError).code !== "tab_detached") throw error;
+      await page.state.reattach(page);
+      return false;
+    }
+    if (blank()) return false;
+    if (isErrorPageUrl(page.url)) throw new BrowseError("The page failed to load", null, "navigation_failed");
+    const loader = page.loader(page.mainFrame);
+    try {
+      const state = await page.call("() => document.readyState", [], { frame: page.mainFrame, read: true });
+      return state === "complete" && page.loader(page.mainFrame) === loader;
+    } catch (error) {
+      if (!quiet(error)) throw error;
+      return false;
+    }
+  };
+  try {
+    await waitPageEvents(page, LOAD_EVENTS, loaded, left, 0.25, "the first page");
+    return null;
+  } catch (error) {
+    if (!(error instanceof BrowseError) || error.code !== "timeout" || blank() || !(await showsContent(page, page.loader(page.mainFrame) ?? ""))) throw error;
+    return stillLoadingNote(timeout);
+  }
 }
 
 export const AD_BLOCKER_NOTE =
@@ -232,10 +270,18 @@ export async function startNavigation(page: Page, url: string, timeout: number, 
   }
 }
 
+async function keepWatching(page: Page): Promise<void> {
+  try {
+    await activeWatch.get(page)?.resume();
+  } catch (error) {
+    if (sessionGone(error) || error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
+  }
+}
+
 async function sendNavigate(ctx: Ctx, page: Page, url: string): Promise<Record<string, unknown>> {
   let result: Record<string, unknown>;
   try {
-    result = await startNavigation(page, url, ctx.timeout);
+    result = await startNavigation(page, url, ctx.timeout, () => keepWatching(page));
   } catch (error) {
     if (error instanceof NavigationRefused) {
       throw new BrowseError(`Ardia's policy only lets the ardia command open web pages (http, https, data, about:blank); ${url} isn't one`, null, "policy_refused");
@@ -282,9 +328,7 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
       } catch (error) {
         if (!(error instanceof BrowseError) || error.code !== "timeout" || until !== "load" || !(await showsContent(page, loader))) throw error;
         flag("open_still_loading", true);
-        ctx.state.loadNote =
-          `The page hadn't finished loading after ${formatG(ctx.timeout)} s (something on it is still loading); ` +
-          "its content so far is here, and `wait --load load` waits for the rest";
+        ctx.state.loadNote = stillLoadingNote(ctx.timeout);
       }
     }
     await ctx.state.reattach(page, url);
@@ -303,8 +347,19 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
   }
 }
 
-export function wantsShow(ctx: Ctx, options: Record<string, unknown>): boolean {
-  return Boolean(options["show"] || ctx.options["show"] || ["1", "true", "yes", "on"].includes(String(ctx.env["AGENT_BROWSER_SHOW_TAB"] || "").toLowerCase()));
+export async function showInPlace(ctx: Ctx, page: Page): Promise<void> {
+  if (!(await engineOffscreen(ctx.state, page.targetId))) await showTab(ctx, page, false);
+}
+
+async function putInFront(ctx: Ctx, page: Page): Promise<void> {
+  if (await engineOffscreen(ctx.state, page.targetId)) return;
+  const inFront = (await page.hidden()) ? false : await tabShown(ctx.state, page);
+  if (inFront === null) await (ctx.state.browser as Browser).send("Target.activateTarget", { targetId: page.targetId });
+  else if (!inFront) await bringForward(ctx, page);
+}
+
+export function frontFor(ctx: Ctx): Front {
+  return new Front(wantsShow(ctx, {}), ctx.state.config.browseFd, (page) => putInFront(ctx, page));
 }
 
 async function createProfileTarget(state: State, profile: string): Promise<{ targetId: string; appTabId: string }> {
@@ -329,7 +384,6 @@ async function reopenLostTab(state: State, url: string | null): Promise<string> 
       null,
       false,
       false,
-      (late) => temptabs.mustClose(state, late, true),
       (id) => {
         createdId = id;
       },
@@ -351,7 +405,6 @@ export async function newTab(
   label: string | null = null,
   window = false,
   show = false,
-  abandoned: ((targetId: string) => void) | null = null,
   created: ((targetId: string) => void) | null = null,
   activate = true,
   profile: string | null = null,
@@ -370,23 +423,16 @@ export async function newTab(
     const params: Record<string, unknown> = { url: "about:blank", background: true };
     if (window) params["newWindow"] = true;
     let result: Record<string, unknown>;
+    const late = async (made: Record<string, unknown> | null) => {
+      if (typeof made?.["targetId"] === "string") await temptabs.mustClose(state, made["targetId"], true);
+    };
     try {
-      if (abandoned === null) result = await (state.browser as Browser).send("Target.createTarget", params);
-      else {
-        const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null });
-        try {
-          result = await untilCancelled(creating);
-        } catch (error) {
-          if (error instanceof Cancelled) {
-            creating.then(
-              (late) => {
-                if (typeof late["targetId"] === "string") abandoned(late["targetId"]);
-              },
-              () => {},
-            );
-          }
-          throw error;
-        }
+      const creating = (state.browser as Browser).send("Target.createTarget", params, { signal: null, untilSent: currentSignal(), late });
+      try {
+        result = await untilCancelled(creating);
+      } catch (error) {
+        if (error instanceof Cancelled) creating.then(late, () => {});
+        throw error;
       }
     } catch (error) {
       if (error instanceof Gated) throw new BrowseError(`Ardia's policy refused to open a tab for the ardia command (${error.refusal})`, null, "policy_refused");
@@ -418,7 +464,7 @@ export async function newTab(
   const opening = page;
   await withOpenModes(ctx, opening, async () => {
     await applyOpenOptions(ctx, opening);
-    if (url) await navigate(ctx, opening, normalizeUrl(url));
+    if (url) await arriving(ctx, opening, () => navigate(ctx, opening, normalizeUrl(url)));
   });
   if (show) page = await showTab(ctx, page);
   return page;
@@ -455,7 +501,7 @@ export async function leaveOffscreen(ctx: Ctx, page: Page): Promise<Page> {
   const priorUserMedia = page.userMediaFeatures ? page.userMediaFeatures.map((item) => ({ ...item })) : null;
   let fresh: Page;
   try {
-    fresh = await newTab(ctx, null, label, false, false, (late) => temptabs.mustClose(state, late, true), (created) => made.push(created));
+    fresh = await newTab(ctx, null, label, false, false, (created) => made.push(created));
     if (hadLean && !fresh.overrides.has("Ardia.setLeanMode")) {
       await setLeanMode(state, fresh, true);
     }
@@ -469,7 +515,7 @@ export async function leaveOffscreen(ctx: Ctx, page: Page): Promise<Page> {
     if (hadInstantMotion && !fresh.overrides.has("Animation.setPlaybackRate")) {
       await setInstantMotion(state, fresh, true);
     }
-    if (url) await navigate(ctx, fresh, normalizeUrl(url));
+    if (url) await arriving(ctx, fresh, () => navigate(ctx, fresh, normalizeUrl(url)));
   } catch (error) {
     try {
       await shield(() => putBack(state, old, label, pinned, made));
@@ -544,6 +590,12 @@ export async function showTab(ctx: Ctx, given: Page, handOff = true): Promise<Pa
     if (!handOff) throw new Usage(OPEN_HERE_OFFSCREEN);
     page = await leaveOffscreen(ctx, page);
   }
+  keepShown(page);
+  return whileInFront(ctx.state.config.browseFd, () => bringForward(ctx, page));
+}
+
+async function bringForward(ctx: Ctx, page: Page): Promise<Page> {
+  page.shownAt = 0;
   const now = () => performance.now() / 1000;
   const deadline = now() + 5;
   let nudge = 0;
@@ -677,7 +729,6 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
       (options["label"] as string | undefined) ?? null,
       false,
       show && !reporting,
-      (late) => temptabs.mustClose(state, late, true),
       null,
       true,
       profile,
@@ -712,7 +763,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     await withOpenModes(ctx, target, async () => {
       if (!freshTab) await applyOpenOptions(ctx, target);
       if (reporting) await settled(target, () => navigate(ctx, target, url as string));
-      else if (url && !freshTab) await navigate(ctx, target, url);
+      else if (url && !freshTab) await arriving(ctx, target, () => navigate(ctx, target, url), () => noteLanded(state, target));
     }, freshTab ? { lean: false, motion: false } : undefined);
   } catch (error) {
     if (url !== null && !(error instanceof ConnectionLost) && state.frames.has(target.targetId)) {

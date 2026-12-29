@@ -1,6 +1,6 @@
 import fs, { realpathSync } from "node:fs";
 import { getSystemErrorMap, getSystemErrorMessage } from "node:util";
-import { closeWindows, directoryFlag, lockWindows, openWindows, renameWindows, windowsFootprint, windowsPathAt, windowsProcess } from "./windows.ts";
+import { closeWindows, directoryFlag, lockWindows, mkdirPrivateWindows, openPrivateWindows, openWindows, renameWindows, windowsFootprint, windowsPathAt, windowsProcess } from "./windows.ts";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -198,13 +198,14 @@ export function socketInfoAt(dir: number, name: string): { mode: number; uid: nu
 }
 
 export function openFileAt(dir: number, name: string, flags: number, mode = 0o600): number | null {
-  if (WINDOWS) return openAt(dir, name, flags, mode);
+  if (WINDOWS) return openPrivateWindows(windowsPathAt(dir, name), flags, mode);
   const opened = native().openFileAt(dir, name, flags, mode);
   return opened === null ? null : checked(opened, "openat", name);
 }
 
 export function mkdirAt(dir: number, name: string, mode: number): void {
   if (WINDOWS) {
+    if (mode === 0o700) return mkdirPrivateWindows(windowsPathAt(dir, name));
     fs.mkdirSync(windowsPathAt(dir, name));
     return;
   }

@@ -1,3 +1,4 @@
+import { privateWindows } from "../windows.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { constants } from "node:os";
@@ -45,6 +46,7 @@ export function closeFd(fd: number | null | undefined): void {
 function checkDir(fd: number, label: string): void {
   const info = fs.fstatSync(fd);
   if (!info.isDirectory()) throw new PathError(`${label} isn't a folder`);
+  if (WINDOWS && !privateWindows(fd)) throw new PathError(`${label} must be a private folder of yours`);
   if (!WINDOWS && info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
   if (!WINDOWS && (info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
 }

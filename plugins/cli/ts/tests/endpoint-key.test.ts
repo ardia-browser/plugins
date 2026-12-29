@@ -5,7 +5,7 @@ import { Found, Usage } from "../src/browse/args.ts";
 import { checkEnvEndpoint, type Endpoint, endpointChoice, endpointKey, rootOf, wsKey } from "../src/browse/request.ts";
 import type { JsonObject, Value } from "../src/json.ts";
 
-const ROOT = "/tmp/ardia-root";
+const ROOT = process.platform === "win32" ? path.resolve("ardia-root").toLowerCase() : "/tmp/ardia-root";
 const WS = "ws://127.0.0.1:9333/devtools/browser/abc?token=T0KENT0KENT0KEN";
 const CDP = "ws://127.0.0.1:1/devtools/browser/q?token=T0KENT0KENT0KEN";
 const NO_FLAGS: Endpoint = { ws: undefined, port: undefined, dataDir: undefined };

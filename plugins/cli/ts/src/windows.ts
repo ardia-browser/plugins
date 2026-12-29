@@ -1,3 +1,4 @@
+import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { basename, join, resolve, toNamespacedPath } from "node:path";
@@ -15,11 +16,17 @@ const OPEN_REPARSE_POINT = 0x00200000;
 function loadKernel() {
   return dlopen("kernel32.dll", {
     CloseHandle: { args: ["u64"], returns: "bool" },
+    CreateDirectoryW: { args: ["ptr", "ptr"], returns: "bool" },
     CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
     GetLastError: { args: [], returns: "u32" },
     MoveFileExW: { args: ["ptr", "ptr", "u32"], returns: "bool" },
     LockFileEx: { args: ["u64", "u32", "u32", "u32", "u32", "ptr"], returns: "bool" },
     OpenProcess: { args: ["u32", "bool", "u32"], returns: "u64" },
+    CreateMutexW: { args: ["ptr", "bool", "ptr"], returns: "u64" },
+    ReleaseMutex: { args: ["u64"], returns: "bool" },
+    WaitForSingleObject: { args: ["u64", "u32"], returns: "u32" },
+    OpenJobObjectW: { args: ["u32", "bool", "ptr"], returns: "u64" },
+    IsProcessInJob: { args: ["u64", "u64", "ptr"], returns: "bool" },
     CreateJobObjectW: { args: ["ptr", "ptr"], returns: "u64" },
     SetInformationJobObject: { args: ["u64", "i32", "ptr", "u32"], returns: "bool" },
     AssignProcessToJobObject: { args: ["u64", "u64"], returns: "bool" },
@@ -47,6 +54,8 @@ function loadKernel() {
 function loadSecurity() {
   return dlopen("advapi32.dll", {
     ConvertStringSecurityDescriptorToSecurityDescriptorW: { args: ["ptr", "u32", "ptr", "ptr"], returns: "bool" },
+    GetSecurityInfo: { args: ["u64", "u32", "u32", "ptr", "ptr", "ptr", "ptr", "ptr"], returns: "u32" },
+    GetAce: { args: ["u64", "u32", "ptr"], returns: "bool" },
     OpenProcessToken: { args: ["u64", "u32", "ptr"], returns: "bool" },
     GetTokenInformation: { args: ["u64", "u32", "ptr", "u32", "ptr"], returns: "bool" },
     ConvertSidToStringSidW: { args: ["u64", "ptr"], returns: "bool" },
@@ -65,17 +74,55 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 const PROCESS_TERMINATE = 0x0001;
 const PROCESS_SET_QUOTA = 0x0100;
 
+export function withWindowsMutex(folder: string, write: () => void): void {
+  const api = win32Api();
+  const key = createHash("sha256").update(resolve(folder).toLowerCase()).digest("hex");
+  const mutex = api.CreateMutexW(null, false, ptr(wide("ArdiaSkill-" + key)));
+  if (!mutex) throw winError("EACCES", errno.EACCES, folder);
+  try {
+    const status = api.WaitForSingleObject(mutex, 10000);
+    if (status !== 0 && status !== 0x80) throw winError("EBUSY", errno.EBUSY, folder);
+    try {
+      write();
+    } finally {
+      api.ReleaseMutex(mutex);
+    }
+  } finally {
+    api.CloseHandle(mutex);
+  }
+}
+
 export class WindowsJob {
-  private constructor(private readonly handle: bigint) {}
+  private constructor(private readonly handle: bigint, readonly name: string) {}
 
   static create(): WindowsJob | undefined {
     const api = win32Api();
-    const handle = api.CreateJobObjectW(null, null);
+    const name = "ArdiaJob-" + randomUUID();
+    const handle = api.CreateJobObjectW(null, ptr(wide(name)));
     if (handle === 0n) return undefined;
-    const job = new WindowsJob(handle);
+    const job = new WindowsJob(handle, name);
     if (job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) return job;
     job.close();
     return undefined;
+  }
+
+  // The launcher may run before the parent returns from spawn. Never run user code until assigned.
+  static waitForMembership(name: string): boolean {
+    const api = win32Api();
+    const job = api.OpenJobObjectW(4, false, ptr(wide(name)));
+    if (!job) return false;
+    try {
+      const member = Buffer.alloc(4);
+      const deadline = performance.now() + 5000;
+      do {
+        if (!api.IsProcessInJob(INVALID_HANDLE, job, ptr(member))) return false;
+        if (member.readInt32LE() !== 0) return true;
+        Bun.sleepSync(5);
+      } while (performance.now() < deadline);
+      return false;
+    } finally {
+      api.CloseHandle(job);
+    }
   }
 
   private limit(flags: number): boolean {
@@ -218,20 +265,7 @@ export function processSid(pid: number): string | undefined {
       const size = Buffer.alloc(4);
       const user = Buffer.alloc(128);
       if (!advapi.GetTokenInformation(handle, 1, ptr(user), user.length, ptr(size))) return undefined;
-      const sid = Buffer.alloc(8);
-      if (!advapi.ConvertSidToStringSidW(user.readBigUInt64LE(), ptr(sid))) return undefined;
-      const address = sid.readBigUInt64LE();
-      try {
-        let text = "";
-        for (let i = 0; i < 184; i += 1) {
-          const ch = new DataView(toArrayBuffer(Number(address) as Pointer, i * 2, 2)).getUint16(0, true);
-          if (!ch) return text;
-          text += String.fromCharCode(ch);
-        }
-        return undefined;
-      } finally {
-        api.LocalFree(address);
-      }
+      return sidString(user.readBigUInt64LE());
     } finally {
       api.CloseHandle(handle);
     }
@@ -240,20 +274,101 @@ export function processSid(pid: number): string | undefined {
   }
 }
 
-export function ownerOnlyPipe(file: string, first: boolean): bigint {
+function sidString(value: bigint): string | undefined {
   const api = win32Api();
   const advapi = security ??= loadSecurity();
-  const sddl = wide("D:P(A;;GA;;;" + windowsSid() + ")");
+  const sid = Buffer.alloc(8);
+  if (!advapi.ConvertSidToStringSidW(value, ptr(sid))) return undefined;
+  const address = sid.readBigUInt64LE();
+  try {
+    let text = "";
+    for (let i = 0; i < 184; i += 1) {
+      const ch = new DataView(toArrayBuffer(Number(address) as Pointer, i * 2, 2)).getUint16(0, true);
+      if (!ch) return text;
+      text += String.fromCharCode(ch);
+    }
+    return undefined;
+  } finally {
+    api.LocalFree(address);
+  }
+}
+
+function ownerOnly<T>(inherit: boolean, create: (attributes: Pointer) => T): T {
+  const api = win32Api();
+  const advapi = security ??= loadSecurity();
+  const sddl = wide(`D:P(A;${inherit ? "OICI" : ""};FA;;;${windowsSid()})`);
   const descriptor = Buffer.alloc(8);
-  if (!advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(ptr(sddl), 1, ptr(descriptor), null)) return INVALID_HANDLE;
+  if (!advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(ptr(sddl), 1, ptr(descriptor), null)) throw new Error("Cannot create private Windows permissions");
   const address = descriptor.readBigUInt64LE();
   const attributes = Buffer.alloc(24);
   attributes.writeUInt32LE(attributes.length);
   attributes.writeBigUInt64LE(address, 8);
   try {
-    return api.CreateNamedPipeW(ptr(wide(file)), 0x40000003 | (first ? 0x80000 : 0), 8, 255, 65536, 65536, 0, ptr(attributes));
+    return create(ptr(attributes));
   } finally {
     api.LocalFree(address);
+  }
+}
+
+export function ownerOnlyPipe(file: string, first: boolean): bigint {
+  return ownerOnly(false, (attributes) => win32Api().CreateNamedPipeW(ptr(wide(file)), 0x40000003 | (first ? 0x80000 : 0), 8, 255, 65536, 65536, 0, attributes));
+}
+
+export function mkdirPrivateWindows(path: string): void {
+  ownerOnly(true, (attributes) => {
+    const api = win32Api();
+    if (api.CreateDirectoryW(ptr(wide(toNamespacedPath(path))), attributes)) return;
+    if (api.GetLastError() === 183) throw winError("EEXIST", errno.EEXIST, path);
+    throw winError("EACCES", errno.EACCES, path);
+  });
+}
+
+// Permit the normal Windows profile ACL as well as our protected owner-only ACL.
+export function privateWindows(fd: number): boolean {
+  const file = windowsPathAt(fd);
+  const api = win32Api();
+  const advapi = security ??= loadSecurity();
+  const READ_CONTROL = 0x20000;
+  const BACKUP_SEMANTICS = 0x02000000;
+  const handle = api.CreateFileW(ptr(wide(toNamespacedPath(file))), READ_CONTROL, 3, null, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS, 0n);
+  if (handle === INVALID_HANDLE) return false;
+  const owner = Buffer.alloc(8);
+  const acl = Buffer.alloc(8);
+  const descriptor = Buffer.alloc(8);
+  try {
+    windowsPathAt(fd);
+    if (advapi.GetSecurityInfo(handle, 1, 5, ptr(owner), null, ptr(acl), null, ptr(descriptor)) !== 0) return false;
+    const user = windowsSid();
+    const dacl = acl.readBigUInt64LE();
+    if (!dacl || !owner.readBigUInt64LE() || sidString(owner.readBigUInt64LE()) !== user) return false;
+    const count = new DataView(toArrayBuffer(Number(dacl) as Pointer, 0, 8)).getUint16(4, true);
+    const ace = Buffer.alloc(8);
+    for (let i = 0; i < count; i++) {
+      if (!advapi.GetAce(dacl, i, ptr(ace))) return false;
+      const address = ace.readBigUInt64LE();
+      const header = new DataView(toArrayBuffer(Number(address) as Pointer, 0, 8));
+      const type = header.getUint8(0);
+      if (type === 1 || (header.getUint8(1) & 8) !== 0) continue; // deny or inherit-only
+      if (type !== 0) return false;
+      const trustee = sidString(address + 8n);
+      if (trustee !== user && trustee !== "S-1-5-18" && trustee !== "S-1-5-32-544") return false;
+    }
+    return true;
+  } finally {
+    if (descriptor.readBigUInt64LE()) api.LocalFree(descriptor.readBigUInt64LE());
+    api.CloseHandle(handle);
+  }
+}
+
+export function openPrivateWindows(path: string, flags: number, mode: number): number {
+  const fd = openWindows(path, flags & ~fs.constants.O_TRUNC, mode);
+  try {
+    if (!privateWindows(fd)) throw winError("EACCES", errno.EACCES, path);
+    if (flags & fs.constants.O_TRUNC) fs.ftruncateSync(fd, 0);
+    return fd;
+  } catch (error) {
+    closeWindows(fd);
+    throw error;
   }
 }
 

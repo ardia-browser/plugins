@@ -38,16 +38,13 @@ function startsPdf(data: Uint8Array): boolean {
 }
 
 function run(file: string): { done: Promise<[string, number]>; kill: () => Promise<void> } {
-  const started = spawnGroup([tools.osascript, "-l", "JavaScript", "-e", PDFTEXT_JXA, file], { stdout: "pipe" });
   let group: GroupChild | null = null;
   let killed = false;
   const cap = limits.textBytes;
-  const done = started.then((child) => {
-    group = child;
-    if (killed) child.terminate().catch(() => {});
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let overflowed = false;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let overflowed = false;
+  const listen = (child: GroupChild) => {
     child.child.stdout?.on("data", (chunk: Buffer) => {
       if (overflowed) return;
       size += chunk.length;
@@ -60,6 +57,11 @@ function run(file: string): { done: Promise<[string, number]>; kill: () => Promi
       }
       chunks.push(chunk);
     });
+  };
+  const started = spawnGroup([tools.osascript, "-l", "JavaScript", "-e", PDFTEXT_JXA, file], { stdout: "pipe" }, listen);
+  const done = started.then((child) => {
+    group = child;
+    if (killed) child.terminate().catch(() => {});
     return child.closed.then((code): [string, number] => {
       child.forget();
       if (overflowed) throw new TextTooLong();

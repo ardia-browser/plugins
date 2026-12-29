@@ -526,11 +526,11 @@ async function cleanup(cdp: Cdp, run: Run, target: string | null, scriptId: unkn
   await cdp.link.close();
 }
 
-async function announceCaller(endpoint: Endpoint, signal: AbortSignal): Promise<void> {
+export async function announceCaller(endpoint: Endpoint, signal: AbortSignal): Promise<void> {
   const socket = endpoint.explicit ? null : pairedSocket(endpoint);
   if (socket !== null) {
     const caller = currentCaller();
-    await announce(socket, { name: caller.name, app: caller.app ?? null }, undefined, signal);
+    await announce(socket, { name: caller.name, app: caller.app ?? null }, endpoint.servedBy ?? null, undefined, signal);
   }
 }
 

@@ -502,10 +502,11 @@ export class Daemon {
       return;
     }
     if (this.state.connected) {
-      if (this.pending === 0 && now - this.last > this.connectedIdle && !this.lock.locked && this.leases().size === 0 && !this.state.holding()) {
+      const unused = () => this.pending === 0 && !this.state.browser?.awaitsLate && this.leases().size === 0 && !this.state.holding();
+      if (now - this.last > this.connectedIdle && !this.lock.locked && unused()) {
         await this.lock.acquire();
         try {
-          if (this.pending === 0 && this.leases().size === 0 && !this.state.holding()) await this.state.disconnect();
+          if (unused()) await this.state.disconnect();
         } finally {
           this.lock.release();
         }

@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { browseDir, closeFd, openPrivateFile, O_TRUNC, O_WRONLY } from "../src/browse/paths.ts";
+import { endpointKey } from "../src/browse/request.ts";
 import { expect, test } from "bun:test";
-import { constants, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -166,6 +169,40 @@ windows("computer refresh is silent and other Windows computer commands explain 
   expect(output).toEqual([]);
   expect(await computerMain(io, ["setup"])).toBe(2);
   expect(output.join("\n")).toContain("ardia computer is not supported on Windows");
+});
+
+windows("case variants share one session but a named scratch target stays separate", () => {
+  const root = windowsDataDir();
+  const endpoint = { ws: undefined, port: undefined, dataDir: undefined };
+  const key = endpointKey(endpoint, root, {});
+  expect(endpointKey(endpoint, root.toUpperCase(), {})).toBe(key);
+  expect(endpointKey(endpoint, root, { ARDIA_DATA_DIR: root })).not.toBe(key);
+});
+
+windows("private files reject shared ACLs before truncating and private folders reject shared access", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-private-"));
+  const file = join(root, "Browse", "registry");
+  const share = (path: string) => {
+    const result = spawnSync("icacls.exe", [path, "/grant", "*S-1-1-0:R"], { windowsHide: true });
+    expect(result.status).toBe(0);
+  };
+  try {
+    share(root);
+    const dir = browseDir(root);
+    try {
+      closeFd(openPrivateFile("registry", dir));
+      writeFileSync(file, "unchanged");
+      share(file);
+      expect(() => openPrivateFile("registry", dir, O_WRONLY | O_TRUNC)).toThrow();
+      expect(readFileSync(file, "utf8")).toBe("unchanged");
+    } finally {
+      closeFd(dir);
+    }
+    share(join(root, "Browse"));
+    expect(() => browseDir(root)).toThrow();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 windows("Control calls and DevTools grants use a live named pipe through slot discovery", async () => {

@@ -1,9 +1,7 @@
-import { connectLocal, PipeSocket, type LocalSocket } from "../../windows-pipe.ts";
-import { peerUid } from "../../libc.ts";
 import { firstAccepting } from "../../socket-folder.ts";
-import { uid } from "../../paths.ts";
-import { type Caller, PROTOCOL, wire } from "../daemon/announce.ts";
-import { type AppTabState, connectFailure, ControlRefused, controlCandidates, controlSocket, MethodUnknown, NotConnected, socketProblem } from "./apptabs.ts";
+import { connectLocal, type LocalSocket } from "../../windows-pipe.ts";
+import { type Caller, PROTOCOL, servedBy, wire } from "../daemon/announce.ts";
+import { type AppTabState, connectFailure, ControlRefused, controlCandidates, controlSocket, MethodUnknown, NotConnected, OtherInstance, SocketFull, socketProblem } from "./apptabs.ts";
 import { record } from "./records.ts";
 
 export const LINK_OPEN_TIMEOUT = 5;
@@ -30,7 +28,7 @@ export class ControlLink {
     else this.closeListeners.push(listener);
   }
 
-  static open(file: string, caller: Caller | null, timeout = LINK_OPEN_TIMEOUT): Promise<ControlLink> {
+  static open(file: string, caller: Caller | null, pid: number | null, timeout = LINK_OPEN_TIMEOUT): Promise<ControlLink> {
     const problem = socketProblem(file);
     if (problem === "missing") return Promise.reject(new NotConnected("the control socket isn't there"));
     if (problem === "unsafe") return Promise.reject(new ControlRefused("unsafe", "the control socket isn't a socket the user owns"));
@@ -61,13 +59,9 @@ export class ControlLink {
       socket.on("close", () => link.fail(new ControlRefused("unreachable", "the control socket closed")));
       socket.on("data", (chunk: Buffer) => link.take(chunk));
       socket.once("connect", () => {
-        const fd = (socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
-        let peer: number | null = null;
-        try {
-          peer = typeof fd === "number" ? peerUid(fd) : null;
-        } catch {}
-        if (!(socket instanceof PipeSocket) && peer !== uid()) {
-          link.fail(new ControlRefused("unreachable", "the control socket is served by another user"));
+        const server = servedBy(socket, pid);
+        if (server !== "expected") {
+          link.fail(server === "gone" ? new SocketFull() : server === "another process" ? new OtherInstance() : new ControlRefused("unreachable", "the control socket is served by another user"));
           return;
         }
         const hello: Record<string, unknown> = { protocol: PROTOCOL };
@@ -149,5 +143,5 @@ export class ControlLink {
 export async function openLink(state: AppTabState): Promise<ControlLink | null> {
   const file = controlSocket(state);
   if (file === null) return null;
-  return firstAccepting(controlCandidates(state, file), (candidate) => ControlLink.open(candidate, state.caller), (error) => error instanceof NotConnected);
+  return firstAccepting(controlCandidates(state, file), (candidate) => ControlLink.open(candidate, state.caller, state.endpoint?.servedBy ?? null), (error) => error instanceof NotConnected);
 }

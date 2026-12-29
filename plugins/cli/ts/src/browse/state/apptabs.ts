@@ -1,12 +1,12 @@
 import fs from "node:fs";
-import { connectLocal, controlPipePaths, isWindowsPipe, PipeSocket, type LocalSocket } from "../../windows-pipe.ts";
+import { connectLocal, controlPipePaths, isWindowsPipe, type LocalSocket } from "../../windows-pipe.ts";
 import path from "node:path";
-import { peerPid, peerUid } from "../../libc.ts";
+import { FULL_RETRY_MS, FULL_WAIT_MS, hungUp, saysFull, SOCKET_FULL } from "../../full-socket.ts";
+import { firstAccepting } from "../../socket-folder.ts";
 import { expandUser, LINUX, uid, WINDOWS } from "../../paths.ts";
 import { Cancelled, currentSignal, sleep, untilCancelled } from "../cdp/cancel.ts";
-import { BrowseError } from "../daemon-errors.ts";
-import { announcePaths, type Caller, pairedSocket, PROTOCOL, SOCKET_FILE, wire } from "../daemon/announce.ts";
-import { firstAccepting } from "../../socket-folder.ts";
+import { BrowseError, Unreachable } from "../daemon-errors.ts";
+import { announcePaths, type Caller, pairedSocket, PROTOCOL, servedBy as serverOf, SOCKET_FILE, wire } from "../daemon/announce.ts";
 import type { Endpoint } from "../endpoint.ts";
 import { record } from "./records.ts";
 import { monotonic } from "./wait.ts";
@@ -20,10 +20,6 @@ const SUN_PATH_MAX = LINUX ? 107 : 104;
 const MAX_LINE = 4 * 1024 * 1024;
 const POOL_IDLE_MS = 500;
 const MAX_INFLIGHT = 4;
-const FULL_RETRY_MS = 100;
-const FULL_WAIT_MS = 2000;
-const SOCKET_FULL = "Too many programs are connected to Ardia; close one, such as another agent's browse session, and try again";
-const SAYS_FULL = /^Too many programs/u;
 const POOL_CONNS = 2;
 const QUICK_CONTROL = new Set(["windows", "methods"]);
 const POOLABLE_CONTROL = new Set([
@@ -70,13 +66,13 @@ class ControlConn {
     readonly dev: number,
     readonly ino: number,
     private readonly caller: Caller | null,
+    private readonly servedBy: number | null,
     private readonly onClose: () => void,
     private readonly onSlot: () => void = () => {},
     private readonly onSocketClosed: () => void = () => {},
-    private readonly servedBy: number | null = null,
   ) {
     this.socket = connectLocal(file);
-    this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !turnedAway(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
+    this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !hungUp(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
     this.socket.on("end", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
     this.socket.on("close", () => {
       this.failAll(new ControlRefused("unreachable", "the control socket closed"));
@@ -86,17 +82,9 @@ class ControlConn {
     });
     this.socket.once("connect", () => {
       this.connected = true;
-      const fd = (this.socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
-      let peer: number | null = null;
-      try {
-        peer = typeof fd === "number" ? peerUid(fd) : null;
-      } catch {}
-      if (!(this.socket instanceof PipeSocket) && peer !== uid()) {
-        this.failAll(new ControlRefused("unreachable", "the control socket is served by another user"));
-        return;
-      }
-      if (this.servedBy !== null && (this.socket instanceof PipeSocket ? this.socket.serverPid : servingPid(fd)) !== this.servedBy) {
-        this.failAll(new OtherInstance(`the control socket is served by another process than pid ${this.servedBy}`));
+      const server = serverOf(this.socket, this.servedBy);
+      if (server !== "expected") {
+        this.failAll(server === "gone" ? new SocketFull() : server === "another process" ? new OtherInstance() : new ControlRefused("unreachable", "the control socket is served by another user"));
         return;
       }
       const hello: Record<string, unknown> = { protocol: PROTOCOL };
@@ -176,7 +164,7 @@ class ControlConn {
       const failed = record(reply["error"]);
       if (reply["id"] === null && reply["error"] !== undefined) {
         const why = String(failed["message"] || "Ardia turned this program away");
-        this.failAll(!this.greeted && SAYS_FULL.test(why) ? new SocketFull() : new ControlRefused("refused", why));
+        this.failAll(!this.greeted && saysFull(why) ? new SocketFull() : new ControlRefused("refused", why));
         return;
       }
       if (reply["id"] === 1 && !this.greeted) {
@@ -275,6 +263,7 @@ class ControlConn {
     signal: AbortSignal | null,
     alreadyReserved = false,
     deadline = performance.now() + timeout * 1000,
+    sent?: () => void,
   ): Promise<unknown> {
     let held = alreadyReserved;
     if (!held) {
@@ -327,6 +316,7 @@ class ControlConn {
       this.bumpRef();
       const body: Record<string, unknown> = { id, method };
       if (params !== null) body["params"] = params;
+      sent?.();
       this.socket.write(`${JSON.stringify(body)}\n`);
     });
   }
@@ -398,8 +388,8 @@ function controlKey(file: string, caller: Caller | null): string {
   return `${file}\0${caller === null ? "" : JSON.stringify(wire(caller))}`;
 }
 
-function poolKey(file: string, caller: Caller | null, method: string): string {
-  return `${controlKey(file, caller)}\0${QUICK_CONTROL.has(method) ? "quick" : "devtools"}`;
+function poolKey(file: string, caller: Caller | null, method: string, servedBy: number | null): string {
+  return `${controlKey(file, caller)}\0${servedBy ?? ""}\0${QUICK_CONTROL.has(method) ? "quick" : "devtools"}`;
 }
 
 function grantKey(file: string, caller: Caller | null, method: string): string {
@@ -428,6 +418,33 @@ export async function controlGrant(
   servedBy: number | null = null,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Cancelled();
+  releaseControlGrant(file, caller, method);
+  const ask = (left: number) => controlGrantOnce(file, caller, method, params, left, signal, servedBy);
+  const deadline = performance.now() + timeout * 1000;
+  const giveUp = performance.now() + FULL_WAIT_MS;
+  try {
+    return await whenFree(timeout, signal, ask, giveUp);
+  } catch (error) {
+    if (!(error instanceof ControlRefused) || error.code !== "unreachable" || signal?.aborted) throw error;
+    try {
+      return await whenFree((deadline - performance.now()) / 1000, signal, ask, giveUp);
+    } catch (again) {
+      if (again instanceof SocketFull) throw new SocketFull(true);
+      throw again instanceof NotConnected ? error : again;
+    }
+  }
+}
+
+async function controlGrantOnce(
+  file: string,
+  caller: Caller | null,
+  method: string,
+  params: Record<string, unknown> | null,
+  timeout: number,
+  signal: AbortSignal | null,
+  servedBy: number | null,
+): Promise<unknown> {
+  if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
   if (stat === "missing") throw new NotConnected("the control socket isn't there");
   if (stat === "unsafe") throw new UnsafeSocket();
@@ -438,12 +455,10 @@ export async function controlGrant(
     stat.dev,
     stat.ino,
     caller,
+    servedBy,
     () => {
       if (heldGrants.get(key) === conn) heldGrants.delete(key);
     },
-    undefined,
-    undefined,
-    servedBy,
   );
   let result: unknown;
   try {
@@ -525,28 +540,24 @@ export class UnsafeSocket extends ControlRefused {
   }
 }
 
-export class OtherInstance extends NotConnected {}
+export class OtherInstance extends NotConnected {
+  constructor() {
+    super("Another Ardia answers on this session's control socket, so nothing was sent to it");
+  }
+}
+
+export function notReached(error: unknown): Unreachable | null {
+  return error instanceof SocketFull || error instanceof OtherInstance ? new Unreachable(error.message, null, "unreachable") : null;
+}
 
 export class SocketFull extends NotConnected {
-  constructor() {
+  constructor(readonly afterBreak = false) {
     super(SOCKET_FULL);
   }
 }
 
 export function connectFailure(error: Error): NotConnected {
-  return turnedAway(error) ? new SocketFull() : new NotConnected(error.message, (error as NodeJS.ErrnoException).code === "ENOENT");
-}
-
-function turnedAway(error: Error): boolean {
-  return ["ECONNRESET", "EPIPE", "ENOTCONN"].includes((error as NodeJS.ErrnoException).code ?? "");
-}
-
-function servingPid(fd: unknown): number | null {
-  try {
-    return typeof fd === "number" ? peerPid(fd) : null;
-  } catch {
-    return null;
-  }
+  return hungUp(error) ? new SocketFull() : new NotConnected(error.message, (error as NodeJS.ErrnoException).code === "ENOENT");
 }
 
 export class MethodUnknown extends ControlRefused {
@@ -584,12 +595,18 @@ export async function controlCall(
   params: Record<string, unknown> | null,
   timeout: number,
   signal: AbortSignal | null = currentSignal(),
+  servedBy: number | null = null,
+  sent?: () => void,
 ): Promise<unknown> {
+  return whenFree(timeout, signal, (left) => controlCallOnce(file, caller, method, params, left, signal, servedBy, sent));
+}
+
+async function whenFree(timeout: number, signal: AbortSignal | null, attempt: (left: number) => Promise<unknown>, until = performance.now() + FULL_WAIT_MS): Promise<unknown> {
   const deadline = performance.now() + timeout * 1000;
-  const giveUp = Math.min(deadline, performance.now() + FULL_WAIT_MS);
+  const giveUp = Math.min(deadline, until);
   for (;;) {
     try {
-      return await controlCallOnce(file, caller, method, params, (deadline - performance.now()) / 1000, signal);
+      return await attempt((deadline - performance.now()) / 1000);
     } catch (error) {
       if (!(error instanceof SocketFull) || signal?.aborted || performance.now() + FULL_RETRY_MS >= giveUp) throw error;
     }
@@ -604,6 +621,8 @@ async function controlCallOnce(
   params: Record<string, unknown> | null,
   timeout: number,
   signal: AbortSignal | null,
+  servedBy: number | null,
+  sent?: () => void,
 ): Promise<unknown> {
   if (signal?.aborted) throw new Cancelled();
   const stat = socketStat(file);
@@ -611,12 +630,12 @@ async function controlCallOnce(
   if (stat === "unsafe") throw new UnsafeSocket();
   const key = controlKey(file, caller);
   const poolable = POOLABLE_CONTROL.has(method) && !(method === "tabs.diagnostics" && params?.["clear"]);
-  const pooled = poolKey(file, caller, method);
+  const pooled = poolKey(file, caller, method, servedBy);
   const deadline = performance.now() + timeout * 1000;
   type Opened = { conn: ControlConn; reused: boolean; dedicated: boolean; reserved: boolean };
   const tryOpen = (freshStat: { dev: number; ino: number }): Opened | null => {
     if (!poolable) {
-      const dedicated = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, () => {});
+      const dedicated = new ControlConn(key, file, freshStat.dev, freshStat.ino, caller, servedBy, () => {});
       return { conn: dedicated, reused: false, dedicated: true, reserved: dedicated.tryReserve() };
     }
     const listed = controlPool.get(pooled) ?? [];
@@ -634,6 +653,7 @@ async function controlCallOnce(
       freshStat.dev,
       freshStat.ino,
       caller,
+      servedBy,
       () => {
         if (!created.socketClosed) retiredPool.set(created, pooled);
         const conns = controlPool.get(pooled);
@@ -663,7 +683,7 @@ async function controlCallOnce(
   };
   const { conn, reused, dedicated, reserved } = await openConn(stat);
   try {
-    return await conn.request(method, params, timeout, signal, reserved, deadline);
+    return await conn.request(method, params, timeout, signal, reserved, deadline, sent);
   } catch (error) {
     if (reused && conn.wasGreeted && IDEMPOTENT_CONTROL.has(method) && error instanceof ControlRefused && error.code === "unreachable" && !signal?.aborted) {
       if (deadline <= performance.now()) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
@@ -689,10 +709,16 @@ export async function appCall(
   params: Record<string, unknown> | null,
   timeout = WINDOWS_TIMEOUT,
   signal: AbortSignal | null = currentSignal(),
+  sent?: () => void,
 ): Promise<unknown> {
   const file = controlSocket(state);
   if (file === null) throw new ControlRefused("unreachable", "this connection has no control socket");
-  return firstAccepting(controlCandidates(state, file), (candidate) => controlCall(candidate, state.caller, method, params, timeout, signal), (error) => error instanceof NotConnected);
+  const deadline = performance.now() + timeout * 1000;
+  return firstAccepting(controlCandidates(state, file), (candidate) => {
+    const left = (deadline - performance.now()) / 1000;
+    if (left <= 0) throw new ControlRefused("timeout", `the control socket didn't answer ${method} in time`);
+    return controlCall(candidate, state.caller, method, params, left, signal, state.endpoint?.servedBy ?? null, sent);
+  }, (error) => error instanceof NotConnected && !(error instanceof SocketFull && error.afterBreak));
 }
 
 export async function appWindows(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<unknown[] | null> {
@@ -772,15 +798,17 @@ export async function appActiveTarget(state: AppTabState, timeout = WINDOWS_TIME
   return null;
 }
 
-export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2): Promise<Map<string, string>> {
+export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 2, listed?: (rows: readonly AppRow[]) => void): Promise<Map<string, string>> {
+  const deadline = monotonic() + timeout;
   const windows = await appWindows(state, timeout);
   if (windows === null) return new Map();
   const rows = appTabRows(windows);
+  listed?.(rows);
   const paired = pairByTarget(rows, state.targetInfos);
   const metaByApp = new Map<string, AppTabMeta>();
   if (state.appTabMeta && paired.size > 0 && [...paired.values()].some((entry) => entry.container === null)) {
     try {
-      const listed = await appCall(state, "tabs.list", null, Math.min(timeout, WINDOWS_TIMEOUT));
+      const listed = await appCall(state, "tabs.list", null, Math.min(deadline - monotonic(), WINDOWS_TIMEOUT));
       if (Array.isArray(listed)) {
         for (const item of listed) {
           const row = record(item);
@@ -810,7 +838,7 @@ export async function appTabMap(state: AppTabState, timeout = WINDOWS_TIMEOUT * 
   return apps;
 }
 
-function isErrorPageUrl(url: unknown): boolean {
+export function isErrorPageUrl(url: unknown): boolean {
   return typeof url === "string" && /^chrome-error:\/\//iu.test(url);
 }
 
@@ -866,6 +894,8 @@ function openedAppTab(reply: unknown): string | null {
 }
 
 function profileRefusal(error: ControlRefused): BrowseError {
+  const unreached = notReached(error);
+  if (unreached !== null) return unreached;
   if (error.code === "unreachable" || error.code === "not_connected") {
     return new BrowseError("--profile needs a running Ardia with control enabled (not available over plain --port/--ws)", null, "policy_refused");
   }
@@ -904,8 +934,28 @@ function pickProfile(rows: ProfileRow[], typed: string): string {
       "ambiguous",
     );
   }
+  const byId = rows.filter((row) => row.id.toLowerCase() === lower);
+  if (byId.length === 1) return (byId[0] as ProfileRow).id;
   const known = rows.length > 0 ? rows.map(profileLabel).join(", ") : "none";
   throw new BrowseError(`No Ardia profile named "${typed}" (profiles: ${known})`, { profiles: rows }, "not_found");
+}
+
+export async function tabsInProfile<T extends Record<string, unknown>>(state: AppTabState, tabs: readonly T[], typed: string): Promise<T[]> {
+  const inside = (id: string) => tabs.filter((tab) => tab["profile"] === id);
+  const exact = inside(typed);
+  if (exact.length > 0) return exact;
+  const inAnyCase = () => tabs.filter((tab) => String(tab["profile"] ?? "").toLowerCase() === typed.toLowerCase());
+  let listed: unknown;
+  try {
+    listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);
+  } catch (error) {
+    if (!(error instanceof ControlRefused)) throw error;
+    const byId = inAnyCase();
+    if (byId.length === 0 && !(error instanceof MethodUnknown)) throw profileRefusal(error);
+    return byId;
+  }
+  const rows = profileRows(listed);
+  return rows === null ? inAnyCase() : inside(pickProfile(rows, typed));
 }
 
 async function profileIdFor(state: AppTabState, typed: string): Promise<string> {
@@ -913,6 +963,8 @@ async function profileIdFor(state: AppTabState, typed: string): Promise<string> 
   try {
     listed = await appCall(state, "profiles.list", null, WINDOWS_TIMEOUT);
   } catch (error) {
+    const unreached = notReached(error);
+    if (unreached !== null) throw unreached;
     if (error instanceof ControlRefused) return typed;
     throw error;
   }
