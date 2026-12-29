@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { spill, spillFolder } from "../src/browse/daemon/render.ts";
+import { openDir, readFile, writeFile } from "../src/scripts/store-fs.ts";
 import { browseDir, closeFd, openPrivateFile, O_TRUNC, O_WRONLY } from "../src/browse/paths.ts";
 import { openBrowseDir } from "../src/browse/session.ts";
 import { endpointKey } from "../src/browse/request.ts";
@@ -180,13 +182,53 @@ windows("case variants share one session but a named scratch target stays separa
   expect(endpointKey(endpoint, root, { ARDIA_DATA_DIR: root })).not.toBe(key);
 });
 
+function share(path: string): void {
+  const result = spawnSync("icacls.exe", [path, "/grant", "*S-1-1-0:R"], { windowsHide: true, timeout: 5000 });
+  expect(result.status).toBe(0);
+}
+
+windows("saved browse output stays in a private folder for this user", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-spill-"));
+  const previous = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = root;
+    expect(spillFolder()).toBe(join(root, "ardia-browse-output-" + windowsSid()));
+    const file = spill("private output");
+    if (!file) throw new Error("could not save browse output");
+    expect(readFileSync(file, "utf8")).toContain("private output");
+    share(spillFolder());
+    expect(spill("more output")).toBeNull();
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("script repair refuses shared records and folders", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardia-records-"));
+  const base = openPath(root, constants.O_RDONLY | O_DIRECTORY);
+  try {
+    const dir = openDir(base, "Scripts", true);
+    try {
+      writeFile(dir, "record", Buffer.from("script"));
+      expect(readFile(dir, "record")?.toString()).toBe("script");
+      share(join(root, "Scripts", "record"));
+      expect(() => readFile(dir, "record")).toThrow("private file");
+    } finally {
+      closePath(dir);
+    }
+    share(join(root, "Scripts"));
+    expect(() => openDir(base, "Scripts", false)).toThrow("private folder");
+  } finally {
+    closePath(base);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 windows("private files reject shared ACLs before truncating and private folders reject shared access", () => {
   const root = mkdtempSync(join(tmpdir(), "ardia-private-"));
   const file = join(root, "Browse", "registry");
-  const share = (path: string) => {
-    const result = spawnSync("icacls.exe", [path, "/grant", "*S-1-1-0:R"], { windowsHide: true, timeout: 5000 });
-    expect(result.status).toBe(0);
-  };
   try {
     share(root);
     const dir = browseDir(root);

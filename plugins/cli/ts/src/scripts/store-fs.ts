@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { closePath, O_DIRECTORY, type EntryInfo, flock, listAt, mkdirAt, openAt, removeDirAt, renameAt, statAt, statBytesAt, swapAt, unlinkAt } from "../libc.ts";
 import { codeOf, errnoOf, strerror, uid } from "../paths.ts";
+import { privateWindows } from "../windows.ts";
 import { reprText } from "../util/repr.ts";
 
 export const MAX_FILE = 64 * 1024 * 1024;
@@ -81,12 +82,17 @@ export function openDir(parent: number, name: string, create: boolean): number {
     if (code === "ELOOP" || code === "ENOTDIR") throw new StoreError(`${name} is a symbolic link or not a folder; the ardia command only uses real folders`);
     throw new OsError(errnoOf(error), name);
   }
-  const info = os(() => fs.fstatSync(fd));
-  if (process.platform !== "win32" && info.uid !== uid()) {
+  try {
+    if (process.platform === "win32") {
+      if (!privateWindows(fd)) throw new StoreError(`${name} must be a private folder of yours`);
+    } else if (os(() => fs.fstatSync(fd)).uid !== uid()) {
+      throw new StoreError(`${name} belongs to another user`);
+    }
+    return fd;
+  } catch (error) {
     closeFd(fd);
-    throw new StoreError(`${name} belongs to another user`);
+    throw error;
   }
-  return fd;
 }
 
 export function readFile(dir: number, name: string): Buffer | null {
@@ -101,6 +107,7 @@ export function readFile(dir: number, name: string): Buffer | null {
   }
   try {
     if ((os(() => fs.fstatSync(fd)).mode & S_IFMT) !== S_IFREG) throw new StoreError(`${name} isn't a regular file`);
+    if (process.platform === "win32" && !privateWindows(fd)) throw new StoreError(`${name} must be a private file of yours`);
     const chunks: Buffer[] = [];
     let size = 0;
     for (;;) {
@@ -120,6 +127,7 @@ export function readFile(dir: number, name: string): Buffer | null {
 export function writeFile(dir: number, name: string, data: Uint8Array, mode = 0o644): void {
   const fd = os(() => openAt(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode), name);
   try {
+    if (process.platform === "win32" && !privateWindows(fd)) throw new StoreError(`${name} must be a private file of yours`);
     let offset = 0;
     while (offset < data.byteLength) offset += os(() => fs.writeSync(fd, data, offset, data.byteLength - offset));
     os(() => fs.fsyncSync(fd));
