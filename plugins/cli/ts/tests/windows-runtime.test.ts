@@ -183,7 +183,7 @@ windows("private files reject shared ACLs before truncating and private folders 
   const root = mkdtempSync(join(tmpdir(), "ardia-private-"));
   const file = join(root, "Browse", "registry");
   const share = (path: string) => {
-    const result = spawnSync("icacls.exe", [path, "/grant", "*S-1-1-0:R"], { windowsHide: true });
+    const result = spawnSync("icacls.exe", [path, "/grant", "*S-1-1-0:R"], { windowsHide: true, timeout: 5000 });
     expect(result.status).toBe(0);
   };
   try {
@@ -202,6 +202,38 @@ windows("private files reject shared ACLs before truncating and private folders 
     expect(() => browseDir(root)).toThrow();
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+windows("a shared pipe prefix cannot route an environment-selected call to the installed profile", async () => {
+  const local = process.env.LOCALAPPDATA;
+  const previous = process.env.ARDIA_DATA_DIR;
+  const parent = mkdtempSync(join(tmpdir(), "ardia-shared-root-"));
+  const root = join(parent, "Ardia");
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.on("data", () => {
+      received = true;
+      socket.destroy();
+    });
+  });
+  let received = false;
+  try {
+    process.env.LOCALAPPDATA = parent;
+    process.env.ARDIA_DATA_DIR = root;
+    mkdirSync(join(root, "Chromium"), { recursive: true });
+    writeFileSync(targetControlFile(dataTarget(undefined)), JSON.stringify({ ...controlRecord, pid: process.ppid }));
+    const [pipe] = controlPipePaths(root);
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(pipe, resolve));
+    await expect(call(undefined, "tabs", undefined)).rejects.toThrow("unreachable");
+    expect(received).toBe(false);
+  } finally {
+    if (local === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = local;
+    if (previous === undefined) delete process.env.ARDIA_DATA_DIR;
+    else process.env.ARDIA_DATA_DIR = previous;
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(parent, { recursive: true, force: true });
   }
 });
 
