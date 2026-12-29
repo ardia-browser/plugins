@@ -298,9 +298,17 @@ describe("divergences", () => {
       ["out", message({ id: 8, method: "Runtime.callFunctionOn", sessionId: "SESSION-B", params: { ...call, objectId: "HANDLE-XYZ" } })],
       ["in", message({ id: 8, result: {} })], ["out", message({ id: 9, method: "DOM.describeNode", sessionId: "SESSION-B", params: { objectId: "NODE-2" } })]];
     const names = namesFor({});
-    expect(names).toEqual(["world-handle", "oopif-auto-attach", "first-frame", "temp-tab-marker", "shadow-pierce"]);
+    expect(names).toEqual(["world-handle", "oopif-auto-attach", "first-frame", "view-watch", "temp-tab-marker", "shadow-pierce", "closed-hosts"]);
     expect(compared(shaped(python, {}, []), shaped(ts, {}, []), LIVE).length).toBeGreaterThan(0);
     expect(compared(shaped(python, {}, names), shaped(ts, {}, names), LIVE)).toEqual([]);
+  });
+
+  test("only the whole-document read the daemon used to send drops out of a comparison", () => {
+    const read = (params: Record<string, unknown>): Item[] => [["mark", 1], ["out", message({ id: 1, method: "DOM.getDocument", sessionId: "S", params })]];
+    const names = namesFor({});
+    const nothing: Item[] = [["mark", 1]];
+    expect(compared(shaped(read({ depth: -1, pierce: true }), {}, names), shaped(nothing, {}, names), LIVE)).toEqual([]);
+    expect(compared(shaped(read({ depth: 1, pierce: true }), {}, names), shaped(nothing, {}, names), LIVE).length).toBeGreaterThan(0);
   });
 
   test("only world handles lose their object id", () => {

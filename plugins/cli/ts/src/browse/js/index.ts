@@ -47,6 +47,8 @@ import SCRIPT_WORKER from "./script.worker.js.txt" with { type: "text" };
 import SNAPSHOT_FIELD_VALUE from "./snapshot.field-value.js.txt" with { type: "text" };
 import SNAPSHOT_BOXLESS from "./snapshot.boxless.js.txt" with { type: "text" };
 import SNAPSHOT_PROBE from "./snapshot.probe.js.txt" with { type: "text" };
+import SNAPSHOT_CLOSED_HOSTS from "./snapshot.closed-hosts.js.txt" with { type: "text" };
+import CHANGES_VIEW_WATCH from "./changes.view-watch.js.txt" with { type: "text" };
 
 export {
   LIBRARY,
@@ -75,6 +77,7 @@ export {
   ACTIONS_REPLACEMENT,
   AUDIT_RUN,
   CHANGES_TEXT_JS,
+  CHANGES_VIEW_WATCH,
   COMMANDS_PAGE_TEXT_MARK,
   COMMANDS_FETCH_BYTES,
   COMMANDS_READ_SCOPED,
@@ -98,4 +101,5 @@ export {
   SNAPSHOT_FIELD_VALUE,
   SNAPSHOT_BOXLESS,
   SNAPSHOT_PROBE,
+  SNAPSHOT_CLOSED_HOSTS,
 };

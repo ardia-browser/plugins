@@ -30,14 +30,14 @@ import { background, knownCollector } from "./background.ts";
 import { cleanUrl } from "./urls.ts";
 import { chromeLinks, diff, foldsArrivalChrome, foldSameOriginChrome, freshRows, moved, NAVIGATED_TEXT, OPENED_TEXT, type Report, type TextBlock, type View, type Write } from "./report.ts";
 import { addsText, asData, openedAnchors, renderReport } from "./text.ts";
-import { markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf } from "./views.ts";
+import { heldWhileRead, markBack, markShown, noteShownRows, remember, titleOf, view, viewFrame, viewOf, type ViewWatch, viewUnchanged, watchView } from "./views.ts";
 import { codePointCount } from "../../util/codepoints.ts";
 import { trimSpace } from "../../util/space.ts";
 
-async function collect(state: State, page: Page): Promise<Node[]> {
+async function collect(state: State, page: Page, watch: ViewWatch | null): Promise<Node[]> {
   const snapshots = Refs.snapshots;
   if (snapshots === null) throw new Error("the snapshot collector isn't registered");
-  return (await snapshots.collect(state, page)) as Node[];
+  return (await snapshots.collect(state, page, watch !== null)) as Node[];
 }
 
 function adoptRefs(state: State, page: Page, nodes: Node[]): void {
@@ -889,9 +889,23 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
   return frame === seen.frame && loader === seen.loader && (loader || "") === seen.view.loader ? seen.view : null;
 }
 
+const watchedViews = new WeakMap<Page, { seen: Seen; watch: ViewWatch }>();
+
+function keepWatched(seen: Seen, watch: ViewWatch | null): void {
+  if (watch !== null) watchedViews.set(seen.page, { seen, watch });
+}
+
+async function lastSeenUnchanged(state: State, page: Page): Promise<View | null> {
+  const last = watchedViews.get(page);
+  if (last === undefined) return null;
+  await page.refreshFrames();
+  const seen = reusable(state, page, last.seen);
+  return seen !== null && (await viewUnchanged(state, page, last.watch)) ? seen : null;
+}
+
 async function viewBefore(state: State, page: Page, action: string): Promise<View | null> {
   try {
-    return await raceDialog(page, () => view(state, page), action, false);
+    return await raceDialog(page, async () => (await lastSeenUnchanged(state, page)) ?? view(state, page), action, false);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
     return null;
@@ -1022,11 +1036,14 @@ async function finish(
   }
   let nodes: Node[];
   let after: View;
+  let watched: ViewWatch | null;
   try {
     await state.reattach(page);
-    nodes = await collect(state, page);
+    const armed = await watchView(state, page);
+    nodes = await collect(state, page, armed);
     adoptRefs(state, page, nodes);
     after = await remember(state, page, nodes);
+    watched = await heldWhileRead(state, page, armed);
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError)) throw error;
     const report = diff(null, errorView(page), watch.writes());
@@ -1034,10 +1051,10 @@ async function finish(
     report.error = error.message;
     return report;
   }
-  if (batch !== undefined) {
-    const frame = viewFrame(state, page);
-    batch.current = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
-  }
+  const frame = viewFrame(state, page);
+  const seen: Seen = { page, view: after, frame, loader: page.loader(frame), navigations: page.navigations };
+  keepWatched(seen, watched);
+  if (batch !== undefined) batch.current = seen;
   const report = diff(before, after, watch.writes(), true);
   report.notes = report.document === "new" ? arrivalNotes(state, before, after) : null;
   markShown(state, report, after);
@@ -1181,7 +1198,8 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     const frame = viewFrame(state, page);
     const url = page.url;
     const loader = page.loader(frame);
-    nodes = await collect(state, page);
+    const armed = await watchView(state, page);
+    nodes = await collect(state, page, armed);
     await readChromeDestinations(page, nodes);
     const title = collectedTitles.get(nodes) ?? (await titleOf(page));
     if ((await page.settledFrames()) === null) return null;
@@ -1210,13 +1228,16 @@ export async function arrival(ctx: Ctx, page: Page, cameFrom: string, priorView:
     }
     markBack(state, report);
     await addText(ctx, page, nodes, report, null, unchanged);
+    const watched = await heldWhileRead(state, page, armed);
     if ((await page.settledFrames()) === null) throw new BrowseError(ARRIVAL_MOVED, null, "document_changed");
     unchanged();
     report.notes = arrivalNotes(state, { ...errorView(page), url: cameFrom }, after);
     state.views.set(page.targetId, after);
     adoptRefs(state, page, nodes);
     const batch = batches.get(state);
-    if (batch !== undefined) batch.current = { page, view: after, frame, loader, navigations: page.navigations };
+    const seen: Seen = { page, view: after, frame, loader, navigations: page.navigations };
+    keepWatched(seen, watched);
+    if (batch !== undefined) batch.current = seen;
     noteShownRows(state, report, after);
     committed = true;
   } catch (error) {

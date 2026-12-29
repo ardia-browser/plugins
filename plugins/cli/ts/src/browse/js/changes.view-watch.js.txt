@@ -1,0 +1,62 @@
+(token, arm) => {
+  const events = ["input", "change", "reset", "focus", "blur", "scroll", "resize", "toggle", "beforetoggle", "close", "cancel", "hashchange", "popstate", "transitionrun", "transitionend", "animationstart", "animationend", "load", "error", "pointerover", "play", "pause", "ended", "volumechange", "fullscreenchange"];
+  const roots = [document];
+  for (let at = 0; at < roots.length; at += 1) {
+    for (const el of roots[at].querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  const rulesOf = (sheet) => {
+    let rules;
+    try {
+      rules = sheet.cssRules;
+    } catch (error) {
+      if (error.name !== "SecurityError") throw error;
+      return null;
+    }
+    return Array.from(rules, (rule) => (rule.styleSheet ? [rule.cssText, rulesOf(rule.styleSheet)] : rule.cssText));
+  };
+  const look = () => {
+    const fields = [];
+    const sheets = [];
+    const animations = [];
+    for (const root of roots) {
+      const known = root.getAnimations();
+      if (known.some((animation) => animation.playState === "running")) return null;
+      animations.push(known.length);
+      if (Array.from(root.querySelectorAll("video[controls],audio[controls]")).some((media) => !media.paused)) return null;
+      for (const el of root.querySelectorAll("input,textarea,select")) {
+        fields.push([el.value, el.checked, el.indeterminate, el.validity.valid, el.selectedOptions ? Array.from(el.selectedOptions, (option) => option.index) : null]);
+      }
+      for (const sheet of [...root.styleSheets, ...root.adoptedStyleSheets]) sheets.push([sheet.disabled, sheet.media.mediaText, rulesOf(sheet)]);
+    }
+    return JSON.stringify([location.href, document.title, scrollX, scrollY, innerWidth, innerHeight, devicePixelRatio, matchMedia("(prefers-color-scheme: dark)").matches, matchMedia("print").matches, fields, sheets, animations]);
+  };
+  const seen = look();
+  if (seen === null || (arm && seen.includes(":state("))) return false;
+  if (arm) {
+    if (globalThis.ardiaBrowseViewWatch) globalThis.ardiaBrowseViewWatch.stop();
+    const watch = { token, seen, roots: new Set(roots), reads: new WeakMap(), changed: false };
+    const changed = () => {
+      watch.changed = true;
+      watch.stop();
+    };
+    const observer = new MutationObserver(changed);
+    watch.mutated = () => observer.takeRecords().length > 0;
+    watch.stop = () => {
+      observer.disconnect();
+      for (const target of [window, ...watch.roots]) for (const type of events) target.removeEventListener(type, changed, true);
+    };
+    for (const root of roots) observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (const target of [window, ...roots]) for (const type of events) target.addEventListener(type, changed, { capture: true, passive: true });
+    globalThis.ardiaBrowseViewWatch = watch;
+    return true;
+  }
+  const watch = globalThis.ardiaBrowseViewWatch;
+  if (!watch || watch.token !== token || watch.changed) return false;
+  if (watch.mutated()) {
+    watch.changed = true;
+    watch.stop();
+    return false;
+  }
+  const readStill = (el) => !watch.reads.has(el) || watch.reads.get(el) === JSON.stringify([el.value, el.checked, el.indeterminate]);
+  return roots.every((root) => watch.roots.has(root) && Array.from(root.querySelectorAll("input,textarea,select")).every(readStill)) && watch.seen === seen;
+}
