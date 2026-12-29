@@ -282,7 +282,7 @@ test("the two look-ups behind a tab list share one limit", async () => {
   expect(performance.now() - began).toBeLessThan(4400);
 }, 15_000);
 
-type Loading = { ready?: (asked: number) => string; text?: number; attach?: (attached: number) => number; title?: string; asking?: (asked: number, state: State) => void; listing?: (listed: number, state: State) => Error | undefined; content?: () => Promise<Record<string, unknown>> };
+type Loading = { ready?: (asked: number) => string; text?: number; attach?: (attached: number) => number; title?: string; listed?: (listed: number) => { url: string; title: string }; asking?: (asked: number, state: State) => void; listing?: (listed: number, state: State) => Error | undefined; content?: () => Promise<Record<string, unknown>> };
 
 async function cloneLoading(url: (asked: number) => string, options: Loading = {}) {
   let asked = 0;
@@ -300,7 +300,7 @@ async function cloneLoading(url: (asked: number) => string, options: Loading = {
       const failed = options.listing?.(listed, state);
       if (failed !== undefined) return failed;
     }
-    if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: options.title ?? "" })) };
+    if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: options.title ?? "", ...(targetId === COPY ? options.listed?.(listed) : {}) })) };
     if (method === "Page.getFrameTree") {
       asked += 1;
       options.asking?.(asked, state);
@@ -369,7 +369,7 @@ test("a copy whose first page goes on to another one is handed over with the sec
 });
 
 test("the answer names the address the copy ended on, and says when it isn't the one it was cloned with", async () => {
-  const moved = await cloneLoading(() => "https://mail.test/login?next=%2F", { title: "Sign in" });
+  const moved = await cloneLoading(() => "https://mail.test/login?next=%2F", { listed: () => ({ url: "https://mail.test/login?next=%2F", title: "Sign in" }) });
   expect(moved.data).toMatchObject({ url: "https://mail.test/login?next=%2F", title: "Sign in", requestedUrl: "https://mail.test/", redirected: true });
   expect(moved.said).toContain("\n  https://mail.test/login?next=%2F");
   expect(moved.notice).toBe("→ Redirected from https://mail.test/ to https://mail.test/login?next=%2F");
@@ -403,6 +403,21 @@ test("a page that moves on while its title is read doesn't mix two addresses in 
   });
   expect(done.data).toMatchObject({ url: "https://mail.test/login", redirected: true });
   expect(done.notice).toContain("to https://mail.test/login");
+});
+
+test("a page that moves on while its title is read leaves the title out of the answer, not the later page's in it", async () => {
+  const done = await cloneLoading(() => "https://mail.test/login", {
+    listed: (listed) => (listed === 1 ? { url: "https://mail.test/login", title: "Sign in" } : { url: "https://mail.test/inbox", title: "Inbox" }),
+  });
+  expect(done.data).toMatchObject({ url: "https://mail.test/login", title: "", redirected: true });
+});
+
+test("a title that can't be read isn't replaced by the one the first page had", async () => {
+  const done = await cloneLoading(() => "https://mail.test/login", {
+    listed: () => ({ url: "https://mail.test/", title: "Redirecting" }),
+    listing: (listed) => (listed === 2 ? new CdpTimeout("Target.getTargets", 1) : undefined),
+  });
+  expect(done.data).toMatchObject({ url: "https://mail.test/login", title: "", redirected: true });
 });
 
 test("a list of pages that fails once doesn't end a clone, and each one gets only the time left", async () => {
