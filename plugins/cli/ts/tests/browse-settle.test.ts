@@ -26,6 +26,11 @@ const CASES: [string, string, boolean][] = [
   ["Fetch", "https://ad.doubleclick.net/x", true],
   ["WebSocket", "wss://live.shop.example/socket", true],
   ["EventSource", "https://shop.example/stream", true],
+  ["XHR", "https://video.example/vid/avc1/0/segment-12.m4s", true],
+  ["Fetch", "https://video.example/hls/master.m3u8?token=x", true],
+  ["Fetch", "https://rr1---sn-x.googlevideo.com/videoplayback?expire=1", true],
+  ["Fetch", "https://shop.example/api/render.mp4/status", false],
+  ["Document", "https://shop.example/clip.mp4", false],
 ];
 
 describe("background requests", () => {
@@ -86,6 +91,55 @@ describe("settling waits only for requests the action caused", () => {
       clearInterval(timer);
     }
     expect(performance.now() - started).toBeLessThan(400);
+    await watch.stop();
+  });
+});
+
+describe("a video playing on the page", () => {
+  async function streaming(mime: string): Promise<{ ok: boolean; took: number }> {
+    const [watch, page] = watched();
+    await watch.start();
+    let next = 0;
+    const segment = () => {
+      const requestId = `seg-${next++}`;
+      sent(watch, page, requestId, "XHR", `https://cdn.example/chunk/${requestId}`);
+      watch.listener(page, "Network.responseReceived", { requestId, response: { status: 200, mimeType: mime } });
+      watch.listener(page, "Network.dataReceived", { requestId });
+      watch.listener(page, "Network.loadingFinished", { requestId });
+    };
+    segment();
+    const id = "long";
+    sent(watch, page, id, "XHR", "https://cdn.example/chunk/long");
+    watch.listener(page, "Network.responseReceived", { requestId: id, response: { status: 200, mimeType: mime } });
+    const timer = setInterval(() => watch.listener(page, "Network.dataReceived", { requestId: id }), 20);
+    const started = performance.now();
+    try {
+      return { ok: await watch.settle(), took: performance.now() - started };
+    } finally {
+      clearInterval(timer);
+      await watch.stop();
+    }
+  }
+
+  test("its segments, told by their type, don't hold a command until the limit", async () => {
+    const { ok, took } = await streaming("video/mp4");
+    expect(ok).toBe(true);
+    expect(took).toBeLessThan(400);
+  });
+
+  test("the same traffic carrying data for the page still does", async () => {
+    const { ok } = await streaming("application/json");
+    expect(ok).toBe(false);
+  });
+
+  test("a save answered with a video is still waited for and listed", async () => {
+    const [watch, page] = watched();
+    await watch.start();
+    sent(watch, page, "1", "Fetch", "https://shop.example/api/render", "POST");
+    expect(watch.busy()).toBe(true);
+    watch.listener(page, "Network.responseReceived", { requestId: "1", response: { status: 200, mimeType: "video/mp4" } });
+    expect(watch.records.get("1")?.background).toBe(false);
+    expect(watch.writes().map((write) => write.url)).toEqual(["https://shop.example/api/render"]);
     await watch.stop();
   });
 });

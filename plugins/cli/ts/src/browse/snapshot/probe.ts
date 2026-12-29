@@ -2,7 +2,7 @@ import { SNAPSHOT_PROBE } from "../js/index.ts";
 import { flag } from "../metrics.ts";
 import { type Page, quiet } from "../state/page.ts";
 import { record } from "../state/records.ts";
-import { type ClosedRoot, findClosedRoots } from "./shadow.ts";
+import { MAX_CLOSED_ROOTS, probedClosedRoots } from "./shadow.ts";
 import { type AxNode, axValue, INTERACTIVE, VALUE_FIELDS } from "./tree.ts";
 
 export const PROBE_LIMIT = 260;
@@ -15,7 +15,6 @@ export type Probed = { modal: number | null; hits: number; extras: Map<string, F
 export type BackendsOf = (page: Page, frame: string, name: string, limit: number) => Promise<number[]>;
 
 export class Prober {
-  readonly closedBySession = new Map<string, Promise<ClosedRoot[]>>();
   readonly probed = new Map<string, Promise<Probed>>();
   closedRootsSeen = 0;
   hiddenDropped = 0;
@@ -48,16 +47,6 @@ export class Prober {
     };
   }
 
-  private closedRootsOf(frame: string): Promise<ClosedRoot[]> {
-    const session = this.page.sessionFor(frame) ?? "";
-    let known = this.closedBySession.get(session);
-    if (known === undefined) {
-      known = findClosedRoots(this.page, frame);
-      this.closedBySession.set(session, known);
-    }
-    return known;
-  }
-
   private async run(frame: string, wantModal: boolean): Promise<Probed> {
     const extras = new Map<string, FrameExtras>();
     const own: FrameExtras = { hidden: new Set(), clicks: new Map() };
@@ -70,12 +59,7 @@ export class Prober {
       throw error;
     }
     for (const id of top.hidden) own.hidden.add(id);
-    let closedCount = 0;
-    if (top.closedHosts > 0) {
-      const roots = (await this.closedRootsOf(frame)).filter((root) => root.frame === frame);
-      closedCount = roots.length;
-      for (const root of roots) await this.closedRoot(root, own);
-    }
+    const closedCount = top.closedHosts > 0 ? await this.closedRoots(frame, own) : 0;
     if (closedCount > 0) {
       this.closedRootsSeen += closedCount;
       flag("snapshot_closed_shadow", true);
@@ -83,17 +67,38 @@ export class Prober {
     return { modal: top.modal, hits: top.hits, extras, closedRoots: closedCount };
   }
 
-  private async closedRoot(root: ClosedRoot, into: FrameExtras): Promise<void> {
+  private async closedRoots(frame: string, into: FrameExtras): Promise<number> {
+    const pending = await this.closedRootsHere(frame);
+    let probed = 0;
+    for (let backend = pending.shift(); backend !== undefined && probed < MAX_CLOSED_ROOTS; backend = pending.shift()) {
+      probed += 1;
+      pending.push(...(await this.closedRoot(frame, backend, into)));
+    }
+    return probed;
+  }
+
+  private async closedRootsHere(frame: string): Promise<number[]> {
     try {
-      const element = await this.page.resolveBackend(root.backend, root.frame, "shadow root");
-      if (element === null) return;
-      const inner = await this.scoped(root.frame, element, false);
+      return await probedClosedRoots(this.page, frame);
+    } catch (error) {
+      if (quiet(error)) return [];
+      throw error;
+    }
+  }
+
+  private async closedRoot(frame: string, backend: number, into: FrameExtras): Promise<number[]> {
+    let nested: number[] = [];
+    try {
+      const element = await this.page.resolveBackend(backend, frame, "shadow root");
+      if (element === null) return nested;
+      const inner = await this.scoped(frame, element, false);
       for (const id of inner.hidden) into.hidden.add(id);
-      const hints = await this.page.call(SHADOW_CLICKS, [element], { frame: root.frame, read: true });
+      if (inner.closedHosts > 0) nested = await this.closedRootsHere(frame);
+      const hints = await this.page.call(SHADOW_CLICKS, [element], { frame, read: true });
       const list = Array.isArray(hints) ? hints : [];
-      if (list.length === 0) return;
-      const remote = await this.page.call(SHADOW_CLICK_ELEMENTS, [], { frame: root.frame, byValue: false, read: true });
-      const elements = await this.page.elementsFrom(remote, root.frame, "clickable", 300);
+      if (list.length === 0) return nested;
+      const remote = await this.page.call(SHADOW_CLICK_ELEMENTS, [], { frame, byValue: false, read: true });
+      const elements = await this.page.elementsFrom(remote, frame, "clickable", 300);
       elements.forEach((found, index) => {
         const hint = list[index];
         if (Array.isArray(hint) && hint.length > 0) into.clicks.set(found.backendId, hint.map(String));
@@ -101,6 +106,7 @@ export class Prober {
     } catch (error) {
       if (!quiet(error)) throw error;
     }
+    return nested;
   }
 }
 
