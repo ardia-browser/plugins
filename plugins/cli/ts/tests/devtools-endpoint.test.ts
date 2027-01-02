@@ -289,8 +289,8 @@ test("a peer pid of 0 is a process outside this pid namespace on Linux, and neve
 const NAMESPACE = ["--user", "--map-current-user", "--pid", "--fork", "--mount-proc"];
 const NAMESPACED = process.platform === "linux" && spawnSync("unshare", [...NAMESPACE, "true"], { timeout: 20_000 }).status === 0;
 
-function inNamespace(file: string, pidExists: boolean): Promise<string> {
-  const child = spawn("unshare", [...NAMESPACE, process.execPath, fileURLToPath(new URL("./fixtures/pid-namespace.ts", import.meta.url)), file, String(pidExists)], {
+function inNamespace(file: string, pidExists: boolean, root = ""): Promise<string> {
+  const child = spawn("unshare", [...NAMESPACE, process.execPath, fileURLToPath(new URL("./fixtures/pid-namespace.ts", import.meta.url)), file, String(pidExists), root], {
     env: { ...process.env, ARDIA_TEST_LIBC: BUILT_LIBC },
     stdio: ["ignore", "pipe", "inherit"],
     timeout: 20_000,
@@ -320,6 +320,7 @@ function inNamespace(file: string, pidExists: boolean): Promise<string> {
       assert.equal(await inNamespace(file, false), endpoint);
       assert.equal(await inNamespace(file, true), endpoint);
       await assert.rejects(fromControl(file, null), EndpointError);
+      assert.equal(await inNamespace(file, false, root), `${2 ** 30}:3:/devtools/browser/abc-123`);
     } finally {
       server.close();
     }

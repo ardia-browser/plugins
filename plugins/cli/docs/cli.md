@@ -2523,6 +2523,8 @@ On Linux a CLI in its own PID namespace (`bwrap --unshare-pid`, a container; `/p
 can't see Ardia's pid, so there a `pid` that `kill(pid, 0)` can't find gets the same socket check. `SO_PEERCRED` reports
 pid 0 for a peer outside the namespace, so 0 counts as the control file's process, and any other pid that differs still
 means another Ardia. When no socket passes, the file is stale and the CLI says Ardia isn't running.
+The daemon's instance check while it is idle reads the file without the socket check, as it does for a pid it can't
+signal, so an idle daemon there stays up for the next command.
 
 The token comes from the control socket, not the file (`fromControl` in `ts/src/browse/endpoint.ts`). The CLI asks
 `control.devtoolsEndpoint` (ardia-browser/ardia #3908), which answers `{port, token, generation}` only to a program the
